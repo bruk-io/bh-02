@@ -65,6 +65,9 @@ set. `<project>` is the git repository's root, so the worktrees of one repositor
   `reference`), a one-line description and a text. Saving under a name that exists updates that
   memory, never a second file. A save whose name, type or description does not fit is refused,
   saying what to fix.
+- A memory whose file is over 200 lines or 4 KB, more than Claude Code's recall shows of one, is
+  still saved whole. The answer to the save warns of it, with its size, so the model can split or
+  shorten it.
 - `MEMORY.md` has one line for each memory the tool saved, kept as memories are saved and deleted.
   Lines you wrote yourself, such as headings, notes and links to anything else, are left as they
   are.

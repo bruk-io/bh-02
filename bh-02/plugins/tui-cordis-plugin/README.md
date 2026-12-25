@@ -198,6 +198,16 @@ meanings. Esc never copies (it also clears a selection: Textual's own, the scree
 app's non-priority Esc binding leaves to run; a test presses it with the focus in the chat view and
 in the composer, a reply running or not).
 
+**The bell.** When the line in hand is done (`Handling`: a reply finished, a command answered)
+and the terminal last said it lost the focus (Textual's `AppBlur`, `app_focus`), the app rings
+the terminal's bell. It follows the handled line, not each reply's end, so notes rows show on
+their own (a background agent's) don't ring, and lines typed ahead ring once, after the last.
+
+**Tables** (`render.markdown`) are lines starting with `|` with a dash row second, drawn a line
+for a line with columns as wide as their widest cell. `render.settle_point` keeps a streaming
+table in one piece, up to four times a piece's size; past that it is cut and the later rows show
+as written. There is no reflow: a table wider than the chat view wraps.
+
 **The chat view** draws a reply as it streams: a block per event, a CSS class per kind. Text
 and thinking grow one `Stream`, which settles its text into pieces of a couple of dozen lines
 and re-draws only the open one, so a chunk costs the same at line 2,000 as at line 1 (a Pilot

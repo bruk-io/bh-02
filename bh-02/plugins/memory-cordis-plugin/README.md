@@ -137,6 +137,10 @@ the model of it (`keeping.py` and `directory.py`):
   slug, a `type` that is missing or unknown, a `description` of more than one line, a `body` that
   is empty, and `paths` that are not a list of text or hold an empty pattern or one of more than
   one line are refused with what to fix, and nothing is written.
+- A memory whose topic file is over 200 lines or 4 KB (4096 bytes), frontmatter counted, is over
+  Claude Code's recall cap. The save is not refused: it writes the whole memory and the answer
+  adds a `warning:` line with its size, so the model can split or shorten it (`over_cap`). Only a
+  save through the tool is checked, not a file written by hand or through Python.
 - `read` gives the text of a memory by name, and `delete` removes the file and its line.
 - `MEMORY.md` is kept for the tool's own lines only, one per topic file (`- [name](name.md):
   description`): a save adds or replaces the memory's line, a delete removes it, and every other
@@ -240,5 +244,5 @@ reply stopped before that input ended, stays marked told until the conversation 
 `reading.py`'s `read(path, files, root)` is the one way a memory file is read, for the prompt
 and for an input's result alike. `markdown.py` (`imports`, `uncommented`) and `rules.py`
 (`rule`, `matches`) are pure, as are `recall.py`'s choosers, cut and framing, and so is `keeping.py`, the `memory` tool's spec and the decisions it
-makes (`understood`, `topic_text`, `with_line`); `directory.py` is the tool at work, over
+makes (`understood`, `topic_text`, `over_cap`, `with_line`); `directory.py` is the tool at work, over
 `host_paths`' opener and writer.
