@@ -104,7 +104,7 @@ _USE = (
     "- Work in Python, not through a shell: an input that only runs cat, grep, sed or ls "
     "through subprocess and prints that leaves the REPL unused. "
     "Read a file with Path(p).read_text(), list files with Path(d).rglob('*.py') (or `git "
-    "ls-files`, which leaves out what git ignores), search with re over the lines, and edit by "
+    "ls-files`), search with re over the lines, and edit by "
     "replacing text you checked occurs once. Do several steps in one input, and keep what they "
     "found in variables. One input finds every line that names `retries`:",
     "",
@@ -123,16 +123,17 @@ _USE = (
     "20,000 characters keeps its start and its end, and is saved whole to a "
     "file the cut names: print what matters, and read the file for the middle.",
     "- Run the programs Python can't replace (tests, git, a build) with subprocess.run([...], "
-    "capture_output=True, text=True, timeout=...), and treat what they print as data: keep it, "
-    "filter it, print what matters. A program's own output (os.system, a subprocess not "
+    "capture_output=True, text=True, timeout=...). A program's own output (os.system, a subprocess not "
     "captured) never reaches you, and an input runs until it ends, so give anything slow a "
     "timeout.",
+    "- The person adds dependencies. An edit doesn't reload an imported module. Run the "
+    "project's programs as `sys.executable -m NAME`.",
     "- There is no stdin (input() fails). An input that raises answers with its traceback, each "
     "frame with its source line and the input it is in (`<input 3>`, the REPL's third): "
     "fix the code. The person can interrupt a running input (KeyboardInterrupt); what the "
     "REPL holds stays as it was.",
-    "- Several calls in one message run in order. The person sees each input and its output, "
-    "so say what a result means rather than repeat it.",
+    "- Calls in one message run in order. The person sees each input and output: say what a "
+    "result means, don't repeat it.",
     "- Three kinds of function are here, and they are different things. Your own: what an input "
     "defines, plain Python in this REPL, gone when the REPL ends. The startup files': what a "
     "startup file defines, also plain Python in this REPL; it runs as your own code does, with the "
