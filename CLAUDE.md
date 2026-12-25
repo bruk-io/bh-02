@@ -15,7 +15,7 @@ has a CLAUDE.md of its own; read it before working there.
   - `libs/host-paths/`: paths as bh-02's own process must judge them when the model can write some of them: the XDG config and state directories, every place reading a file goes through (`walked`, `passes`), the one opener, writer and remover of a file beneath a root through no link (`read_beneath`, `write_beneath`), and the one appender of a file kept for the person off the event loop at 0600 (`Appender`: the transcript, a sub-agent's event log, a session's row log). Standard library only, no cordis; the one definition for every package that trusts a file by where it is (`libs/host-paths/CLAUDE.md`).
 - `bh-02/`: the coding harness. `plugins/` is its plugin family (one member per plugin, import name `<name>_cordis_plugin`), `CONTRACTS.md` their keys and shapes, `GLOSSARY.md` every term a bh-02 user meets (cordis's and bh-02's, one line each), `bh-02/CLAUDE.md` how the family and the running harness work. `bh-02/app/` is the app (package `bh_02`, the `bh-02` command: a Textual TUI over a CodeAct composition); its `README.md` is how it runs and the map of the compositions, rows and plugins. The runner plugin (`runner:confined`) jails through [`bruk-io/brig`](https://github.com/bruk-io/brig) `v0.1.0` (one bubblewrap jail per program on Linux; on a Mac `runner:confined` refuses to start until `TASK-0196` lands Seatbelt, and `bh-02` runs with `runner:unconfined` via `--no-jail`).
 - `examples/warden/`: a second example app on cordis (a process supervisor), `app/` + `plugins/`, with its own README and CONTRACTS.md.
-- `pypeeker_rules/apps.py`: the custom rules that span packages. `scripts/`: repo tools. `backlog/`: Backlog.md task data.
+- `pypeeker_rules/apps.py`: the custom rules that span packages. `scripts/`: repo tools. `intent/`: asdlc's documents. `archive/`: the old Backlog.md board.
 
 Every member uses a `src/` layout (`<pkg>/src/<pkg>/`) and ships a `py.typed` marker, so strict
 mypy type-checks imports between members. A uv member can't be nested under another project
@@ -124,31 +124,17 @@ Operational facts:
 - **When a class earns its place.** A class is right when it is a value (a dataclass), when it holds state its own methods mutate (`Fiber`, `Runtime`, `Loader`), or when it is the shape a Protocol asks for. A method that mutates something other than `self` is a function that has been given the wrong first argument. A class whose methods only read through one stored reference is a namespace, which is what a module is for; the two deliberate exceptions are cordis's `Performer` (a component annotates it) and `Inspection` (a held view that keeps reading live state is the point of it).
 - **The Claude credential goes only to the Claude Code CLI.** `CLAUDE_CODE_OAUTH_TOKEN` comes from a claude-code endpoint's `key` (an `env`, `cmd` or `op`) and the provider passes it only in the explicit environment of the Claude Code CLI it starts (never into bh-02's own `os.environ`, never to the Python process or a jail). The person's shell may export it; the runners drop `CLAUDE*` from what they start. Never print, log, echo or commit it, never copy it into a file, test fixture or command line. An Anthropic API key (a claude-code endpoint with `auth = "api-key"`) is the same kind of secret and takes the same path: it is set as `ANTHROPIC_API_KEY` only in the explicit environment of the Claude Code CLI the provider starts, never in bh-02's own `os.environ`, and bh-02 never writes `ANTHROPIC_API_KEY` anywhere else. A test that needs the real one reads `CLAUDE_CODE_OAUTH_TOKEN` from the environment and skips when it is unset.
 
-<!-- BACKLOG.MD MCP GUIDELINES START -->
 
-<CRITICAL_INSTRUCTION>
+## Tracking work
 
-## BACKLOG WORKFLOW INSTRUCTIONS
+Work is tracked with [asdlc](https://github.com/bruk-io/asdlc) (the Claude Code plugin and its
+`asdlc` command). Anything bigger than a handful of tool calls starts as an intent
+(`intent/<slug>/intent.md`), then a spec, a plan and tasks, each a pull request. The owner has
+delegated merging to Claude: merge only when CI is green and someone other than the author has
+reviewed it. `asdlc intent list` and `asdlc task list` are the current
+state. `.asdlc/checks` is what `asdlc task stop` runs.
 
-This project uses Backlog.md MCP for all task and project management activities.
+The Backlog.md board that came before is in `archive/backlog/`, read-only history: `TASK-n` and
+`decision-n` references in the code and docs point there. `archive/README.md` lists what was
+still open.
 
-**CRITICAL GUIDANCE**
-
-- If your client supports MCP resources, read `backlog://workflow/overview` to understand when and how to use Backlog for this project.
-- If your client only supports tools or the above request fails, call `backlog.get_workflow_overview()` tool to load the tool-oriented overview (it lists the matching guide tools).
-
-- **First time working here?** Read the overview resource IMMEDIATELY to learn the workflow
-- **Already familiar?** You should have the overview cached ("## Backlog.md Overview (MCP)")
-- **When to read it**: BEFORE creating tasks, or when you're unsure whether to track work
-
-These guides cover:
-- Decision framework for when to create tasks
-- Search-first workflow to avoid duplicates
-- Links to detailed guides for task creation, execution, and completion
-- MCP tools reference
-
-You MUST read the overview resource to understand the complete workflow. The information is NOT summarized here.
-
-</CRITICAL_INSTRUCTION>
-
-<!-- BACKLOG.MD MCP GUIDELINES END -->

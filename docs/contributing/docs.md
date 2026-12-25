@@ -37,7 +37,7 @@ on every push to `main` it deploys the result to GitHub Pages. Pages serves the 
   reference and these Contributing pages. Each fact in them comes from the code, a README or a
   command's output; when one of those changes, change the page with it.
 
-The `CLAUDE.md` files (instructions for coding agents) and `backlog/` are not part of the site.
+The `CLAUDE.md` files (instructions for coding agents) and `archive/` are not part of the site.
 
 To add a page, write it under `docs/` and add it to `nav` in `mkdocs.yml`.
 
