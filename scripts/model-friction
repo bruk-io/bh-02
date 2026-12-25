@@ -164,7 +164,21 @@ def _command_lines(tree: ast.AST) -> Iterator[str]:
 
 def _split(text: str) -> Iterator[tuple[str, bool]]:
     """Each command in shell text, by name, and whether its output is sent to a file (`>` or
-    `>>`, not to /dev/null). A here-document's lines are its text, not commands."""
+    `>>`, not to /dev/null)."""
+    for segment in _segments(text):
+        if names := _words_run(segment):
+            targets = [after for before, after in itertools.pairwise(segment) if before in (">", ">>")]
+            yield os.path.basename(names[0]), any(t != "/dev/null" for t in targets)
+
+
+def _words_run(segment: Sequence[str]) -> list[str]:
+    """A command's words without its assignments: the program first."""
+    return [w for w in segment if not (w.partition("=")[0].isidentifier() and "=" in w)]
+
+
+def _segments(text: str) -> Iterator[list[str]]:
+    """The words of each command in shell text, its redirections among them. A here-document's
+    lines are its text, not commands."""
     ending: str | None = None  # the line that ends the here-document being read
     for line in text.splitlines():
         if ending is not None:
@@ -184,10 +198,8 @@ def _split(text: str) -> Iterator[tuple[str, bool]]:
             if word not in _SEPARATORS:
                 segment.append(word)
                 continue
-            names = [w for w in segment if not (w.partition("=")[0].isidentifier() and "=" in w)]
-            if names:
-                targets = [after for before, after in itertools.pairwise(segment) if before in (">", ">>")]
-                yield os.path.basename(names[0]), any(t != "/dev/null" for t in targets)
+            if segment:
+                yield segment
             segment = []
 
 
@@ -333,7 +345,16 @@ _READ_ONLY = {
     "pwd",
     "diff",
 }
-_WRITING_FLAGS = ("-delete", "-exec", "-execdir", "-ok", "-fprint", "-o", "--output")  # of those
+# How an argument of one of those begins when it makes it write a file or run another program.
+_WRITING_FLAGS = {
+    "find": re.compile(r"-(?:delete|exec|ok|fprint|fls)"),
+    "git": re.compile(r"--ou|--op|-O"),
+    "sort": re.compile(r"--o|--co|-[^-]*o"),
+    "tree": re.compile(r"--o|-[^-]*o"),
+}
+# Shell text that runs or writes what `_segments` doesn't see: a substitution, a redirection or a
+# pipe spelled another way than `>`, `>>` and `|`.
+_UNREAD_SHELL = re.compile(r"`|\$\(|&>|>&(?!\d)|>\||\|&")
 # The calls that change no file: builtins and types by their bare name, and methods by their name
 # (of a string, a list, a dict, a set, a path, a match). Any other call may change one.
 _SAFE_FUNCTIONS = {
@@ -353,7 +374,7 @@ _SAFE_METHODS = {
     "sort", "split", "splitlines", "startswith", "stat", "strip", "sub", "title", "update", "upper",
     "values", "walk", "with_name", "with_suffix",
 }  # fmt: skip
-_GIT_READS = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?(?:status|diff|log|show|ls-files|grep|blame|rev-parse)\b")
+_GIT_READS = {"status", "diff", "log", "show", "ls-files", "grep", "blame", "rev-parse"}
 _NOT_RUN = ("denied:", "interrupted:", "not run:", "error:")  # a result whose input never ran
 _RESTARTED = "(the REPL was started again"  # the opening's first aside, in a new worker's first input
 # What has a scope of its own, whose names an input's namespace never holds.
@@ -444,7 +465,7 @@ def _only_reads(call: ast.Call) -> bool:
     if func.attr in _RUNNERS.get(owner, ()):
         return _runs_only_reads(call)
     if func.attr == "open":
-        return owner != "os" and _opens_to_read(call, position=0)
+        return owner != "os" and _opens_to_read(call, position=None)
     if func.attr == "replace":  # a string's takes two or more; a path's (and os's) moves a file
         return owner != "os" and len(call.args) >= 2
     if func.attr == "copy":  # a list's takes nothing; shutil's writes a file
@@ -452,33 +473,66 @@ def _only_reads(call: ast.Call) -> bool:
     return func.attr in _SAFE_METHODS
 
 
-def _opens_to_read(call: ast.Call, *, position: int) -> bool:
-    """Whether an `open` call's mode, its argument at `position` or `mode=`, is absent or one that
-    only reads."""
+def _opens_to_read(call: ast.Call, *, position: int | None) -> bool:
+    """Whether an `open` call is known only to read. Its mode is `mode=` or the argument at
+    `position`, absent or a literal that only reads. `position` is None for an `open` on a receiver
+    that may be a path (the mode first) or a module (the file first): then it takes no argument, or
+    one that is a reading mode."""
+    if any(k.arg in (None, "opener") for k in call.keywords):
+        return False
+    if any(isinstance(a, ast.Starred) for a in call.args):
+        return False
     mode = next((k.value for k in call.keywords if k.arg == "mode"), None)
-    if mode is None and len(call.args) > position:
+    if position is None:
+        if len(call.args) > 1 or (call.args and not _reading_mode(call.args[0])):
+            return False
+    elif mode is None and len(call.args) > position:
         mode = call.args[position]
-    if mode is None:
-        return True
-    return (
-        isinstance(mode, ast.Constant) and isinstance(mode.value, str) and not set("wax+") & set(mode.value)
-    )
+    return mode is None or _reading_mode(mode)
+
+
+def _reading_mode(node: ast.expr) -> bool:
+    """Whether an expression is a literal mode that opens a file only to read it."""
+    return isinstance(node, ast.Constant) and node.value in ("r", "rb", "rt", "br", "tr")
 
 
 def _runs_only_reads(call: ast.Call) -> bool:
-    """Whether a call that runs a program runs only read-only ones, none sending output to a file.
-    A command the input does not spell out (a variable, an f-string) is not known to."""
-    given = call.args[0] if call.args else None
-    if not isinstance(given, ast.Constant | ast.List | ast.Tuple):
-        return False
+    """Whether a call that runs a program runs only read-only ones, none writing a file. A command
+    the input does not spell out whole (a variable, an f-string, a list holding either) is not known
+    to."""
+    match call.args[:1]:
+        case [ast.Constant()]:
+            pass
+        case [ast.List(elts=elements) | ast.Tuple(elts=elements)]:
+            if not all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in elements):
+                return False
+        case _:
+            return False
     lines = list(_command_lines(ast.Expr(call)))
     return bool(lines) and all(
-        not redirected
-        and (name in _READ_ONLY or (name == "git" and _GIT_READS.search(line) is not None))
-        and not (name in ("find", "sort", "tree") and set(_WRITING_FLAGS) & set(line.split()))
+        not _UNREAD_SHELL.search(line)
+        and not any(redirected for _, redirected in _split(line))
+        and all(_command_reads(segment) for segment in _segments(line))
         for line in lines
-        for name, redirected in _split(line)
     )
+
+
+def _command_reads(segment: Sequence[str]) -> bool:
+    """Whether one command of a shell line is a read-only program given nothing that makes it write."""
+    words = _words_run(segment)
+    if not words:
+        return False
+    name, args = os.path.basename(words[0]), words[1:]
+    if name == "git":
+        subcommand = args[2:3] if args[:1] == ["-C"] else args[:1]
+        if not subcommand or subcommand[0] not in _GIT_READS:
+            return False
+    elif name not in _READ_ONLY:
+        return False
+    if name == "uniq" and len([a for a in args if not a.startswith("-")]) > 1:  # the second is written
+        return False
+    flags = _WRITING_FLAGS.get(name)
+    return flags is None or not any(flags.match(a) for a in args)
 
 
 def _new_repl(previous: str, now: Input, runs: Sequence[str]) -> bool:

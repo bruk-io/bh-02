@@ -186,3 +186,74 @@ def test_work_that_only_reads_between_does_not_hide_a_reuse_miss(tmp_path: Path)
     ]
     for n, middle in enumerate(between):
         assert len(_reuse_findings(tmp_path / str(n), [(_READ, ""), (middle, ""), (_READ, "")])) == 1, middle
+
+
+def _counted_across(sessions: Path, between: Sequence[str]) -> list[str]:
+    """Those of `between` that, run between two reads of a file, leave the second counted as a miss."""
+    return [
+        middle
+        for n, middle in enumerate(between)
+        if _reuse_findings(sessions / str(n), [(_READ, ""), (middle, ""), (_READ, "")])
+    ]
+
+
+def test_a_module_level_open_that_writes_is_not_read_as_a_path_opened_to_read(tmp_path: Path) -> None:
+    """`io.open(path, mode)` takes the path first, a path's own `open` the mode: a receiver the
+    script cannot tell apart is read only when no argument could be a writing mode."""
+    between = [
+        "io.open('b.py', 'w')",
+        "codecs.open('b.py', 'w')",
+        "gzip.open('b.gz', mode='wb')",
+        "print('x', file=io.open('b.py', 'w'))",
+        "with io.open('b.py', 'w') as g:\n    print(1, file=g)",
+        "p.open(mode)",
+        "p.open(*args)",
+        "open('b.py', **options)",
+        "open('b.py', opener=fix)",
+    ]
+    assert _counted_across(tmp_path, between) == []
+
+
+def test_a_program_that_is_not_spelled_out_or_may_write_forgets(tmp_path: Path) -> None:
+    """A word held in a variable may be a writing flag or an output file, and some programs write
+    with no redirect: none of these is known only to read."""
+    lists = [
+        "['find', root, '-name', 'a.py', '-delete']",
+        "['sort', src, '-o', 'a.py']",
+        "['cat', *names]",
+        "['git', 'diff', ref]",
+        "['sort', '--output=a.py', 'b']",
+        "['sort', '-oa.py', 'b']",
+        "['sort', '-uo', 'a.py', 'b']",
+        "['tree', '-oa.py']",
+        "['uniq', 'b', 'a.py']",
+        "['git', 'diff', '--output=a.py']",
+        "['find', '.', '-fprintf', 'a.py', 'x']",
+        "['find', '.', '-fls', 'a.py']",
+        "['find', '.', '-okdir', 'rm', '{}', ';']",
+    ]
+    shell = [
+        "git checkout . && git status",
+        "git status; git stash",
+        "echo `rm a.py`",
+        'echo "$(rm a.py)"',
+        "cat b.py &> a.py",
+        "cat b.py >& a.py",
+        "cat b.py >| a.py",
+        "cat b.py |& tee a.py",
+    ]
+    between = [f"subprocess.run({words}, capture_output=True)" for words in lists]
+    between += [f"subprocess.run({line!r}, shell=True, capture_output=True)" for line in shell]
+    assert _counted_across(tmp_path, between) == []
+
+
+def test_reading_opens_and_programs_between_do_not_hide_a_reuse_miss(tmp_path: Path) -> None:
+    lines = [
+        "git -C sub log --oneline | sort -r | uniq -c",
+        "find . -name '*.py' 2>/dev/null | wc -l",
+        "grep -o x b.py > /dev/null 2>&1",
+        "git status && git diff",
+    ]
+    between = [f"subprocess.run({line!r}, shell=True, capture_output=True)" for line in lines]
+    between += ["p.open().read()", "p.open('rb').read()", "open('b.py', 'r').read()"]
+    assert _counted_across(tmp_path, between) == between
