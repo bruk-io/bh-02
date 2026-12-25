@@ -130,9 +130,9 @@ that needs something reaches it through the public API or the API grows.
 
 ## Green for this member
 
-Every module and every suite is built; all four commands below pass. Not `scripts/check`: this
-package was replaced wholesale, so the call sites outside cordis do not resolve and the root gate
-reports findings before any line here is wrong (`DESIGN.md` §5.0). Green is:
+This member alone is green when the four commands below pass. The rest of the workspace is built
+on this API, so a change to a public name or to what one does also needs `scripts/check` from the
+root.
 
 ```
 uv run pytest libs/cordis -q
@@ -164,9 +164,7 @@ reached from `libs/cordis`. Four things about those spellings, each of which fai
 On a fresh checkout of this branch, `import cordis` can fail even after `uv sync --all-packages`:
 a sync run while `src/cordis/` held only `py.typed` installs an editable wheel with no `.pth`,
 and later syncs then see nothing to do. `uv sync --all-packages --reinstall-package cordis` fixes
-it. Also expect `uv run mypy` over the root `[tool.mypy] files` to report errors outside this
-member until the migration phase (call sites on the old API) — that is `DESIGN.md`'s R-F, not
-damage.
+it.
 
 ## The suites, and which one to run after what
 
