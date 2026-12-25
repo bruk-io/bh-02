@@ -15,6 +15,7 @@ from subagents_cordis_plugin import (
     GENERAL,
     SHIPPED,
     AgentType,
+    Progress,
     Report,
     Steps,
     TypeFile,
@@ -330,9 +331,11 @@ def test_a_child_s_usage_is_one_usage_event_or_none() -> None:
 
 
 def test_agent_wait_says_the_reports_in_order_then_who_still_runs_then_names_it_has_none_of() -> None:
-    said = waited([("a-2", "Report two"), ("a-1", "Report one")], ["a-3"], ["zz"], ["a-1", "a-2", "a-3"])
+    running = [Progress("a-3", "waiting to start")]
+    said = waited([("a-2", "Report two"), ("a-1", "Report one")], running, ["zz"], ["a-1", "a-2", "a-3"])
     assert said == (
-        "Report two\n\nReport one\n\nStill running: a-3; agent_wait again for their reports.\n\n"
+        "Report two\n\nReport one\n\n"
+        "Still running (agent_wait again for their reports):\n- a-3: waiting to start\n\n"
         "error: no background agent is named 'zz'; the background agents of this session are a-1, a-2, a-3"
     )
     assert waited([], [], [], []).startswith("No agents named")
