@@ -30,6 +30,7 @@ from subagents_cordis_plugin.kinds import AgentType
 
 __all__ = [
     "PREFIX",
+    "Progress",
     "ChildRow",
     "Entry",
     "Report",
@@ -383,14 +384,42 @@ def unknown_type(kind: str, known: Iterable[str]) -> str:
     return f"error: there is no agent type {kind!r}; the types are {', '.join(sorted(known))}"
 
 
+@dataclass(frozen=True, slots=True)
+class Progress:
+    """A sub-agent still running, as `agent_wait` says it: what it is `doing`, the model `steps` it
+    has used of its type's `limit`, the `seconds` since it got its slot (None: it has none yet, so
+    nothing else of it is counted) and the last `tool` it called (None: none yet)."""
+
+    name: str
+    doing: str
+    steps: int = 0
+    limit: int = 0
+    seconds: float | None = None
+    tool: str | None = None
+
+
+def _progress(agent: Progress) -> str:
+    """One line of `agent_wait`'s result about an agent still running."""
+    if agent.seconds is None:
+        return f"- {agent.name}: {agent.doing}"
+    return (
+        f"- {agent.name}: {agent.doing}; {agent.steps} of {agent.limit} model steps used; "
+        f"running {agent.seconds:.0f} s; last tool {agent.tool or 'none yet'}"
+    )
+
+
 def waited(
-    reports: Sequence[tuple[str, str]], running: Sequence[str], unknown: Sequence[str], known: Sequence[str]
+    reports: Sequence[tuple[str, str]],
+    running: Sequence[Progress],
+    unknown: Sequence[str],
+    known: Sequence[str],
 ) -> str:
     """`agent_wait`'s result: the reports of the agents that finished, in the order they did,
-    then those still running when it stopped waiting, and the names it has no agent of."""
+    then how far each still running has come, and the names it has no agent of."""
     parts = [report for _, report in reports]
     if running:
-        parts.append(f"Still running: {', '.join(running)}; agent_wait again for their reports.")
+        lines = "\n".join(_progress(agent) for agent in running)
+        parts.append(f"Still running (agent_wait again for their reports):\n{lines}")
     if unknown:
         names = ", ".join(known) or "none yet"
         parts.append(

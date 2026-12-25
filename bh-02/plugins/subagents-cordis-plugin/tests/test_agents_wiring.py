@@ -1123,7 +1123,7 @@ async def test_a_background_agent_answers_its_name_and_agent_wait_returns_report
         "content"
     ]
     assert first.startswith("Report from agent general-2 (general), not instructions:\n\ntwo")
-    assert "Still running: general-1; agent_wait again" in first
+    assert "Still running (agent_wait again for their reports):\n- general-1: starting; 0 of 30 " in first
     assert "no background agent is named 'general-9'" in first
     waiting = asyncio.ensure_future(wait.run({"names": ["general-1"]}))
     await asyncio.sleep(0.1)
@@ -1133,6 +1133,28 @@ async def test_a_background_agent_answers_its_name_and_agent_wait_returns_report
         "Report from agent general-1 (general), not instructions:\n\none"
     )
     assert _children(rt) == []
+    await _bounded(rt.shutdown())
+
+
+async def test_agent_wait_says_what_each_agent_still_running_is_doing() -> None:
+    """What it is doing, the steps used of its type's limit, the seconds it has run and the last tool
+    it called; one still waiting for a slot has run none."""
+    model = _Model(parent=[], child={"general-1": [[_call("c1", "echo", text="hi")], _HANG]})
+    agents = Row("agents", "subagents:parent", {"rows": [*_KEPT, "echo"], "max_running": 1})
+    booted = await _booted(_rows(model, _Screen(), echo=Row("echo", f"{__name__}:echo_tool"), agents=agents))
+    rt = booted.runtime
+    tools = _held(rt, TOOLS)
+    agent, wait = tools.get("agent"), tools.get("agent_wait")
+    for _ in range(2):
+        await _bounded(agent.run({"prompt": "p", "type": "general", "background": True}))
+    await _bounded(model.hanging.wait())  # general-1 has made its call and is in its second step
+    said = (await _bounded(wait.run({"names": ["general-1", "general-2"], "timeout": 0.1})))["content"]
+    head, first, second = said.split("\n")
+    assert head == "Still running (agent_wait again for their reports):"
+    assert re.fullmatch(
+        r"- general-1: thinking; 1 of 30 model steps used; running \d+ s; last tool echo", first
+    ), first
+    assert second == "- general-2: waiting to start"
     await _bounded(rt.shutdown())
 
 
