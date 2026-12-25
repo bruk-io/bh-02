@@ -129,8 +129,9 @@ Operational facts:
 
 Work is tracked with [asdlc](https://github.com/bruk-io/asdlc) (the Claude Code plugin and its
 `asdlc` command). Anything bigger than a handful of tool calls starts as an intent
-(`intent/<slug>/intent.md`), then a spec, a plan and tasks, each a pull request the owner merges
-or closes; never merge or approve one. `asdlc intent list` and `asdlc task list` are the current
+(`intent/<slug>/intent.md`), then a spec, a plan and tasks, each a pull request. The owner has
+delegated merging to Claude: merge only when CI is green and someone other than the author has
+reviewed it. `asdlc intent list` and `asdlc task list` are the current
 state. `.asdlc/checks` is what `asdlc task stop` runs.
 
 The Backlog.md board that came before is in `archive/backlog/`, read-only history: `TASK-n` and

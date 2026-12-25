@@ -25,8 +25,9 @@ run on. This file is the standing rules; the prompt wins where they differ.
 
 ## How to work
 
-- Start: `asdlc task start <slug>/<task>` moves the checkout to the task's branch.
-- The scope is the deliverable: do what the acceptance criteria ask. Anything else worth doing
+- Start: `asdlc task start <slug>/<task>` moves the checkout to the task's branch (`--resume` for one already
+  started; it needs nothing uncommitted).
+- The scope is the deliverable: do what the task's requirements ask. Anything else worth doing
   goes in your report, never into a change in this one.
 - Prove a gate by planting the violation: a test that guards a safety property is seen failing
   before the fix (or with the guard removed) and passing after. Say in your notes that you saw it
@@ -49,7 +50,9 @@ about a minute, mypy several seconds per run), so run each once, at the point it
   anything outside a member (scripts, the root `pyproject.toml`, docs). After a failure, re-run only
   the failing step's own command (`uv run mypy`, the failing tests, `uv run ruff check`), then the
   member check once more.
-- Never the full `scripts/check`: a criterion that says "scripts/check passes" is the reviewer's to
+- Never run the full `scripts/check` by hand (`asdlc task stop` runs it once, from `.asdlc/checks`;
+  it can outlast a foreground Bash call, so run that in the background, and a failure leaves the
+  pull request a draft): a criterion that says "scripts/check passes" is the reviewer's to
   prove, so say you did not run it.
 - Read every exit code directly, never through a pipe. A PostToolUse hook formats the Python files
   you edit. After a cordis runtime change also run `libs/cordis/tests/test_invariants.py`.
@@ -66,5 +69,5 @@ Commit your work on the task branch with the attribution lines the delegation pr
 `asdlc task stop <slug>/<task>`, which runs the checks, pushes and marks the pull request ready or
 draft. Never merge it. Touch nothing unrelated, and leave the tree clean.
 
-Report in under 400 words: what changed (files), the evidence for each criterion (commands and
+Report in under 400 words: what changed (files), the evidence for each requirement (commands and
 results, including any planted check seen failing), anything you could not verify and why, work worth filing, and the commit sha.
