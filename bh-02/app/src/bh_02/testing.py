@@ -146,8 +146,14 @@ def slow_provider(table: Mapping[str, Any]) -> _SlowStart:
 
 # How the python tool's lines about an input start, which are not what it printed: its note of
 # bh-02's other tools in the namespace, its namespace line, and what a REPL's first input is told of
-# the interpreter when that is not the project's `.venv`'s.
-_NOTES = ("(bh-02's ", "(namespace: ", "(there is no .venv ", "(the project's .venv is not used: ")
+# the interpreter.
+_NOTES = (
+    "(bh-02's ",
+    "(namespace: ",
+    "(inputs run on the project's .venv",
+    "(there is no .venv ",
+    "(the project's .venv is not used: ",
+)
 
 
 def _printed(content: str) -> str:
