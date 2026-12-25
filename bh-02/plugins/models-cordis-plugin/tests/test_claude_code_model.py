@@ -858,3 +858,54 @@ def test_a_refused_credential_says_what_to_do_in_bh_02_s_words_only() -> None:
     assert "/login" not in error.message and "local.env" not in error.message
     limited = failure_of("rate_limit", "API Error: 429")
     assert limited.message.endswith("(API Error: 429)")  # a detail that helps is kept
+
+
+def test_an_api_key_s_rate_limit_is_not_said_to_be_the_subscription_s() -> None:
+    error = failure_of("rate_limit", "API Error: 429", api_key_model="api/sonnet")
+    assert "the endpoint 'api'" in error.message and "API key" in error.message
+    assert "Claude usage limit" not in error.message and error.message.endswith("(API Error: 429)")
+
+
+@pytest.mark.parametrize("kind", ["authentication_failed", "billing_error", "rate_limit"])
+def test_an_api_key_sent_to_another_server_is_not_pointed_to_the_claude_console(kind: str) -> None:
+    other = "https://llm.example.com/anthropic"
+    error = failure_of(kind, "", api_key_model="api/sonnet", base_url=other)
+    assert other in error.message and "Console" not in error.message
+
+
+@pytest.mark.parametrize("base_url", [None, "https://api.anthropic.com", "https://api.anthropic.com/"])
+@pytest.mark.parametrize("kind", ["authentication_failed", "billing_error", "rate_limit"])
+def test_an_api_key_sent_to_anthropic_is_pointed_to_the_claude_console(
+    kind: str, base_url: str | None
+) -> None:
+    assert "Claude Console" in failure_of(kind, "", api_key_model="api/sonnet", base_url=base_url).message
+
+
+@pytest.mark.parametrize("token", [KeySpec("env", "BH_TEST_API_KEY"), KeySpec("cmd", "true")])
+async def test_the_provider_says_its_base_url_in_its_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: KeySpec
+) -> None:
+    """A refused step, and a missing `env` key, name the server `base_url` names, not the Console."""
+    other = "https://llm.example.com/anthropic"
+
+    def model() -> ClaudeCodeModel:
+        config = ClaudeCodeConfig(
+            state=str(tmp_path / "state"),
+            token=token,
+            cwd=str(tmp_path),
+            api_key=True,
+            name="api/sonnet",
+            base_url=other,
+        )
+        steps = [FakeStep([], error="billing_error")]
+        return ClaudeCodeModel(config, lambda options: FakeClaudeCode(options, steps))
+
+    monkeypatch.delenv("BH_TEST_API_KEY", raising=False)
+    missing = await _failure(model())
+    assert "Console" not in missing.message
+    if token.command is None:
+        assert other in missing.message
+        monkeypatch.setenv("BH_TEST_API_KEY", FAKE_TOKEN)
+        refused = await _failure(model())
+        assert refused.kind == "billing_error" and other in refused.message
+        assert "Console" not in refused.message

@@ -3,7 +3,7 @@ what runs unasked, under `approval`; and `/release`."""
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -34,6 +34,14 @@ class _Registrar(Protocol):
     def register(
         self, spec: Mapping[str, Any], run: Callable[[str], Awaitable[Any]]
     ) -> Callable[[], None]: ...
+
+
+@runtime_checkable
+class _KeyNames(Protocol):
+    """What the unconfined runner reads of the `host` value, when there is one: `key_envs`."""
+
+    @property
+    def key_envs(self) -> Mapping[str, Sequence[str]]: ...
 
 
 @runtime_checkable
@@ -72,8 +80,18 @@ async def confined(ctx: Context, config: object) -> None:
 @component(provide=(RUNNER,))
 def unconfined(ctx: Context, config: object) -> None:
     """Fills a `runner` row with no confinement: `use = "runner:unconfined"` (`--no-jail`). Every
-    input, and every extension to load, is then put to the person."""
-    ctx.set(RUNNER, Runner(Unjailed()))
+    input, and every extension to load, is then put to the person.
+
+    No variable a models file reads a key from reaches what it starts. It reads the default file
+    itself, and asks `host.key_envs` (which covers a file the model row names) at each start. It
+    looks `host` up then, without depending on it, so a composition with no such row still has
+    a runner."""
+
+    def named() -> Iterable[str]:
+        host = ctx.get(HOST)
+        return host.key_envs if isinstance(host, _KeyNames) else ()
+
+    ctx.set(RUNNER, Runner(Unjailed(named)))
 
 
 @component(inject=(RUNNER,), provide=(APPROVAL,))

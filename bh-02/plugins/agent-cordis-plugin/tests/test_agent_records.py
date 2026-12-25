@@ -659,3 +659,15 @@ def test_a_call_record_holds_only_what_it_was_given_and_a_nested_one_adds_its_to
     outer = call_record(at, Answer.UNASKED, None, 4.0, None, [inner])
     assert outer == {"at": START, "answer": "unasked", "took": 4.0, "nested": [inner]}
     assert "nested" not in nested_record("outer", outer)  # a nested call lists none of its own
+
+
+def test_the_one_hour_share_of_the_cache_writes_is_summed_and_is_absent_when_no_part_says_it() -> None:
+    said = summed(
+        [
+            usage(cache_creation_input_tokens=5, cache_creation_1h_input_tokens=5),
+            usage(cache_creation_input_tokens=0, cache_creation_1h_input_tokens=0),
+        ]
+    )
+    assert said is not None and said.get("cache_creation_1h_input_tokens") == 5
+    unsaid = summed([usage(cache_creation_input_tokens=5)])
+    assert unsaid is not None and "cache_creation_1h_input_tokens" not in unsaid

@@ -90,6 +90,7 @@ class _UsageRecord(TypedDict, closed=True):
     output_tokens: int
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
+    cache_creation_1h_input_tokens: NotRequired[int]
     cost_usd: NotRequired[float]
     partial: NotRequired[Literal[True]]
 

@@ -2,8 +2,12 @@
 step's name, everything it wrote, `ok` or `FAILED: name`, in the order of the plan, with a
 non-zero exit if any step failed."""
 
+import glob
 import importlib.util
+import json
+import subprocess
 import sys
+import tomllib
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
@@ -11,7 +15,8 @@ from types import ModuleType
 import pytest
 from click.testing import CliRunner
 
-_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "check"
+_REPOSITORY = Path(__file__).resolve().parents[3]
+_SCRIPT = _REPOSITORY / "scripts" / "check"
 
 
 @pytest.fixture
@@ -181,3 +186,71 @@ def test_a_run_of_steps_that_all_pass_and_skips_exits_zero(
     steps = (check.Step("fine", _python("pass")), check.Skipped("later", "not here"))
 
     assert _run_main(check, monkeypatch, steps)[0] == 0
+
+
+def _mypy_files() -> list[str]:
+    """The root pyproject.toml's `[tool.mypy] files`."""
+    config = tomllib.loads((_REPOSITORY / "pyproject.toml").read_text())
+    found: list[str] = config["tool"]["mypy"]["files"]
+    return found
+
+
+def test_a_removed_members_leftover_src_does_not_fail_mypy(tmp_path: Path) -> None:
+    """A removed member's `src/` stays on disk while its `__pycache__` does, and mypy refuses a
+    directory with no .py file. The real `files` list is run over a tree that has a real module for
+    every entry and, for each globbed one, a leftover beside it; every real module is checked."""
+    modules = 0
+    for number, entry in enumerate(_mypy_files()):
+        head = entry.split("/**")[0]
+        member = tmp_path / head.replace("*", f"member{number}")
+        package = member / f"pkg{number}"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        modules += 1
+        if "*" in head:
+            cache = tmp_path / head.replace("*", f"gone{number}") / "gone" / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "mod.cpython-315.pyc").write_bytes(b"")
+    (tmp_path / "pyproject.toml").write_text(f"[tool.mypy]\nfiles = {json.dumps(_mypy_files())}\n")
+
+    done = subprocess.run(
+        [sys.executable, "-m", "mypy", "--config-file", "pyproject.toml"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"no issues found in {modules} source files" in done.stdout
+
+
+def test_mypys_files_hold_every_python_file_in_every_source_directory() -> None:
+    covered: set[Path] = set()
+    for entry in _mypy_files():
+        for match in glob.glob(entry, root_dir=_REPOSITORY, recursive=True):
+            path = _REPOSITORY / match
+            covered |= set(path.rglob("*.py*")) if path.is_dir() else {path}
+    sources = ["bh-02/app/src", "bh-02/plugins/*/src", "libs/*/src", "docs/hooks"]
+    sources += ["examples/*/app/src", "examples/*/plugins/*/src"]
+    present = {
+        path
+        for pattern in sources
+        for directory in _REPOSITORY.glob(pattern)
+        for path in directory.rglob("*")
+        if path.suffix in (".py", ".pyi")
+    }
+
+    assert present
+    assert present - covered == set()
+
+
+def test_a_member_whose_src_holds_no_python_file_has_no_src_to_type(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    cache = tmp_path / "src" / "gone" / "__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "mod.cpython-315.pyc").write_bytes(b"")
+    assert not check.has_sources(tmp_path)
+
+    (tmp_path / "src" / "gone" / "mod.py").write_text("")
+    assert check.has_sources(tmp_path)

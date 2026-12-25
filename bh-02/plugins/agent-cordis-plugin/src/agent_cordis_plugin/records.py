@@ -92,6 +92,7 @@ class Usage(TypedDict, closed=True):
     output_tokens: int
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
+    cache_creation_1h_input_tokens: NotRequired[int]
     cost_usd: NotRequired[float]
     partial: NotRequired[Literal[True]]
 
@@ -167,6 +168,8 @@ def summed(usage: Sequence[Json]) -> Usage | None:
         "cache_read_input_tokens": _added(usage, "cache_read_input_tokens"),
         "cache_creation_input_tokens": _added(usage, "cache_creation_input_tokens"),
     }
+    if any(u.get("cache_creation_1h_input_tokens") is not None for u in usage):
+        total["cache_creation_1h_input_tokens"] = _added(usage, "cache_creation_1h_input_tokens")
     if costs := [float(u["cost_usd"]) for u in usage if u.get("cost_usd") is not None]:
         total["cost_usd"] = sum(costs)
     if usage[-1].get("partial"):

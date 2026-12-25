@@ -148,3 +148,141 @@ def test_work_not_kept_or_kept_by_an_input_that_failed_is_not_a_reuse_miss(tmp_p
 def test_a_read_only_program_between_does_not_hide_a_reuse_miss(tmp_path: Path) -> None:
     status = "print(subprocess.run(['git', 'status'], capture_output=True, text=True).stdout)"
     assert len(_reuse_findings(tmp_path, [(_READ, ""), (status, ""), (_READ, "")])) == 1
+
+
+def test_a_file_read_again_after_any_kind_of_change_is_not_a_reuse_miss(tmp_path: Path) -> None:
+    """A file changes by more than `write_text`, and by code the input doesn't show: a function
+    defined earlier, a runner imported earlier. Whatever is not known only to read forgets."""
+    between = [
+        "Path('a.py').write_bytes(b'x = 1')",
+        "Path('a.py').unlink()",
+        "Path('b.py').rename('a.py')",
+        "Path('b.py').replace('a.py')",
+        "shutil.copy('b.py', 'a.py')",
+        "os.replace('b.py', 'a.py')",
+        "fix()",
+        "search()",
+        "run(['sed', '-i', '', 's/x/y/', 'a.py'])",
+        "subprocess.run(command, capture_output=True)",
+        "subprocess.run(f'cat {names}', shell=True, capture_output=True)",
+        "subprocess.run(['find', '.', '-name', 'a.py', '-delete'], capture_output=True)",
+        "list(map(os.unlink, ['a.py']))",
+        "out.write('x')",
+        "tools.search(pattern='x')",
+        "Path('a.py').open('r+')",
+    ]
+    for n, middle in enumerate(between):
+        assert _reuse_findings(tmp_path / str(n), [(_READ, ""), (middle, ""), (_READ, "")]) == [], middle
+
+
+def test_work_that_only_reads_between_does_not_hide_a_reuse_miss(tmp_path: Path) -> None:
+    between = [
+        "print(len(text.splitlines()), sorted(set(text.split()))[:5])",
+        "print(text.replace('x', 'y').count('y'))",
+        "lines = [l.strip() for l in text.splitlines() if l.startswith('def ')]\nlines.sort()",
+        "with open('b.py') as f:\n    other = f.read()",
+        "print(Path('b.py').open(encoding='utf-8').read())",
+        "found = re.findall(r'x', text)\ncopied = found.copy()",
+    ]
+    for n, middle in enumerate(between):
+        assert len(_reuse_findings(tmp_path / str(n), [(_READ, ""), (middle, ""), (_READ, "")])) == 1, middle
+
+
+def _counted_across(sessions: Path, between: Sequence[str]) -> list[str]:
+    """Those of `between` that, run between two reads of a file, leave the second counted as a miss."""
+    return [
+        middle
+        for n, middle in enumerate(between)
+        if _reuse_findings(sessions / str(n), [(_READ, ""), (middle, ""), (_READ, "")])
+    ]
+
+
+def test_a_module_level_open_that_writes_is_not_read_as_a_path_opened_to_read(tmp_path: Path) -> None:
+    """`io.open(path, mode)` takes the path first, a path's own `open` the mode: a receiver the
+    script cannot tell apart is read only when no argument could be a writing mode."""
+    between = [
+        "io.open('b.py', 'w')",
+        "codecs.open('b.py', 'w')",
+        "gzip.open('b.gz', mode='wb')",
+        "print('x', file=io.open('b.py', 'w'))",
+        "with io.open('b.py', 'w') as g:\n    print(1, file=g)",
+        "p.open(mode)",
+        "p.open(*args)",
+        "open('b.py', **options)",
+        "open('b.py', opener=fix)",
+    ]
+    assert _counted_across(tmp_path, between) == []
+
+
+def test_a_program_that_is_not_spelled_out_or_may_write_forgets(tmp_path: Path) -> None:
+    """A word held in a variable may be a writing flag or an output file, and some programs write
+    with no redirect: none of these is known only to read."""
+    lists = [
+        "['find', root, '-name', 'a.py', '-delete']",
+        "['sort', src, '-o', 'a.py']",
+        "['cat', *names]",
+        "['git', 'diff', ref]",
+        "['sort', '--output=a.py', 'b']",
+        "['sort', '-oa.py', 'b']",
+        "['sort', '-uo', 'a.py', 'b']",
+        "['tree', '-oa.py']",
+        "['uniq', 'b', 'a.py']",
+        "['git', 'diff', '--output=a.py']",
+        "['find', '.', '-fprintf', 'a.py', 'x']",
+        "['find', '.', '-fls', 'a.py']",
+        "['find', '.', '-okdir', 'rm', '{}', ';']",
+    ]
+    shell = [
+        "git checkout . && git status",
+        "git status; git stash",
+        "echo `rm a.py`",
+        'echo "$(rm a.py)"',
+        "cat b.py &> a.py",
+        "cat b.py >& a.py",
+        "cat b.py >| a.py",
+        "cat b.py |& tee a.py",
+    ]
+    between = [f"subprocess.run({words}, capture_output=True)" for words in lists]
+    between += [f"subprocess.run({line!r}, shell=True, capture_output=True)" for line in shell]
+    assert _counted_across(tmp_path, between) == []
+
+
+def test_reading_opens_and_programs_between_do_not_hide_a_reuse_miss(tmp_path: Path) -> None:
+    lines = [
+        "git -C sub log --oneline | sort -r | uniq -c",
+        "find . -name '*.py' 2>/dev/null | wc -l",
+        "grep -o x b.py > /dev/null 2>&1",
+        "git status && git diff",
+    ]
+    between = [f"subprocess.run({line!r}, shell=True, capture_output=True)" for line in lines]
+    between += ["p.open().read()", "p.open('rb').read()", "open('b.py', 'r').read()"]
+    assert _counted_across(tmp_path, between) == between
+
+
+def test_a_write_behind_joined_punctuation_or_a_quiet_argument_forgets(tmp_path: Path) -> None:
+    """A parenthesis written against another operator is one word to the splitter, hiding the next
+    command or the redirect; `rg --pre` runs a program; `uniq -` writes its second operand."""
+    shell = [
+        "(cat b);rm a.py",
+        "cat b;(rm a.py)",
+        "cat b &&(rm a.py)",
+        "(cat b)>a.py",
+        "cat <(rm a.py)",
+        "cat b >(tee a.py)",
+        "rg --pre ./fix x",
+        "cat b | uniq - a.py",
+    ]
+    between = [f"subprocess.run({line!r}, shell=True, capture_output=True)" for line in shell]
+    assert _counted_across(tmp_path, between) == []
+
+
+def test_loading_and_asking_about_paths_between_do_not_hide_a_reuse_miss(tmp_path: Path) -> None:
+    between = [
+        "data = json.load(open('b.json'))",
+        "found = os.path.isfile('b'), os.path.isdir('b'), os.path.getsize('b'), Path('b').is_symlink()",
+        "parts = os.path.basename('b/c'), os.path.dirname('b/c'), os.path.splitext('b.py')",
+        "low = text.casefold()",
+        "subprocess.run('(cat b) | wc -l', shell=True, capture_output=True)",
+        "subprocess.run(['rg', '--pretty', 'x'], capture_output=True)",
+    ]
+    assert _counted_across(tmp_path, between) == between
