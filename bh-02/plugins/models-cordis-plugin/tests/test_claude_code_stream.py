@@ -101,3 +101,31 @@ def test_cost_and_names() -> None:
     assert cost_of("claude-haiku-4-5-20251001", {"input_tokens": 1_000_000}) == 1.0
     assert cost_of("a-model-nobody-priced", {"input_tokens": 1}) is None
     assert plain_name("mcp__bh__python") == "python" and plain_name("Bash") == "Bash"
+
+
+def test_a_one_hour_cache_write_is_priced_at_twice_input_and_a_five_minute_one_at_1_25() -> None:
+    written = {"cache_creation_input_tokens": 1_000_000}
+    split = {"ephemeral_5m_input_tokens": 600_000, "ephemeral_1h_input_tokens": 400_000}
+    assert cost_of("claude-haiku-4-5", written) == 1.25  # no split reported: all five-minute
+    assert cost_of("claude-haiku-4-5", written | {"cache_creation_1h_input_tokens": 400_000}) == 1.55
+    assert cost_of("claude-haiku-4-5", written | {"cache_creation": split}) == 1.55
+
+
+def _start(usage: dict[str, object]) -> dict[str, object]:
+    return {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-4-5", "usage": usage}}
+
+
+def test_the_split_the_api_reports_is_in_the_usage_chunks_and_prices_them() -> None:
+    folded = Step()
+    split = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000}
+    (first,) = folded.take(_start({"cache_creation_input_tokens": 1_000_000, "cache_creation": split}))
+    assert first["cache_creation_1h_input_tokens"] == 1_000_000 and first["cost_usd"] == 2.0
+    folded.take(
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 0}}
+    )
+    assert [c for c in folded.finish() if c["type"] == "usage"] == []  # nothing grew since
+
+
+def test_usage_without_the_split_says_nothing_of_it() -> None:
+    (first,) = Step().take(_start({"cache_creation_input_tokens": 1_000_000}))
+    assert "cache_creation_1h_input_tokens" not in first and first["cost_usd"] == 1.25

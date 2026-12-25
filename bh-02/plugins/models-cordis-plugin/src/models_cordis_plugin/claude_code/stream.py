@@ -34,7 +34,9 @@ SERVER: Final = "bh"  # the MCP server's name: Claude Code calls its tools `mcp_
 _PREFIX: Final = f"mcp__{SERVER}__"
 
 # USD per million tokens: (input, output, cache read), Anthropic's first-party list prices
-# (the claude-api reference, cached 2026-06-24). A 5-minute cache write is 1.25x input. On a
+# (the claude-api reference, cached 2026-06-24). A cache write is 1.25x input for a 5-minute entry
+# and 2x for a 1-hour one (https://platform.claude.com/docs/en/build-with-claude/prompt-caching,
+# "Pricing", read 2026-12-25). On a
 # subscription nothing is billed per token: this is what the step would cost on the API, which
 # is what the status bar shows. A model not listed gets no `cost_usd` rather than a guessed one.
 _PRICES: Final[Mapping[str, tuple[float, float, float]]] = {
@@ -49,7 +51,11 @@ _PRICES: Final[Mapping[str, tuple[float, float, float]]] = {
     "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
-_CACHE_WRITE: Final = 1.25
+_CACHE_WRITE: Final = 1.25  # a 5-minute entry's write, times the input price
+_CACHE_WRITE_1H: Final = 2.0
+# The count, within `cache_creation_input_tokens`, of the tokens written to 1-hour entries: only in
+# usage whose API split (`cache_creation.ephemeral_1h_input_tokens`) was reported.
+_WRITTEN_1H: Final = "cache_creation_1h_input_tokens"
 _DATED: Final = re.compile(r"-\d{8}$")  # `claude-haiku-4-5-20251001` is priced as `claude-haiku-4-5`
 _COUNTS: Final = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
@@ -63,20 +69,32 @@ def cost_of(model: str, usage: Json) -> float | None:
     """One step's cost in USD from its token counts, or None for a model the table does not list.
 
     `usage` carries the API's split: `input_tokens` (uncached), `cache_creation_input_tokens`,
-    `cache_read_input_tokens`, `output_tokens`. The exact id is looked up first, so
-    `claude-opus-5-5` is never priced as `claude-opus-5`.
+    `cache_read_input_tokens`, `output_tokens`. Of the cache writes, those the API's split
+    (`cache_creation`, or the usage chunk's `cache_creation_1h_input_tokens`) says went to 1-hour
+    entries are priced as such, and the rest (all of them, with no split) as 5-minute ones. The exact
+    id is looked up first, so `claude-opus-5-5` is never priced as `claude-opus-5`.
     """
     price = _PRICES.get(model) or _PRICES.get(_DATED.sub("", model))
     if price is None:
         return None
     base, out, read = price
+    hour = _written_1h(usage) or 0
     total = (
         int(usage.get("input_tokens") or 0) * base
-        + int(usage.get("cache_creation_input_tokens") or 0) * base * _CACHE_WRITE
+        + (int(usage.get("cache_creation_input_tokens") or 0) - hour) * base * _CACHE_WRITE
+        + hour * base * _CACHE_WRITE_1H
         + int(usage.get("cache_read_input_tokens") or 0) * read
         + int(usage.get("output_tokens") or 0) * out
     )
     return total / 1_000_000
+
+
+def _written_1h(usage: Json) -> int | None:
+    """The tokens of `usage`'s cache writes that went to 1-hour entries, or None when it does not
+    say: the API's `cache_creation` split, else the count a usage chunk carries."""
+    split = usage.get("cache_creation")
+    value = split.get("ephemeral_1h_input_tokens") if isinstance(split, Mapping) else usage.get(_WRITTEN_1H)
+    return value if isinstance(value, int) else None
 
 
 def _blank(block: Json) -> bool:
@@ -189,6 +207,8 @@ class Step:
         for key in _COUNTS:
             if isinstance(value := usage.get(key), int):
                 self._usage[key] = value  # message_delta's counts are cumulative: the last one stands
+        if (hour := _written_1h(usage)) is not None:
+            self._usage[_WRITTEN_1H] = hour
 
     def _delta(self, index: int, delta: Json) -> list[dict[str, Any]]:
         block = self._blocks.get(index)
@@ -271,6 +291,8 @@ class Step:
             "cache_read_input_tokens": grown.get("cache_read_input_tokens", 0),
             "cache_creation_input_tokens": grown.get("cache_creation_input_tokens", 0),
         }
+        if _WRITTEN_1H in self._usage:
+            used[_WRITTEN_1H] = grown[_WRITTEN_1H]
         if "output_tokens" not in self._usage:
             used["partial"] = True  # the output count is still to come (CONTRACTS.md: usage)
         if self.model:
