@@ -32,8 +32,10 @@ each one load-bearing for the suites above it:
 - **A stage carries its own inverse's payload.** `edit^t` "assign[s] to the fields it names the
   values the premises computed at `γ^t`" (paper line 2022) while being applied to `Ψ^t(γ^t)`,
   so `h` — the inverse the iteration yielded — has to be recoverable from the token alone.
-  `Stage.restore` and `Stage.uid` are what make that true, and what make
-  `apply_step == edit ∘ state_map` an identity rather than an approximation.
+  `Stage.restore`, `Stage.op` and `Stage.uid` are what make that true, and what make
+  `apply_step == edit ∘ state_map` an identity rather than an approximation. So an operation
+  here is one of two kinds: a constant write, undone by the value its author names, or an
+  `Invertible`, whose inverse reads the argument alone.
 
 - **§4.4 Failure is taken whole.** `L-Divert-Fail` is the tenth rule *and* L-Begin requires an
   error-free fiber (paper lines 2909-2910), because the amendment that makes `quiet` admit a
@@ -80,6 +82,7 @@ from cordis.model import (
 __all__ = [
     "NINE",
     "EqLookup",
+    "Invertible",
     "Root",
     "Row",
     "Rule",
@@ -146,10 +149,14 @@ _LIFECYCLE: tuple[Rule, ...] = ("L-Begin", "L-Iter", "L-Finish", "L-Divert", "L-
 """The six rules `enabled` searches — Theorem 73's own list (paper lines 2539-2541).
 
 `L-Divert-Fail` is deliberately absent: whether an iteration raises is the iteration's business
-and not the environment's, so a failure is never a step a scheduler may *choose*. Progress is
+and not the environment's, so a failure is never a step a scheduler may *choose*, and `enabled`
+adds it only where the iteration has no other outcome (`_refused`). Progress is
 read over these six, and while the theorem "appeals to the aborting alternative of L-Divert
 nowhere" (paper line 2541) that alternative is still a rule, so both of L-Divert's are
 searched."""
+
+_REFUSAL = sentinel("_REFUSAL")
+"""The `ξ` of an instantiation whose O-Insert the premises refuse, as `enabled` offers it."""
 
 Root = sentinel("Root")
 """The `root` marker of Definition 49, tested with `is` (R-D's discipline)."""
@@ -210,13 +217,31 @@ class Spec:
 
 
 @dataclass(frozen=True, slots=True)
+class Invertible:
+    """An operation `a ∈ 𝒜_k` as the oracle holds one: eq. 30 with an inverse that reads the
+    argument and nothing of the state the operation was applied at.
+
+    `forward(v, x)` is the value the operation leaves and `backward(v', x)` withdraws it from
+    whatever value holds by then, the author owing `backward(forward(v, x), x) ≃_k v`
+    (Definition 8). That is what lets `h` be recovered from the token alone, and what an
+    operation needs to commute with another at its key: an entry added under its own name, a
+    count moved by an amount. An operation whose inverse depends on what it displaced is the
+    constant write a `Stage` without an `op` makes, which commutes with no other write.
+    """
+
+    forward: Callable[[Any, Any], Any]
+    backward: Callable[[Any, Any], Any]
+
+
+@dataclass(frozen=True, slots=True)
 class Stage:
     """One iteration of `e_n`, as a value (Definition 56; `StageKind` has the grammar).
 
     A symbolic step: hashable, comparable and replayable, which is what lets a history be a
-    value. `key`/`value` are a provision's or an operation's binding, `restore` the value an
-    operation's inverse writes back, `spec` an instantiation's component and `uid` **the name it
-    draws**.
+    value. `key`/`value` are a provision's or an operation's binding, `spec` an instantiation's
+    component and `uid` **the name it draws**. An operation is one of two kinds: without an
+    `op` it writes `value` and its inverse writes `restore` back, and with one `value` is the
+    argument `x` of eq. 30 and `restore` is unread.
 
     The name is on the token rather than drawn by the rule because Definition 58's `edit^t` is
     applied to `Ψ^t(γ^t)` while computing its values at `γ^t`: an instantiation's inverse is
@@ -232,6 +257,7 @@ class Stage:
     restore: Any = None
     spec: Spec | None = None
     uid: Uid | None = None
+    op: Invertible | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -526,8 +552,23 @@ def _landing(state: State, row: Row, /) -> bool:
     return not row.remaining or _yields(state, row.remaining[0])
 
 
+def _iteration(state: State, uid: Uid, token: object, /) -> State:
+    """`pr₁ ∘ i` of one forward iteration, in Definition 56's three forms alone.
+
+    "restrict" and "retire" are what inverses are made of and no forward iteration (paper lines
+    1957-1961), so a program holding one writes nothing there, as `_inverse` yields nothing for
+    it: run forward, a "retire" wrote another fiber's `τ`, which Lemma 59(5) gives to an
+    O-Retire alone.
+    """
+    stage = _stage(token)
+    if stage is None or stage.kind in ("restrict", "retire"):
+        return state
+    return _perform(state, uid, stage)
+
+
 def _perform(state: State, uid: Uid, stage: Stage, /) -> State:
-    """One iteration's `pr₁ ∘ i`, confined to `n` (Definition 55, Lemma 57).
+    """One map of `𝔐(e_n)`, a forward iteration's or an inverse's, confined to `n` (Definition
+    55, Lemma 57).
 
     A stage outside Definition 56's grammar at `n` — a provision outside `p_n`, an operation
     outside `d_n ∪ p_n`, an instantiation whose O-Insert the premises refuse — writes nothing:
@@ -554,7 +595,9 @@ def _perform(state: State, uid: Uid, stage: Stage, /) -> State:
                 return state
             held = state.fibers[holder]
             realm = realm_of(_ONE_REALM, stage.key)
-            moved = replace(held.table[realm], value=stage.value)
+            impl = held.table[realm]
+            written = stage.value if stage.op is None else stage.op.forward(impl.value, stage.value)
+            moved = replace(impl, value=written)
             return _replace_row(state, holder, replace(held, table=frozendict({**held.table, realm: moved})))
         case "restrict":
             if stage.key is None:
@@ -603,6 +646,8 @@ def _inverse(token: object, /) -> Stage | None:
     match stage.kind:
         case "provide":
             return Stage("restrict", key=stage.key)
+        case "operate" if stage.op is not None:
+            return replace(stage, op=Invertible(forward=stage.op.backward, backward=stage.op.forward))
         case "operate":
             return Stage("operate", key=stage.key, value=stage.restore, restore=stage.value)
         case "instantiate":
@@ -867,11 +912,9 @@ def state_map(state: State, step: Step, /) -> State:
         return state
     match step.rule:
         case "L-Iter" | "L-Finish" if row.remaining:
-            stage = _stage(row.remaining[0])
-            return state if stage is None else _perform(state, step.uid, stage)
+            return _iteration(state, step.uid, row.remaining[0])
         case "L-Divert" if step.landing and row.remaining:
-            landed = _stage(row.remaining[0])
-            return state if landed is None else _perform(state, step.uid, landed)
+            return _iteration(state, step.uid, row.remaining[0])
         case "L-Unload":
             return _apply_accumulator(state, step.uid)
         case _:
@@ -977,11 +1020,26 @@ def apply_step(state: State, step: Step, /) -> State:
     return edit(state_map(state, step), step)
 
 
+def _refused(state: State, uid: Uid, /) -> bool:
+    """Whether `n` is at its committed view holding an iteration that does not yield.
+
+    Without this fiber's raise the state is stuck, against Theorem 73(1): L-Iter and L-Finish
+    lack their third premise (`_yields`) and L-Divert its second. Away from `ω` an aborting
+    L-Divert applies, and the shell's guard takes it before the iteration ever runs.
+    """
+    row = state.fibers[uid]
+    return (
+        row.state is FiberState.LOADING and not _landing(state, row) and _target(state, uid) == _recorded(row)
+    )
+
+
 def enabled(state: State, /) -> tuple[Step, ...]:
     """Every applicable lifecycle step; the no-deadlock search of Theorem 73(1).
 
-    The six rules of `_LIFECYCLE`, with both of L-Divert's alternatives and without
-    `L-Divert-Fail`. The order is the registry's own and carries no meaning: "the rules are
+    The six rules of `_LIFECYCLE`, with both of L-Divert's alternatives, and `L-Divert-Fail`
+    only where an iteration cannot yield (`_refused`): there the raise is the iteration's own
+    and no other rule applies, where elsewhere whether it raises is not for a schedule to
+    choose. The order is the registry's own and carries no meaning: "the rules are
     nondeterministic ... the relation commits to no order among them" (paper lines 1913-1914),
     so a caller picks from this tuple and a test may not assert its order.
     """
@@ -990,6 +1048,8 @@ def enabled(state: State, /) -> tuple[Step, ...]:
         for rule in _LIFECYCLE:
             landings = (True, False) if rule == "L-Divert" else (True,)
             found.extend(step for landing in landings if applicable(state, step := Step(rule, uid, landing)))
+        if _refused(state, uid):
+            found.append(Step("L-Divert-Fail", uid, error=_REFUSAL))
     return tuple(found)
 
 
@@ -1121,7 +1181,7 @@ def _values_equiv(left: dict[Key[Any, Any], Any], right: dict[Key[Any, Any], Any
 
 def _stage_equiv(left: Stage, right: Stage, eq: EqLookup, /) -> bool:
     """One iteration against another, its payload read through its key's own `≃_k`."""
-    if (left.kind, left.key, left.uid) != (right.kind, right.key, right.uid):
+    if (left.kind, left.key, left.uid, left.op) != (right.kind, right.key, right.uid, right.op):
         return False
     if (left.spec is None) != (right.spec is None):
         return False
@@ -1130,7 +1190,7 @@ def _stage_equiv(left: Stage, right: Stage, eq: EqLookup, /) -> bool:
             return False
         if not _tokens_equiv(left.spec.apply, right.spec.apply, eq):
             return False
-    if left.key is None:
+    if left.key is None or left.op is not None:  # an `op`'s value is its argument, not one of `𝒱_k`
         return bool(left.value == right.value and left.restore == right.restore)
     same = eq(left.key)
     return bool(same(left.value, right.value)) and bool(same(left.restore, right.restore))

@@ -55,7 +55,7 @@ from cordis.component import Component
 from cordis.composition import Entry
 from cordis.loader import Loader
 from cordis.model import ContextLike
-from cordis.modules import ReloadPlan
+from cordis.modules import ReloadPlan, evicts
 
 __all__ = ["Backup", "HmrConfig", "hmr", "invalidate_caches", "reload_modules", "restore_caches"]
 
@@ -82,7 +82,8 @@ class Backup:
     package bound under an evicted submodule's leaf name, as `(parent module, leaf name, bound)`,
     because restoring the `sys.modules` key alone leaves the parent's attribute dangling. `bound`
     is usually the submodule itself and need not be: `from pkg.thing import thing` leaves a
-    function at `pkg.thing` (§11.30).
+    function at `pkg.thing` (§11.30). `kept` is every declined submodule that stays loaded under
+    an evicted package, which the package's new module object has to be given (§13.2).
 
     **Footnote 3's host-specific record and nothing else: there is no component map here, and
     §1.14's third field is gone** (corrected at the wave-7 integration; DESIGN.md §1.14 now
@@ -106,6 +107,7 @@ class Backup:
 
     modules: frozendict[str, ModuleType]
     parents: frozendict[str, tuple[ModuleType, str, object]]
+    kept: frozendict[str, ModuleType]
 
 
 def _hmr_apply(ctx: ContextLike, config: HmrConfig) -> None:
@@ -132,7 +134,10 @@ hmr: Component[HmrConfig] = Component(
     provide=frozenset(),
     name="cordis:hmr",
 )
-"""`@cordisjs/hmr` — an ordinary component with no privileged hook (paper line 3490)."""
+"""`@cordisjs/hmr` — an ordinary component with no privileged hook (paper line 3490).
+
+**It installs nothing: composing it gives no hot replacement** (§13.3). Whoever owns a watcher
+calls Algorithms 8-10 itself."""
 
 
 async def reload_modules(
@@ -144,16 +149,20 @@ async def reload_modules(
     things (Algorithm 5's per-fiber transition and Algorithm 10's engine-level transaction).
 
     Line 2 is `invalidate_caches` and Line 8 `restore_caches`; Lines 3-12 are `Loader.swap`,
-    which says which entries of `plan.swap` it takes and what a failure undoes. A submodule a
-    loaded package binds something else over is imported again first, so that no later import
-    binds the submodule there (§11.30); where that import fails nothing has been swapped, and
-    restoring the caches is the whole rollback.
+    which says which entries of `plan.swap` it takes and what a failure undoes. Two kinds of
+    import come first: a submodule a loaded package binds something else over, so that no
+    later import binds the submodule there (§11.30), and a package that was evicted around a
+    declined submodule, so that the new package object holds it (§13.2). Where one fails
+    nothing has been swapped, and restoring the caches is the whole rollback.
 
     `ctx` is Algorithm 10 Line 1's parameter and §1.14's signature, and nothing here reads it:
     the `ctx.use` of Lines 6 and 11 is the loader's, because `ContextLike` carries no `use` and
     the entry<->fiber binding line 3362 puts on the loader would go stale around any
     instantiation this module made for itself. `entries` is Algorithm 9's full entry list, also
     §1.14's signature; the stale ones are `plan.swap`, in entry order.
+
+    **An inverse must close over what it reverts** (§13.3). Line 2 evicts before any old fiber
+    is disposed, so one that imports a reloaded module in its body reaches the new one.
 
     **A `BaseException` is not rolled back** (§2.9, OD-6). The caches are left evicted too — a
     module that was evicted and never re-imported is loaded afresh by the next `import`, which is
@@ -169,18 +178,21 @@ async def reload_modules(
     """
     backup = invalidate_caches(plan)  # Line 2
     try:
-        _load_shadowed(backup)
+        _rebind(backup)
     except Exception:
         restore_caches(backup)
         raise
     await loader.swap(plan.swap, partial(restore_caches, backup))  # Lines 3-12
 
 
-def _load_shadowed(backup: Backup, /) -> None:
-    """Import each evicted submodule a loaded package binds another object over, and rebind it.
+def _rebind(backup: Backup, /) -> None:
+    """Put back on each package what an import after the eviction would not.
 
-    The package is not executed again, so it keeps what it bound, while the first import of the
-    submodule binds the submodule over it. Once it is in `sys.modules` no later import does.
+    An evicted submodule a loaded package binds another object over is imported and the
+    package's binding restored: the package is not executed again, so it keeps what it bound,
+    while the first import of the submodule binds the submodule over it. A declined submodule
+    under an evicted package is set on the package's new module object: it stayed in
+    `sys.modules`, and Python binds a submodule on its package only when it first loads it.
     """
     for name, (parent, leaf, bound) in backup.parents.items():
         if bound is backup.modules[name] or name.rpartition(".")[0] in backup.modules:
@@ -191,6 +203,16 @@ def _load_shadowed(backup: Backup, /) -> None:
             if error.name != name:  # the file itself gone is no failure: nothing will be bound
                 raise
         setattr(parent, leaf, bound)
+    for name, module in backup.kept.items():
+        parent_name, _, leaf = name.rpartition(".")
+        try:
+            package = importlib.import_module(parent_name)
+        except ModuleNotFoundError as error:
+            if error.name is None or not f"{parent_name}.".startswith(f"{error.name}."):
+                raise  # not the package itself, or one it is in, that has gone
+            continue
+        if leaf not in vars(package):  # what the new body bound is its own
+            setattr(package, leaf, module)
 
 
 def invalidate_caches(plan: ReloadPlan, /) -> Backup:
@@ -240,10 +262,11 @@ def invalidate_caches(plan: ReloadPlan, /) -> Backup:
     imported, obtained without a fresh finder search and without importing a parent package as a
     side effect of asking.
 
-    The prefix test is over a name's **dotted** prefixes, **never a bare `startswith`**, which
-    would sweep `pkgfoo` for an accepted `pkg` — the same test `plan_module_reload` makes, made
-    again here because this one is against the live `sys.modules` rather than the `loaded`
-    snapshot that function was handed, and so reaches a submodule imported since.
+    Which names go is `modules.evicts`, the test `plan_module_reload` makes, made again here
+    because this one is against the live `sys.modules` rather than the `loaded` snapshot that
+    function was handed, and so reaches a submodule imported since. A submodule `plan.keep`
+    holds is left in `sys.modules` and on the old package object, which is what a restore
+    needs, and recorded in `Backup.kept` where its package goes.
     """
     live = sys.modules
 
@@ -256,8 +279,7 @@ def invalidate_caches(plan: ReloadPlan, /) -> Backup:
     modules: dict[str, ModuleType] = {}
     origins: list[str] = []
     for name in sorted(live):
-        parts = name.split(".")
-        if not any(".".join(parts[: depth + 1]) in plan.evict for depth in range(len(parts))):
+        if not evicts(name, plan.evict, plan.keep):
             continue
         module = live[name]
         spec = getattr(module, "__spec__", None)
@@ -291,6 +313,13 @@ def invalidate_caches(plan: ReloadPlan, /) -> Backup:
         if bound is modules[name]:
             delattr(parent, leaf)
 
+    kept: dict[str, ModuleType] = {}
+    for parent_name, package in modules.items():
+        for leaf, bound in vars(package).items():
+            name = f"{parent_name}.{leaf}"
+            if name not in modules and bound is live.get(name) and isinstance(bound, ModuleType):
+                kept[name] = bound
+
     # Pass 3, the module objects themselves.
     for name in evicting:
         del live[name]
@@ -304,7 +333,7 @@ def invalidate_caches(plan: ReloadPlan, /) -> Backup:
     if plan.refresh_finder:
         importlib.invalidate_caches()
 
-    return Backup(modules=frozendict(modules), parents=frozendict(parents))
+    return Backup(modules=frozendict(modules), parents=frozendict(parents), kept=frozendict(kept))
 
 
 def restore_caches(backup: Backup, /) -> None:

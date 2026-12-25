@@ -5,18 +5,32 @@ the function that withdraws it, so a contributor yields `registry.register(...)`
 the remover as the undo. Consumers depend on the registry, never on a
 contributor: adding or removing one reloads nobody.
 
-Both classes keep the paper's commutativity condition (Definition 44): every registration is
-its own entry, so any subset can be withdrawn in any order. That is what makes a set of
-contributors safe to compose from a layer file, where order carries no meaning.
+Each registration is its own entry, so any subset can be withdrawn in any order. That is what
+makes a set of contributors safe to compose from a layer file, where order carries no meaning.
+The paper's commutativity condition (Definition 44) also asks that two registrations read the
+same in either order:
+
+- `Registry` reads by name, so registrations under different names commute. Under one name they
+  do not: the second is refused, whichever row it was, as a second provider of a key is.
+- `Hooks` iterates in the order added, there being no order over callables, so that part is its
+  readers': a reader that makes anything of what the hooks say sorts it.
+
+**An entry must tolerate its owner's teardown.** The broker counts no requests in flight and drains
+none: an entry a consumer took before its remover ran can still be running, or be called, while the
+row that registered it unloads (section 6.2's rolling update unloads a provider only once nothing
+is in flight). So a callable registered here answers or raises properly after its row's inverses
+have run, or its row waits for its own calls in an inverse.
 """
 
 from collections.abc import Callable, Iterator
+from operator import itemgetter
 
 __all__ = ["Hooks", "Registry"]
 
 
 class Registry[T]:
-    """Entries by name. Two entries cannot share a name; a name is one entry."""
+    """Entries by name, read in name order. Two entries cannot share a name; a name is one
+    entry."""
 
     def __init__(self, what: str = "entry") -> None:
         self._what = what  # what an entry is called in messages: "tool", "command"
@@ -50,22 +64,23 @@ class Registry[T]:
         return name in self._entries
 
     def __iter__(self) -> Iterator[tuple[str, T]]:
-        return iter(list(self._entries.items()))
+        return iter(sorted(self._entries.items(), key=itemgetter(0)))
 
     def __len__(self) -> int:
         return len(self._entries)
 
     @property
     def names(self) -> list[str]:
-        return list(self._entries)
+        return sorted(self._entries)
 
     @property
     def values(self) -> list[T]:
-        return list(self._entries.values())
+        return [entry for _, entry in self]
 
 
 class Hooks[F]:
-    """A set of callables whose order must not matter: guards, listeners, policies."""
+    """A set of callables whose order must not matter: guards, listeners, policies. Iteration
+    follows the order they were added in, which is not part of what a reader may rely on."""
 
     def __init__(self) -> None:
         self._hooks: list[tuple[object, F]] = []

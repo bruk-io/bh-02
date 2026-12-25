@@ -3,11 +3,12 @@
 macOS only. One row, `warden-systray:tray`, that binds a **factory** for a menu-bar app under
 the `tray` key — not a constructed app. `TrayApp` wraps AppKit state (`rumps.App`, an
 `NSStatusItem`), which belongs to the main thread; the cordis row that binds it may be
-running on any thread the runtime happens to be on, so it hands back a factory taking the `processes` registry
+running on any thread the runtime happens to be on, so it hands back a zero-argument factory
 and lets whoever owns the main thread call it (`warden.bootstrap.run_with_tray`, which `warden.cli` calls under `--tray`).
 
-`TrayApp` lists the names in `processes` (handed to the factory by the shell, checked against
-its own `Snapshot` Protocol — `names: list[str]` — not by importing `warden_cordis_plugin.Processes`),
+`TrayApp` lists the names in `processes` (read at each refresh from what the row's context
+resolves then, so a reloaded registry is the one listed, and checked against its own `Snapshot`
+Protocol — `names: list[str]` — not by importing `warden_cordis_plugin.Processes`),
 refreshed on a `config.refresh_seconds` timer (`TrayConfig`, default 2s). Read-only: no
 start/stop from the tray yet. `menu_labels` (names -> sorted labels, `"(no processes)"` when
 empty) is the one pure, unit-tested piece; `TrayApp` itself is AppKit-backed and only
