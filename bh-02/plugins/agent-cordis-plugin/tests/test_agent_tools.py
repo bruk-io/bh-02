@@ -89,6 +89,9 @@ class _Approval:
         self.asked.append(question)
         return self.answer
 
+    def why_no(self) -> str:
+        return ""
+
     async def approve(self, question: Any) -> Answer:  # the loop's own, as `Asked` gives it
         if self.unasked(question):
             return Answer.UNASKED

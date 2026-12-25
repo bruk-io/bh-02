@@ -148,6 +148,9 @@ class _Ui:
     async def confirm(self, question: Mapping[str, Any]) -> bool:
         return True
 
+    def why_no(self) -> str:
+        return ""
+
     def status(self, field: str, text: str, *shorter: str) -> None:
         return None
 

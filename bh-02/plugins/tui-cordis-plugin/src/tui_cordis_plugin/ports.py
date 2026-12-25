@@ -463,6 +463,10 @@ class TuiOutput:
         self._post(Asked(question, answer))
         return await answer
 
+    def why_no(self) -> str:
+        """`""`: a no in the app is the person's."""
+        return ""
+
     def lifecycle(self, event: _Lifecycle) -> None:
         """Note a change to the running composition: a row reloaded, or one that failed; and
         tell the bridge which rows are coming up, for a line typed meanwhile. A sub-agent's rows

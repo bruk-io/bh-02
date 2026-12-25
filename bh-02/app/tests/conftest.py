@@ -102,6 +102,9 @@ class Drop:
     async def confirm(self, question: Mapping[str, Any]) -> bool:
         return False
 
+    def why_no(self) -> str:
+        return ""
+
 
 class OneMessage:
     """One message, then no more input: an interactive session that ends on its own."""

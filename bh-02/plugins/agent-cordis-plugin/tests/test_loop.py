@@ -125,13 +125,17 @@ class Confined:
     async def confirm(self, question: Json) -> bool:
         raise AssertionError("nobody is asked about a call that runs unasked")
 
+    def why_no(self) -> str:
+        return ""
+
 
 class Person:
     """An approval over no jail: the person answers each question in turn (no once the answers
     run out), it keeps what it was asked, and it can be told to wait on a question for ever. The
     loop's own (`approve`), and an `output`'s `confirm`."""
 
-    def __init__(self, *answers: bool, hang: bool = False) -> None:
+    def __init__(self, *answers: bool, hang: bool = False, why: str = "") -> None:
+        self.why = why
         self.answers = list(answers)
         self.hang = hang
         self.asked: list[Json] = []
@@ -146,6 +150,9 @@ class Person:
 
     async def approve(self, question: Json) -> Answer:
         return Answer.YES if await self.confirm(question) else Answer.NO
+
+    def why_no(self) -> str:
+        return self.why
 
 
 def _saying(line: str) -> Callable[[Json], str]:
@@ -238,6 +245,27 @@ async def test_each_input_is_put_to_approval_and_a_no_runs_nothing() -> None:
     ]
     assert [m["content"] for m in transcript.messages if m["role"] == "tool"] == [DECLINED, "Y"]
     assert shouting.ran == ["y"]  # the no reached the model as text, and the yes ran
+
+
+_NOBODY = (
+    "denied: this run has nobody to ask and did not allow this call, so it did not run; do the task "
+    "without it, or say what could not be done"
+)
+
+
+@pytest.mark.parametrize(("why", "said"), [("", DECLINED), ("this run has nobody to ask", _NOBODY)])
+async def test_a_refused_call_says_why_it_was_refused(why: str, said: str) -> None:
+    """With no reason the person said no; with one, nobody did, and the model is told so: for a
+    step's call and for a call an input made."""
+    shouting, transcript = Shouting(), MemoryTranscript()
+    tools = as_tool(shouting)
+    model = LoopModel(
+        Scripted([call("c1", "python", code="x")], [text("fine")]), tools, transcript, Person(False, why=why)
+    )
+    assert await _collect(model, "go") == "fine"
+    assert [m["content"] for m in transcript.messages if m["role"] == "tool"] == [said]
+    assert await model.nested("python", {"code": "y"}) == {"content": said, "failed": True}
+    assert shouting.ran == []
 
 
 def _swapping(change: str) -> tuple[ToolBroker, Person, Shouting, Shouting]:

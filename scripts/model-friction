@@ -57,7 +57,7 @@ SIGNALS = {
         "redid work a variable held (read files, ran a program, called a tool) in the same REPL, "
         "with nothing between that could change it: a floor"
     ),
-    "declined": "an input the person said no to (unjailed)",
+    "declined": "an input the person, or a run with nobody to ask, said no to (unjailed)",
     "interrupted": "a reply the person stopped mid-input",
     "claude_code": "the model's own text mentions Claude Code",
     "extension_written": "an input that wrote into .bh-02/plugins (the model extending bh-02)",
@@ -299,7 +299,7 @@ def _one_input(session: str, code: str, result: str) -> Iterator[Finding]:
     if result.startswith("error: python takes `code`"):
         yield Finding("no_code", session, _short(result))
         return
-    if result.startswith("denied: the person said no"):
+    if result.startswith(("denied: the person said no", "denied: this run has nobody to ask")):
         yield Finding("declined", session, _short(code))
         return
     if result.startswith(("interrupted: the person stopped", "not run: the person stopped")):

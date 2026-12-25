@@ -18,6 +18,9 @@ class _Screen:
     async def confirm(self, question: Json) -> bool:
         return True
 
+    def why_no(self) -> str:
+        return ""
+
     async def show(self, events: AsyncIterator[Json]) -> None:
         async for _ in events:
             pass

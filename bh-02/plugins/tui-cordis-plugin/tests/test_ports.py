@@ -84,6 +84,10 @@ async def test_ctrl_c_stops_a_running_reply_and_says_whether_one_was() -> None:
     assert not bridge.reply_running
 
 
+def test_a_no_in_the_app_is_the_person_s_with_no_other_reason() -> None:
+    assert TuiOutput(Posted(), Bridge()).why_no() == ""
+
+
 async def test_a_question_nobody_can_answer_is_a_no() -> None:
     posted, bridge = Posted(), Bridge()
     output = TuiOutput(posted, bridge)

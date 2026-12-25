@@ -87,6 +87,9 @@ class Approved:
     async def approve(self, question: Json) -> Answer:
         return Answer.YES
 
+    def why_no(self) -> str:
+        return ""
+
 
 class Prompt:
     """A `system` whose prompt reads the same as the one the conversation began with."""
@@ -445,6 +448,9 @@ class Asking:
         self.stepped.advance(seconds)
         return answer
 
+    def why_no(self) -> str:
+        return ""
+
 
 def slow_tools(stepped: Stepped, ran: list[float]) -> ToolBroker:
     """A `slow` tool that runs as many seconds as it is told on the test's clock."""
@@ -568,6 +574,9 @@ async def test_a_call_whose_question_the_stop_withdrew_has_the_time_alone() -> N
             waiting.set()
             await asyncio.Event().wait()
             return Answer.YES  # pragma: no cover
+
+        def why_no(self) -> str:
+            return ""
 
     model = Timing(stepped, transcript, steps((0.5, text("on it")), (0.0, slow("c1", 0))))
     task = asyncio.create_task(

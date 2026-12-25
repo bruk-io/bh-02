@@ -86,7 +86,8 @@ class _Screen:
     """The parent's `output`: the person says `answer` to every question (or what it answers for
     the question), which it keeps, and the events it is shown."""
 
-    def __init__(self, answer: bool | Callable[[Json], bool] = True) -> None:
+    def __init__(self, answer: bool | Callable[[Json], bool] = True, why: str = "") -> None:
+        self.why = why
         self.asked: list[Json] = []
         self.shown: list[Json] = []
         self.answer = answer
@@ -94,6 +95,9 @@ class _Screen:
     async def confirm(self, question: Json) -> bool:
         self.asked.append(question)
         return self.answer(question) if callable(self.answer) else self.answer
+
+    def why_no(self) -> str:
+        return self.why
 
     async def show(self, events: AsyncIterator[Json]) -> None:
         self.shown += [event async for event in events]
@@ -585,6 +589,34 @@ async def test_a_child_s_question_reaches_the_person_labelled_and_nothing_else_o
     assert agent_call["name"] == "agent" and "agent" not in agent_call  # the parent's own question
     assert child_call["name"] == "echo" and child_call["agent"] == {"name": "general-1", "type": "general"}
     await _bounded(rt.shutdown())
+
+
+@pytest.mark.parametrize(
+    ("why", "said"),
+    [
+        ("", "denied: the person said no to this call"),
+        ("this run has nobody to ask", "denied: this run has nobody to ask and did not allow this call"),
+    ],
+)
+async def test_a_child_s_refused_call_carries_its_parent_s_reason(why: str, said: str) -> None:
+    """The child's loop asks its own `output`, whose `why_no` is the parent's, through `asker`."""
+    model = _Model(
+        parent=[[_call("1", "agent", prompt="p", type="general")], _text("ok")],
+        child=[[_call("c1", "echo", text="hi")], _text("could not")],
+    )
+    screen = _Screen(answer=lambda question: question["name"] == "agent", why=why)  # no to the child's
+    rows = _rows(
+        model,
+        screen,
+        approval=Row("approval", f"{__name__}:fake_rule", {"unasked": False}),
+        echo=Row("echo", f"{__name__}:echo_tool"),
+        agents=Row("agents", "subagents:parent", {"rows": [*_KEPT, "echo"]}),
+    )
+    booted = await _booted(rows)
+    await _bounded(_reply(booted.runtime, "go"))
+    [result] = [str(m["content"]) for r in model.requests for m in r if m.get("call_id") == "c1"]
+    assert result.startswith(said), result
+    await _bounded(booted.runtime.shutdown())
 
 
 async def test_the_child_s_output_is_a_confirm_and_nothing_else() -> None:
@@ -1288,6 +1320,25 @@ async def test_past_the_session_budget_each_start_is_asked_and_a_no_refuses_it()
     )
     assert sum(_CHILD in p for p in model.prompts) == 1  # no second child ran
     await _bounded(booted.runtime.shutdown())
+
+
+async def test_a_start_nobody_could_be_asked_about_says_so(tmp_path: Path) -> None:
+    """A parent `output` with a reason for its no (a run with nobody to ask) puts that reason in
+    the refused start's answer, which names no person and asks the model to ask nobody."""
+    model = _Model(parent=[], child=[_text("one")])
+    screen = _Screen(answer=False, why="this run has nobody to ask")
+    agents = Row("agents", "subagents:parent", {"session_agents": 0})
+    booted = await _booted(_rows(model, screen, tmp_path / "transcript.jsonl", agents=agents))
+    rt = booted.runtime
+    agent = _held(rt, TOOLS).get("agent")
+    result = await _bounded(agent.run({"prompt": "p", "type": "general"}))
+    assert result["content"] == (
+        "denied: this run has nobody to ask and did not allow starting a general sub-agent (the "
+        "session's budget of 0 sub-agents is spent: 0 have started), so none started; do the task "
+        "without it, or say what could not be done"
+    )
+    assert model.prompts == []  # no child ran
+    await _bounded(rt.shutdown())
 
 
 async def test_two_calls_at_once_cannot_both_pass_the_last_of_the_budget(tmp_path: Path) -> None:

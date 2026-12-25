@@ -247,11 +247,15 @@ def start_question(kind: AgentType, input: Mapping[str, Any], why: Sequence[str]
     }
 
 
-def denied(kind: str, why: Sequence[str]) -> str:
-    """The `agent` call's result when the person said no to its start."""
+def denied(kind: str, why: Sequence[str], why_no: str) -> str:
+    """The `agent` call's result when its start was asked about, for the reasons `why`, and
+    answered no: the person's no when `why_no` is `""`, else `why_no` (`output.why_no`)."""
+    start = f"starting a {kind} sub-agent ({'; '.join(why)})"
+    if not why_no:
+        return f"denied: the person said no to {start}, so none started; ask them what they want instead"
     return (
-        f"denied: the person said no to starting a {kind} sub-agent ({'; '.join(why)}), so none "
-        "started; ask them what they want instead"
+        f"denied: {why_no} and did not allow {start}, so none started; do the task without it, or "
+        "say what could not be done"
     )
 
 
