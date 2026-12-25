@@ -618,7 +618,8 @@ decision rather than re-deriving it. (1)–(8) are each pinned by a named test i
 `tests/test_cordis_loader.py`; **(9) is not, and cannot be — no behavioural test distinguishes it
 today**, which is the reason it is recorded rather than changed:
 
-1. **`apply` applies removals before creations and updates, and awaits them.** Line 3410 says only
+1. **`apply` applies removals before creations and updates, and awaits them** (widened by §11.26 to
+   every release of a claim). Line 3410 says only
    "concurrently", which is honoured *within* each phase. A configuration that moves a provision
    from one entry id to another is a removal and a creation at one `(key, realm)` pair, and
    O-Insert's premise is read over the whole registry including a retired row not yet removed
@@ -638,7 +639,8 @@ today**, which is the reason it is recorded rather than changed:
    `isolate`, falls back to a `revise` of the whole group, which is §4.4's semantics for the rest.
    "Re-enters `reconcile_children` on a config update" is honoured: the hook calls it and acts on
    what it can.
-4. **A `disabled` entry has no record and no fiber at all**, is reached through `enable` (which
+4. **A `disabled` entry has no record and no fiber at all** (`apply` removes the row, §11.26; a
+   direct `disable` keeps it until a round), is reached through `enable` (which
    therefore cannot start from a retirement and instantiates directly), and removing it again is a
    no-op rather than an error — the one place a reconciliation may name an id the loader does not
    hold. A `rebuild` that *also* sets `disabled` stops after the retirement (`reconcile_entry`
@@ -3777,3 +3779,52 @@ is no component's.
 
 **The ruling.** It names the accessing fiber. `InactiveAccess` still names the frame that
 declares the key (Line 5).
+
+### 11.26 A round ends where a load of its tree would (blocker)
+
+**The defects** (paper review, bugs 15-22). Two `apply` calls at once diffed against one record
+and left fibers no tree names. Only removed entries were retracted before the creations, so a
+`url` rebuild, a disabled entry or a group's child kept its claim against its own replacement,
+for ever in the disabled case. A move between groups was refused as a duplicate id and could lose
+the entry. `config` with `disabled` in one edit raised; an edit of a disabled child raised. The
+first arm of a round recorded the whole entry, so a later arm that raised was never retried.
+Algorithm 7 moved a provision onto a claimed `(key, realm)` pair unchecked.
+
+**The rulings.**
+
+- **One round at a time.** A lock is held by `apply`, `patch_isolation`, `apply_config`, `revise`
+  and `enable`. `disable` takes none: `retire` is monotone, and a host restarting several rows
+  must be able to retire them together. A component must not await one of the locked members
+  from its own setup or teardown.
+- **Phase 1 retracts every entry that releases a claim**: removed, moved to another group (or to
+  or from none), disabled, repointed, a group's child reassigned, and the reassignments below
+  that take the composite. A group's `update` hook cannot await, so it cannot do this itself.
+  Phase 2 then finds a moved or repointed entry with no record and instantiates it. `include`'s
+  rows are its file's and are not touched.
+- **`apply` drops the row of a disabled entry.** `Loader.disable` is unchanged (O-Retire alone);
+  the next round whose tree disables the entry takes the O-Remove.
+- **Each member records only the field it realized**, and a hook that raises has its cell put
+  back.
+- **A reassignment is checked against O-Insert's premise**, all of a round's at their new realms
+  at once, so an exchange is allowed. `patch_isolation` raises `ProvisionConflict` having
+  written nothing. In `apply` the refused entry takes §4.4's composite and is refused by `use`,
+  as a load of the new tree would refuse it.
+
+**Departures from the paper.** Algorithm 7 as printed has no disjointness premise, so it reaches
+registries no load of the configuration can (Theorem 80; O-Insert, line 1663). It is also not
+used where the composite is needed for the same endpoint: with a new `config` (in place, one
+episode would pair the old payload with the new realm), on a failed entry (the same fiber is
+never tried again), and on a `group` or `include` (the children's claims move only when they are
+instantiated again).
+
+**Still open.** `patch_isolation` called directly on a group checks the group's own claims only,
+and Lines 10-14 move a binding whose provider pins another realm than the one it is moved to.
+
+### 11.27 A `use` refused at its re-check is released (blocker)
+
+**The defect** (bug 23). The refused fiber is never a row, so O-Remove never dropped its entry on
+the parent's accumulator, and at the root the marker's `outcome` held the conflict, which names
+both fibers.
+
+**The ruling.** The `use` callback discards the entry wherever it takes no O-Insert, and the root
+marker drops a `ProvisionConflict` that names a claimant: that fiber carries it already.

@@ -946,12 +946,14 @@ async def test_a_refused_release_leaves_no_realm_no_entry_names(
 ) -> None:
     """§11.9: one refused release abandons neither the other names nor the refused one.
 
-    Two entries pin `CACHE` at shared realms of their own, and entry `a`'s `isolate` is edited
-    onto the realm entry `b`'s binding occupies. That is §11.3's recorded residual in its
-    cross-entry shape: Line 12 skips the move, the destination being filled, so `a`'s binding
-    stays at `alpha` and the `realms` arm's release of the old names runs against an occupied
-    slot. `release_realm` refuses — rightly, since dropping the atom would strand that binding
-    at a realm nothing can name — and the refusal reaches the caller, which this asserts.
+    Two entries pin `CACHE` at shared realms, and entry `a`'s `isolate` is edited onto the realm
+    entry `b`'s binding occupies: `b` claims a realm of its own and pins its binding into
+    `beta`, which the consumer `c` names, so O-Insert's premise admits the move (§11.26 refuses
+    one onto a claimed pair). That is §11.3's recorded residual in its cross-entry shape: Line 12
+    skips the move, the destination being filled, so `a`'s binding stays at `alpha` and the
+    `realms` arm's release of the old names runs against an occupied slot. `release_realm`
+    refuses — rightly, since dropping the atom would strand that binding at a realm nothing can
+    name — and the refusal reaches the caller, which this asserts.
 
     What it also asserts is the bookkeeping either side of that refusal, which is what was
     wrong: the name-by-name loop released as it counted, so the names after the refusing one in
@@ -963,17 +965,19 @@ async def test_a_refused_release_leaves_no_realm_no_entry_names(
     first = Spec(name="a", ledger=ledger, value="a-value")
     second = Spec(name="b", ledger=ledger, value="b-value")
     entry_a = isolated("a", "toy:pin_two", first, {"db": "a-db", "cache": "alpha"})
-    entry_b = isolated("b", "toy:pin_two", second, {"db": "b-db", "cache": "beta"})
-    runtime, loader = await load(tree(entry_a, entry_b), resolver)
-    # Both second episodes pin the realm their first one installed `cache` at.
+    entry_b = isolated("b", "toy:pin_two", second, {"db": "b-db", "cache": "b-own"})
+    entry_c = isolated("c", "toy:consume_cache", Spec(name="c", ledger=ledger), {"cache": "beta"})
+    runtime, loader = await load(tree(entry_a, entry_c), resolver)
+    # `a`'s second episode pins the realm its first one installed `cache` at; `b` pins `beta`.
     first.seen["pin_cache"] = loader.realms["alpha"]
     second.seen["pin_cache"] = loader.realms["beta"]
-    assert sorted(loader.realms) == ["a-db", "alpha", "b-db", "beta"]
+    await reapply(runtime, loader, tree(entry_a, entry_b, entry_c))
+    assert sorted(loader.realms) == ["a-db", "alpha", "b-db", "b-own", "beta"]
 
     moved = isolated("a", "toy:pin_two", first, {"db": "a-db", "cache": "beta"})
     with pytest.raises(CordisError) as raised:
         async with asyncio.timeout(PATIENCE):
-            await loader.apply(tree(moved, entry_b))
+            await loader.apply(tree(moved, entry_b, entry_c))
     assert "still holds the binding at 'cache'" in str(raised.value)
     await quiesce(runtime)
 
@@ -2324,6 +2328,337 @@ async def test_a_cancelled_reassignment_still_issues_its_reload(
     assert tag(row_of(loader, "c")) is FiberState.ACTIVE
     assert consumer.seen["db"] == "value"
     assert ledger.live("p") == 1
+
+
+# --- reconciliation (§11.26) ---------------------------------------------------------------
+# Theorem 80: the endpoint of a round is the endpoint of a load of its tree from scratch.
+
+
+def grouped(entry_id: str, /, *children: Entry) -> Entry:
+    """A group entry over `children`."""
+    return Entry(id=entry_id, url="cordis:group", config=children)
+
+
+def provider(entry_id: str, ledger: Ledger, /, url: str = "toy:provide_db", **fields: Any) -> Entry:
+    """A provider of `DB` whose value is its entry id."""
+    return Entry(id=entry_id, url=url, config=Spec(name=entry_id, ledger=ledger, value=entry_id), **fields)
+
+
+def standing(loader: Loader, runtime: Runtime, /, *ids: str) -> tuple[object, ...]:
+    """What a round left: the named entries' states, the bindings and the number of rows."""
+    return (entry_states(loader, *ids), bindings(runtime, (DB, CACHE)), len(tuple(runtime.rows())))
+
+
+@pytest.mark.parametrize("second", ["empty", "other", "same"])
+async def test_overlapping_rounds_are_serialized(resolver: FakeResolver, ledger: Ledger, second: str) -> None:
+    """Two `apply` calls at once end where one after the other would."""
+    start = tree(provider("a", ledger), Entry("c", "toy:consume_db", config=Spec("c", ledger)))
+    one = tree(provider("n", ledger), Entry("c", "toy:consume_db", config=Spec("c2", ledger)))
+    last = {"empty": tree(), "other": tree(provider("m", ledger)), "same": start}[second]
+    runtime, loader = await load(start, resolver)
+
+    async with asyncio.timeout(PATIENCE):
+        await asyncio.gather(loader.apply(one), loader.apply(last))
+    await quiesce(runtime)
+
+    fresh_runtime, fresh = await load(last, FakeResolver(CATALOGUE))
+    ids = ("a", "c", "n", "m")
+    assert standing(loader, runtime, *ids) == standing(fresh, fresh_runtime, *ids)
+
+
+async def _reaches(before: Tree, after: Tree, ids: tuple[str, ...], resolver: FakeResolver) -> None:
+    """One `apply` of `after` over `before` raises nothing and ends where a load of `after` does."""
+    runtime, loader = await load(before, resolver)
+
+    await reapply(runtime, loader, after)
+
+    fresh_runtime, fresh = await load(after, FakeResolver(CATALOGUE))
+    assert standing(loader, runtime, *ids) == standing(fresh, fresh_runtime, *ids)
+
+
+async def test_a_claim_a_rebuild_frees_is_free_for_the_same_round(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """The provider moves to a new id while the old entry is repointed at something else."""
+    reader = Entry("c", "toy:consume_db", config=Spec("c", ledger))
+    await _reaches(
+        tree(provider("a", ledger), reader),
+        tree(provider("a", ledger, "toy:consume_cache"), provider("b", ledger), reader),
+        ("a", "b", "c"),
+        resolver,
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ((("g", "a"), ("h",)), (("g",), ("h", "a"))),  # between groups
+        ((("g", "a"),), (("g",), "a")),  # group to none
+        (("a", ("g",)), (("g", "a"),)),  # none to group
+    ],
+)
+async def test_an_entry_moves_between_groups_in_one_round(
+    resolver: FakeResolver, ledger: Ledger, before: tuple[Any, ...], after: tuple[Any, ...]
+) -> None:
+    """A move is one round, raises nothing, and the next round leaves it where it is."""
+
+    def built(shape: tuple[Any, ...]) -> Tree:
+        return tree(
+            *(
+                provider(item, ledger)
+                if isinstance(item, str)
+                else grouped(item[0], *(provider(child, ledger) for child in item[1:]))
+                for item in shape
+            )
+        )
+
+    runtime, loader = await load(built(before), resolver)
+    for _ in range(2):  # the second round: a child must not read as a removed top-level entry
+        await reapply(runtime, loader, built(after))
+        assert row_of(loader, "a").state is FiberState.ACTIVE
+        assert bindings(runtime, (DB,)) == {("db", "db"): "a"}
+
+
+async def test_a_round_leaves_a_group_child_revised_by_hand(resolver: FakeResolver, ledger: Ledger) -> None:
+    """A round whose tree did not change takes nothing down, whatever a direct member did."""
+    configured = tree(grouped("g", provider("a", ledger)))
+    runtime, loader = await load(configured, resolver)
+    async with asyncio.timeout(PATIENCE):
+        await loader.revise(provider("a", ledger, "toy:provide_db_with_child"))
+    await quiesce(runtime)
+
+    await reapply(runtime, loader, configured)
+
+    assert row_of(loader, "a").state is FiberState.ACTIVE
+
+
+@pytest.mark.parametrize("claims", ["url", "isolate"])
+async def test_a_group_child_edit_frees_its_claim_for_the_same_round(
+    resolver: FakeResolver, ledger: Ledger, claims: str
+) -> None:
+    """A child repointed or reassigned stops claiming before the round creates its successor."""
+    reader = Entry("c", "toy:consume_db", config=Spec("c", ledger))
+    child = provider("a", ledger)
+    edited = (
+        provider("a", ledger, "toy:consume_cache")
+        if claims == "url"
+        else replace(child, isolate=frozendict({"db": "away"}))
+    )
+    await _reaches(
+        tree(grouped("g", child), reader),
+        tree(grouped("g", edited), provider("b", ledger), reader),
+        ("a", "b", "c", "g"),
+        resolver,
+    )
+
+
+async def test_a_group_child_rebuilt_frees_its_claim_for_a_top_level_entry(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """A group's removed provider and its top-level replacement, in one round."""
+    reader = Entry("c", "toy:consume_db", config=Spec("c", ledger))
+    await _reaches(
+        tree(grouped("g", provider("a", ledger)), reader),
+        tree(grouped("g"), provider("b", ledger), reader),
+        ("a", "b", "c", "g"),
+        resolver,
+    )
+
+
+async def test_disabling_a_provider_lets_a_replacement_in(resolver: FakeResolver, ledger: Ledger) -> None:
+    """A disabled entry declares no fiber, so it claims nothing: in one round or a later one."""
+    reader = Entry("c", "toy:consume_db", config=Spec("c", ledger))
+    off = provider("a", ledger, disabled=True)
+    await _reaches(
+        tree(provider("a", ledger), reader),
+        tree(off, provider("b", ledger), reader),
+        ("a", "b", "c"),
+        resolver,
+    )
+    runtime, loader = await load(tree(provider("a", ledger), reader), resolver)
+    await reapply(runtime, loader, tree(off, reader))
+    await reapply(runtime, loader, tree(off, provider("b", ledger), reader))
+    assert row_of(loader, "c").state is FiberState.ACTIVE
+    assert bindings(runtime, (DB,)) == {("db", "db"): "b"}
+
+
+async def test_an_entry_disabled_directly_releases_its_claim_at_the_next_round(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """`Loader.disable` keeps the retired row; the round whose tree disables it drops it."""
+    off = provider("a", ledger, disabled=True)
+    runtime, loader = await load(tree(provider("a", ledger)), resolver)
+    async with asyncio.timeout(PATIENCE):
+        await loader.disable(off)
+
+    await reapply(runtime, loader, tree(off, provider("b", ledger)))
+
+    assert row_of(loader, "b").state is FiberState.ACTIVE
+
+
+async def test_one_edit_may_change_config_and_disable(resolver: FakeResolver, ledger: Ledger) -> None:
+    """The entry ends disabled, and is not run with the new payload on the way."""
+    await _reaches(
+        tree(provider("a", ledger)),
+        tree(Entry("a", "toy:provide_db", config=Spec("a2", ledger), disabled=True)),
+        ("a",),
+        resolver,
+    )
+    assert ledger.acquired["a2"] == 0
+
+
+@pytest.mark.parametrize("field", ["intercept", "config"])
+async def test_a_disabled_group_child_may_be_edited(
+    resolver: FakeResolver, ledger: Ledger, field: str
+) -> None:
+    """It declares no fiber, so the edit has nothing to apply to and its sibling stands."""
+    sibling = provider("p", ledger)
+    spec = Spec("c", ledger)
+    child = Entry("c", "toy:consume_db", config=spec, disabled=True)
+    edits: dict[str, Any] = {"intercept": frozendict({"db": "x"}), "config": Spec("c2", ledger)}
+    runtime, loader = await load(tree(grouped("g", sibling, child)), resolver)
+    group_uid = row_of(loader, "g").uid
+
+    await reapply(runtime, loader, tree(grouped("g", sibling, replace(child, **{field: edits[field]}))))
+
+    assert row_of(loader, "g").uid == group_uid
+    assert loader.fiber_of("c") is None
+
+
+async def test_a_failed_hook_leaves_every_later_arm_owed(resolver: FakeResolver, ledger: Ledger) -> None:
+    """An edit of `intercept`, `config` and `disabled` whose hook raises: only what ran is kept."""
+    live = Entry("a", "toy:touchy", config=Spec("a", ledger, value="first"))
+    edited = replace(live, config=Spec("a", ledger, value="second"), intercept=frozendict({"db": "x"}))
+    reader = Entry("p", "toy:provide_db", config=Spec("p", ledger))
+    runtime, loader = await load(tree(live, reader), resolver)
+
+    with pytest.raises(CordisError):
+        async with asyncio.timeout(PATIENCE):
+            await loader.apply(tree(edited, reader))
+    held = loader.entry_of(row_of(loader, "a").uid)
+    assert held is not None
+    assert held.intercept == edited.intercept
+    assert held.config is live.config
+
+
+async def test_a_reassignment_of_an_entry_that_also_disables_is_one_retirement(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """The entry is not loaded once more in the new realm on its way out."""
+    spec = Spec("a", ledger)
+    before = isolated("a", "toy:provide_db", spec, {"db": "r"})
+    after = replace(before, isolate=frozendict({"db": "s"}), disabled=True)
+    runtime, loader = await load(tree(before), resolver)
+
+    await reapply(runtime, loader, tree(after))
+
+    assert ledger.acquired["a"] == 1
+
+
+async def test_a_reassignment_with_a_new_config_loads_once(resolver: FakeResolver, ledger: Ledger) -> None:
+    """No episode pairs the old payload with the new realm."""
+    before = isolated("a", "toy:provide_db", Spec("a", ledger), {"db": "r"})
+    after = isolated("a", "toy:provide_db", Spec("a2", ledger), {"db": "s"})
+    runtime, loader = await load(tree(before), resolver)
+
+    await reapply(runtime, loader, tree(after))
+
+    assert (ledger.acquired["a"], ledger.acquired["a2"]) == (1, 1)
+    assert bindings(runtime, (DB,)) == {("s", "db"): "value"}
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_a_reassignment_onto_a_claimed_realm_is_refused(
+    resolver: FakeResolver, ledger: Ledger, waiting: bool
+) -> None:
+    """O-Insert's premise holds of a reassignment too: the claimant standing there keeps it.
+
+    The claimant is refused nothing whether it has installed yet or is waiting on a dependency.
+    """
+    first = Spec("bg", ledger)
+    claimant = isolated("bg", "toy:consume_cache" if waiting else "toy:provide_db", first, {"db": "x"})
+    if waiting:
+        resolver.define("toy:gated", replace(provide_db, inject=frozendict({CACHE: None})))
+        claimant = replace(claimant, url="toy:gated")
+    mover = isolated("a", "toy:provide_db", Spec("a", ledger, value="a"), {"db": "y"})
+    runtime, loader = await load(tree(claimant, mover), resolver)
+
+    with pytest.raises(ProvisionConflict):
+        async with asyncio.timeout(PATIENCE):
+            await loader.apply(tree(claimant, replace(mover, isolate=frozendict({"db": "x"}))))
+    await quiesce(runtime)
+
+    assert loader.fiber_of("a") is None
+    assert row_of(loader, "bg").outcome is None
+
+
+async def test_patch_isolation_refuses_a_claimed_realm_and_writes_nothing(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """The public member checks the premise before Line 6."""
+    holder = isolated("h", "toy:provide_db", Spec("h", ledger, value="h"), {"db": "x"})
+    mover = isolated("a", "toy:provide_db", Spec("a", ledger, value="a"), {"db": "y"})
+    runtime, loader = await load(tree(holder, mover), resolver)
+    fiber = row_of(loader, "a")
+    moved = replace(mover, isolate=frozendict({"db": "x"}))
+
+    with pytest.raises(ProvisionConflict):
+        await loader.patch_isolation(moved, frozendict({DB: loader.realms["x"]}))
+
+    assert fiber.ctx.realms(frozenset({DB}))[DB] is loader.realms["y"]
+    assert loader.entry_of(fiber.uid) == mover
+    assert fiber.state is FiberState.ACTIVE
+
+
+async def test_two_entries_exchange_realms_in_place(resolver: FakeResolver, ledger: Ledger) -> None:
+    """Each is checked against where the other is going, so neither is rebuilt."""
+    one = isolated("a", "toy:provide_db", Spec("a", ledger, value="a"), {"db": "r"})
+    two = isolated("b", "toy:provide_db", Spec("b", ledger, value="b"), {"db": "s"})
+    runtime, loader = await load(tree(one, two), resolver)
+    before = (row_of(loader, "a").uid, row_of(loader, "b").uid)
+
+    await reapply(
+        runtime,
+        loader,
+        tree(replace(one, isolate=two.isolate), replace(two, isolate=one.isolate)),
+    )
+
+    assert (row_of(loader, "a").uid, row_of(loader, "b").uid) == before
+    assert bindings(runtime, (DB,)) == {("s", "db"): "a", ("r", "db"): "b"}
+
+
+@pytest.mark.parametrize("how", ["round", "root"])
+async def test_a_use_refused_at_its_insert_is_released(
+    resolver: FakeResolver, ledger: Ledger, how: str
+) -> None:
+    """The fiber O-Insert refused is held by nothing once its entry is gone (Corollary 69)."""
+    runtime, loader = await load(tree(), resolver)
+    lost: list[weakref.ref[Any]] = []
+    for _ in range(5):
+        if how == "round":
+            await reapply(runtime, loader, tree(provider("a", ledger), provider("b", ledger)))
+            fibers = [row_of(loader, "a"), row_of(loader, "b")]
+            lost.extend(weakref.ref(fiber) for fiber in fibers if fiber.outcome is not None)
+            del fibers
+            await reapply(runtime, loader, tree())
+        else:
+            fibers = [runtime.root.use(provide_db, Spec("u", ledger)) for _ in range(2)]
+            for _ in range(TURNS):  # `idle()` would raise the refusal, which is not the subject
+                await asyncio.sleep(0)
+            await runtime.settle()
+            lost.extend(weakref.ref(fiber) for fiber in fibers if fiber.outcome is not None)
+            winner = next(fiber for fiber in fibers if fiber.outcome is None)
+            assert isinstance(winner, Fiber)
+            winner.retire()
+            async with asyncio.timeout(PATIENCE):
+                await winner
+            runtime.remove(winner)
+            del fibers, winner
+
+    gc.collect()
+    assert len(lost) == 5
+    assert [ref for ref in lost if ref() is not None] == []
+    assert len(runtime.root.fiber.dispose.chain) == 0
 
 
 # --- what the loader refuses ---------------------------------------------------------------

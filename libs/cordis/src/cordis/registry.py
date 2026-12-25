@@ -68,7 +68,7 @@ from cordis.decisions import (
 )
 from cordis.effects import unwind
 from cordis.engine import attempt
-from cordis.errors import CordisError
+from cordis.errors import CordisError, ProvisionConflict
 from cordis.fiber import Fiber
 from cordis.keys import Key, NoTarget, Realm, Uid
 from cordis.model import (
@@ -545,6 +545,12 @@ class Runtime:
         LOADING and UNLOADING are written only together with an `inertia` the `in_flight`
         argument has already answered for.
         """
+        refused = fiber.outcome if fiber is self._marker else None
+        if isinstance(refused, ProvisionConflict) and refused.claimant is not None:
+            # A `use` on the root refused at its re-check. The refused fiber carries the
+            # conflict itself, and the marker is never reloaded or removed, so holding it here
+            # would keep both fibers for ever (§11.27).
+            fiber.outcome = None
         decision = decide_refresh(
             target=target,
             recorded=fiber.target,

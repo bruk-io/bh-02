@@ -38,12 +38,13 @@ because a reader who meets the code first cannot infer any of them from a signat
    components below are built by calling `Component(...)` directly. Nothing is lost: the
    decorator's whole body is that constructor call plus `_normalize_inject`.
 
-4. **A removal is applied before any creation, and the two phases are separated by an await.**
-   A configuration that moves a provision from one entry id to another is a remove *and* a
-   create at one `(key, realm)` pair, and O-Insert's disjointness premise is read over the
+4. **Every release of a claim is applied before any creation, and the two phases are separated
+   by an await.** A configuration that moves a provision from one entry id to another releases
+   and claims one `(key, realm)` pair, and O-Insert's disjointness premise is read over the
    whole registry including a retired row that has not been removed yet (Lemma 62(2)). Issuing
    them together would raise `ProvisionConflict` for a reconciliation the paper's own endpoint
-   argument says is fine. Within a phase the work is concurrent (line 3410).
+   argument says is fine. Within a phase the work is concurrent (line 3410). §11.26 lists what
+   releases a claim.
 
 5. **An entry whose component declares an `update` hook is instantiated against a cell.**
    §1.13 gives the loader one `ConfigCell` per entry, which "`Instantiation.apply_for` closes
@@ -82,8 +83,9 @@ from cordis.composition import (
     tree_from_data,
 )
 from cordis.context import Context
+from cordis.decisions import Claim, plan_insert
 from cordis.effects import Effect
-from cordis.errors import CordisError
+from cordis.errors import CordisError, ProvisionConflict, UnknownKey
 from cordis.fiber import Fiber
 from cordis.keys import Key, NoTarget, Realm, Uid
 from cordis.model import FiberLike, FiberState, Intercepts, Realms
@@ -210,6 +212,19 @@ def _flatten(tree: Tree, /, prefix: str = "") -> dict[str, tuple[Entry, ...]]:
     return found
 
 
+def _places(paths: Mapping[str, tuple[Entry, ...]], /) -> dict[str, dict[str | None, Entry]]:
+    """Each id the configuration names, under each group id that lists it (`None`: no group)."""
+    found: dict[str, dict[str | None, Entry]] = {}
+    pending: list[tuple[str | None, tuple[Entry, ...]]] = [(None, entries) for entries in paths.values()]
+    while pending:
+        group_id, entries = pending.pop()
+        for entry in entries:
+            found.setdefault(entry.id, {})[group_id] = entry
+            if isinstance(entry.config, tuple) and all(isinstance(item, Entry) for item in entry.config):
+                pending.append((entry.id, entry.config))
+    return found
+
+
 def _entries_of(config: Any, /) -> tuple[Entry, ...]:
     """A `group`-shaped config as a tuple of entries, refusing anything else.
 
@@ -292,6 +307,7 @@ class Loader:
 
     __slots__ = (
         "_applied",
+        "_changing",
         "_ctx",
         "_keys",
         "_local",
@@ -324,6 +340,7 @@ class Loader:
         self._resolver = resolver
         self._records: dict[str, _Record] = {}
         self._applied: dict[str, tuple[Entry, ...]] = {}
+        self._changing = asyncio.Lock()
         self._keys: dict[str, Key[Any, Any]] = {}
         self._shared: dict[str, Realm] = {}
         self._shared_refs: Counter[str] = Counter()
@@ -388,12 +405,17 @@ class Loader:
         **Not transactional**: §5.2.1 claims only Theorem 80's endpoint; only HMR's Algorithm 10
         is stated transactional.
 
-        Two phases, removals first (module docstring (4)), each phase concurrent in itself. It
-        returns once every instantiation and retirement has been *issued* — which is what
+        Two phases, retirements first (module docstring (4)), each phase concurrent in itself.
+        It returns once every instantiation and retirement has been *issued* — which is what
         "a reconciliation is complete once its instantiations and retirements have been issued"
         (line 3399) means, and is why a caller that wants the composition *loaded* awaits
         `Runtime.settle`/`idle` after it. The retirements of phase 1 are awaited, because an
-        O-Remove is what makes room for phase 2's O-Insert.
+        O-Remove is what makes room for phase 2's O-Insert. **Phase 1 is every release of a
+        claim, not only the removed entries** (§11.26): an entry the tree removes, moves to
+        another group, disables or repoints, and a reassignment that cannot be made in place.
+
+        **One round at a time** (§11.26): a round diffs against what the last one did, so a
+        second caller waits for it.
 
         **The applied-tree record is advanced against what the round did, not against the plan,
         and it is advanced whether the round raised or not** (`composition.applied_after`, §11).
@@ -426,48 +448,46 @@ class Loader:
         id: `composition.applied_after` reads `_realized()`, so the edit an interrupted arm never
         made is diffed again by the next round and the endpoint stays reachable through `apply`.
         """
-        planned = _flatten(tree)
-        # And the **diff** is taken against reality too, not only written against it: a per-entry
-        # member called on its own — `revise` of a url whose `Resolver.load` raises, `enable` of
-        # an entry that loses a `(key, realm)` race — drops a record with no round to re-record
-        # it, so the same reconciliation is owed at the top as at the bottom. Without it the
-        # first round after such a failure diffs that entry as unchanged, dispatches nothing,
-        # and only the round *after* brings it back.
-        self._applied = applied_after(self._applied, self._applied, self._realized())
-        removals: list[Entry] = []
-        updates: list[tuple[Entry, tuple[Change, ...]]] = []
-        creations: list[Entry] = []
-        for path in sorted(frozenset(planned) | frozenset(self._applied)):
-            for change in reconcile_children(self._applied.get(path, ()), planned.get(path, ())):
-                if change.kind == "remove" and change.old is not None:
-                    removals.append(change.old)
-                elif change.kind == "create" and change.new is not None:
-                    creations.append(change.new)
-                elif change.new is not None:
-                    updates.append((change.new, change.changes))
-        try:
-            if removals:
+        async with self._changing:
+            planned = _flatten(tree)
+            # And the **diff** is taken against reality too, not only written against it: a
+            # per-entry member called on its own — `revise` of a url whose `Resolver.load`
+            # raises, `enable` of an entry that loses a `(key, realm)` race — drops a record
+            # with no round to re-record it, so the same reconciliation is owed at the top as at
+            # the bottom. Without it the first round after such a failure diffs that entry as
+            # unchanged, dispatches nothing, and only the round *after* brings it back.
+            self._applied = applied_after(self._applied, self._applied, self._realized())
+            updates: list[tuple[Entry, tuple[Change, ...]]] = []
+            creations: list[Entry] = []
+            for path in sorted(frozenset(planned) | frozenset(self._applied)):
+                for change in reconcile_children(self._applied.get(path, ()), planned.get(path, ())):
+                    if change.kind == "create" and change.new is not None:
+                        creations.append(change.new)
+                    elif change.new is not None:
+                        updates.append((change.new, change.changes))
+            try:
+                # Every component the round creates is loaded and its keys indexed before any
+                # entry resolves a name: `resolve_names` is total over the names an entry gives
+                # and raises `UnknownKey` otherwise, and an entry may legitimately isolate a key
+                # another entry's component declares — a group isolating `db` for its children
+                # is the paper's own example. Ahead of phase 1, so a url that cannot be loaded
+                # takes nothing down.
+                for entry in creations:
+                    self._index(entry)
+                await self._retract_all((*self._departing(_places(planned)), *self._recomposed(updates)))
+                await self._retract_all(self._refused_moves(updates))
+                # Reassignments made in place go first: each writes its `ρ'` before it first
+                # suspends, so every O-Insert of the round is checked against it.
+                updates.sort(key=lambda row: "realms" not in row[1] or row[0].id not in self._records)
                 _first_raise(
                     await asyncio.gather(
-                        *(self._retract(entry.id) for entry in removals), return_exceptions=True
+                        *(self._dispatch(entry, changes) for entry, changes in updates),
+                        *(self._create(entry) for entry in creations),
+                        return_exceptions=True,
                     )
                 )
-            # Every component of the round is loaded and its keys indexed before any entry
-            # resolves a name: `resolve_names` is total over the names an entry gives and raises
-            # `UnknownKey` otherwise, and an entry may legitimately isolate a key another
-            # entry's component declares — a group isolating `db` for its children is the
-            # paper's own example.
-            for entry in creations:
-                self._index(entry)
-            _first_raise(
-                await asyncio.gather(
-                    *(self._dispatch(entry, changes) for entry, changes in updates),
-                    *(self._create(entry) for entry in creations),
-                    return_exceptions=True,
-                )
-            )
-        finally:
-            self._applied = applied_after(planned, self._applied, self._realized())
+            finally:
+                self._applied = applied_after(planned, self._applied, self._realized())
 
     def apply_metadata(self, entry: Entry, intercepts: Intercepts, /) -> None:
         """**§5.2.1's `metadata` change** (paper line 3415).
@@ -481,7 +501,8 @@ class Loader:
         that intercepts the same key.
         """
         record = self._record_for(entry.id)
-        record.entry = entry
+        # Only the field this member realizes (§11.26): the entry's other edits are still owed.
+        record.entry = dataclasses.replace(record.entry, intercept=entry.intercept)
         self._runtime.rewrite_context(record.frame, intercepts=intercepts)
 
     async def apply_config(self, entry: Entry, config: Any, /) -> None:
@@ -496,7 +517,8 @@ class Loader:
 
         The cell is written **before** the hook runs and is left written on either answer: on
         `True` the hook has applied it, and on `False` the fresh fiber `revise` builds reads
-        the new payload out of the entry it is rebuilt from.
+        the new payload out of the entry it is rebuilt from. A hook that **raises** applied
+        nothing, so the cell goes back to the old payload (§11.26).
 
         **The record's entry is written only where the hook answered `True`** (§11.8): that
         answer is what realizes the payload in place, and on any other route — the hook raising,
@@ -514,6 +536,11 @@ class Loader:
         configuration edit crashes, where §4.4 (paper line 2912) makes the revision composite
         failure's **only** exit; so the state test is here and the composite is what runs.
         """
+        async with self._changing:
+            await self._apply_config(entry, config)
+
+    async def _apply_config(self, entry: Entry, config: Any, /) -> None:
+        """`apply_config`, for a caller already holding the loader's lock."""
         record = self._record_for(entry.id)
         revised = dataclasses.replace(entry, config=config)
         hook = record.component.update
@@ -521,10 +548,15 @@ class Loader:
         if live and hook is not None and record.cell is not None:
             previous = record.cell.payload
             record.cell.payload = config
-            if hook(record.fiber.ctx, previous, config):
-                record.entry = revised
+            try:
+                applied = hook(record.fiber.ctx, previous, config)
+            except BaseException:
+                record.cell.payload = previous  # or the retry is handed `old == new`
+                raise
+            if applied:
+                record.entry = dataclasses.replace(record.entry, config=config)
                 return
-        await self.revise(revised)
+        await self._revise(revised)
 
     async def disable(self, entry: Entry, /) -> None:
         """**§5.2.1's `disabled` change**, set: `fiber.retire()` and nothing else.
@@ -547,7 +579,7 @@ class Loader:
         if not record.fiber.retired:
             record.fiber.retire()
         await record.fiber
-        record.entry = entry
+        record.entry = dataclasses.replace(record.entry, disabled=entry.disabled)
 
     async def enable(self, entry: Entry, /) -> None:
         """**§5.2.1's `disabled` change**, cleared: `revise`, **not** an un-retire.
@@ -566,8 +598,13 @@ class Loader:
         is what made `enable` raise "this loader holds no entry" for the one configuration edit
         it exists to serve.
         """
+        async with self._changing:
+            await self._enable(entry)
+
+    async def _enable(self, entry: Entry, /) -> None:
+        """`enable`, for a caller already holding the loader's lock."""
         if entry.id in self._records:
-            await self.revise(entry)
+            await self._revise(entry)
             return
         self._instantiate(entry, self._ctx)
 
@@ -603,6 +640,21 @@ class Loader:
         self._shared_refs.pop(name, None)
 
     async def patch_isolation(self, entry: Entry, realms: Realms, /) -> None:
+        """**Algorithm 7**, behind O-Insert's premise.
+
+        A reassignment that would move a provision onto a `(key, realm)` pair another row
+        claims is refused with `ProvisionConflict` before anything is written (§11.26):
+        Algorithm 7 rewrites `p_n` in place, so nothing else would check it.
+        """
+        async with self._changing:
+            record = self._record_for(entry.id)
+            moving = frozendict({record.fiber.uid: self._provided_after(record, realms)})
+            refused = self._conflict(record, moving)
+            if refused is not None:
+                raise refused
+            await self._patch_isolation(entry, realms)
+
+    async def _patch_isolation(self, entry: Entry, realms: Realms, /) -> None:
         """**Algorithm 7's shell**: plan → write the per-key tags (Line 6) → re-plan → write
         `ρ'` (Line 8) → drive the entry's transition → splice → one batched
         `notify(ctx, Δ, affected)`.
@@ -670,7 +722,7 @@ class Loader:
             # because the entry's own overlay is what `realms` now is.
             self._runtime.rewrite_context(frame, realms=realms)
             record.realms = realms
-            record.entry = entry
+            record.entry = dataclasses.replace(record.entry, isolate=entry.isolate)
             return
         tags = frozendict({key: move.entry_tag for key, move in drawn.diff.items()})
         # Line 6, in place on the frame, so every context already derived from it inherits the
@@ -692,7 +744,7 @@ class Loader:
         # write at the top of this method recorded the new `isolate` as applied even where a
         # cancellation inside Line 9 left the entry out of service, so the next round diffed the
         # identical tree as unchanged and the entry stayed down.
-        record.entry = entry
+        record.entry = dataclasses.replace(record.entry, isolate=entry.isolate)
 
     async def revise(self, entry: Entry, /) -> None:
         """§4.4 Configuration's **composite, and the semantics of every revision**.
@@ -717,6 +769,11 @@ class Loader:
         (paper line 3413), so one edit that both repoints a url and sets `disabled` reaches
         `revise` with the flag set and nothing else to tell it.
         """
+        async with self._changing:
+            await self._revise(entry)
+
+    async def _revise(self, entry: Entry, /) -> None:
+        """`revise`, for a caller already holding the loader's lock."""
         record = self._record_for(entry.id)
         on = record.on
         await self._retract(entry.id)
@@ -737,7 +794,139 @@ class Loader:
         held at the value it was *already* at, and the next round diffs the edit again instead of
         recording an update that never happened.
         """
-        return {entry_id: record.entry for entry_id, record in self._records.items()}
+        return {
+            entry_id: record.entry
+            for entry_id, record in self._records.items()
+            if record.on is self._ctx  # a group's child is its group's to record (§11.26)
+        }
+
+    def _departing(self, places: Mapping[str, Mapping[str | None, Entry]], /) -> tuple[str, ...]:
+        """The held ids whose fiber the new configuration has no use for, where it stands.
+
+        Removed, moved to another group (or to or from none), disabled, repointed, or a group's
+        child reassigned: each releases a claim that the round's creations may need, and a
+        group's `update` hook cannot wait for a release (§11.26). `places` is `_places` of the
+        new tree. A row the configuration did not put where it is - `include`'s own, which
+        come from its file, or one a direct `enable` mounted - is left alone.
+        """
+        owners = {record.fiber.uid: entry_id for entry_id, record in self._records.items()}
+        top = frozenset(entry.id for entries in self._applied.values() for entry in entries)
+        named = _places(self._applied)
+        departing: list[str] = []
+        for entry_id, record in self._records.items():
+            group_id = owners.get(record.fiber.parent.fiber.uid)
+            wanted = places.get(entry_id)
+            if group_id is None and entry_id not in top:
+                if wanted is None and entry_id in named:
+                    departing.append(entry_id)
+                continue
+            if group_id is not None and self._records[group_id].component.apply is not _group_apply:
+                continue
+            entry = None if wanted is None else wanted.get(group_id)
+            # Against what the configuration last said, not what the record holds: a member
+            # called directly leaves a child's group with nothing to re-graft it from.
+            before = named.get(entry_id, {}).get(group_id)
+            if (
+                entry is None
+                or entry.disabled
+                or (before is not None and before.url != entry.url)
+                or (before is not None and group_id is not None and before.isolate != entry.isolate)
+            ):
+                departing.append(entry_id)
+        return tuple(departing)
+
+    def _recomposed(self, updates: list[tuple[Entry, tuple[Change, ...]]], /) -> tuple[str, ...]:
+        """The reassigned entries Algorithm 7 cannot carry, which take §4.4's composite.
+
+        One whose configuration changed too (in place, it would run once in the new realm with
+        the old payload), one that failed (the same fiber is never tried again), and a `group` or
+        `include`, whose children's claims move with it and only when they are instantiated
+        again.
+        """
+        found: list[str] = []
+        for entry, changes in updates:
+            record = self._records.get(entry.id)
+            if record is None or "realms" not in changes:
+                continue
+            fiber = record.fiber
+            if "config" in changes or fiber.outcome is not None or _LOADER in record.component.inject:
+                found.append(entry.id)
+        return tuple(found)
+
+    def _refused_moves(self, updates: list[tuple[Entry, tuple[Change, ...]]], /) -> tuple[str, ...]:
+        """The reassigned entries O-Insert's premise refuses where they are going.
+
+        They are read all at once, each at its new realms, so two entries exchanging realms are
+        both allowed. A refused one takes the composite, which raises the `ProvisionConflict`
+        a load of the new configuration would.
+        """
+        movers: list[_Record] = []
+        moving: dict[Uid, Realms] = {}
+        for entry, changes in updates:
+            record = self._records.get(entry.id)
+            if record is None or "realms" not in changes:
+                continue
+            try:
+                isolate, _intercepts = resolve_names(entry, self._keys.get)
+            except UnknownKey:
+                continue  # the entry's own arm of the round raises it
+            movers.append(record)
+            moving[record.fiber.uid] = self._provided_after(record, self._realms_for_entry(entry, isolate))
+        return tuple(record.entry.id for record in movers if self._conflict(record, moving) is not None)
+
+    def _provided_after(self, record: _Record, realms: Realms, /) -> Realms:
+        """The realms an entry's fiber would provide at, with `realms` as the entry's overlay."""
+        inherited = record.on.realms(record.fiber.provide)
+        return frozendict({key: realms.get(key, inherited[key]) for key in record.fiber.provide})
+
+    def _conflict(self, record: _Record, moving: Mapping[Uid, Realms], /) -> ProvisionConflict | None:
+        """O-Insert's `∀m. p ∩ p_m = ∅` for the keys one reassignment moves.
+
+        `moving` holds the new realms of every fiber being reassigned, this one's among them.
+        """
+        fiber = record.fiber
+        new = moving[fiber.uid]
+        current = record.frame.realms(fiber.provide)
+        moved = frozenset(key for key in fiber.provide if new[key] != current[key])
+        rows: dict[Uid, FiberLike] = {row.uid: row for row in self._runtime.rows()}
+        for other in self._records.values():  # one whose O-Insert is still armed claims too
+            if not other.fiber.retired and other.fiber.outcome is None:
+                rows.setdefault(other.fiber.uid, other.fiber)
+        for own in (fiber, *_descendants(self._runtime, fiber)):
+            rows.pop(own.uid, None)
+        claims = tuple(
+            Claim(
+                uid=uid,
+                provide=row.provide,
+                realms=moving[uid] if uid in moving else row.ctx.realms(row.provide),
+            )
+            for uid, row in rows.items()
+        )
+        refused = plan_insert(moved, new, claims)
+        if refused is None:
+            return None
+        holder = next(row for uid, row in rows.items() if uid == refused.holder)
+        return ProvisionConflict(refused.key, refused.realm, holder, fiber)
+
+    async def _retract_all(self, entry_ids: tuple[str, ...], /) -> None:
+        """Retract several entries at once. One that sits beneath another of them goes with it."""
+        held = {entry_id: self._records[entry_id] for entry_id in entry_ids if entry_id in self._records}
+        leaving = frozenset(record.fiber.uid for record in held.values())
+        outermost: list[str] = []
+        for entry_id, record in held.items():
+            fiber: FiberLike = record.fiber
+            while fiber is not self._ctx.fiber:
+                fiber = fiber.parent.fiber
+                if fiber.uid in leaving:
+                    break
+            else:
+                outermost.append(entry_id)
+        if outermost:
+            _first_raise(
+                await asyncio.gather(
+                    *(self._retract(entry_id) for entry_id in outermost), return_exceptions=True
+                )
+            )
 
     def _record_for(self, entry_id: str, /) -> _Record:
         """The record an entry id names, or a `CordisError` saying which ids there are."""
@@ -993,12 +1182,12 @@ class Loader:
             # entry that still holds a record takes the revision, the one whose record is gone
             # takes the direct instantiation.
             if not entry.disabled:
-                await self.enable(entry)
+                await self._enable(entry)
             return
         for change in changes:
             match change:
                 case "rebuild":
-                    await self.revise(entry)
+                    await self._revise(entry)
                 case "realms":
                     # Claim the new names, reassign, *then* release the old ones: the old
                     # realm's slot is only empty once Algorithm 7 has moved or reinstalled the
@@ -1010,7 +1199,7 @@ class Loader:
                     self._claim_realms(entry, isolate)
                     record.shared = frozenset(v for v in isolate.values() if isinstance(v, str))
                     record.local = frozenset(k for k, v in isolate.items() if v is True)
-                    await self.patch_isolation(entry, realms)
+                    await self._patch_isolation(entry, realms)  # premise: `_refused_moves`
                     # Only the local keys the new `isolate` has stopped isolating: a local
                     # realm has no reference count, so `_release_realms` pops unconditionally
                     # and the surviving ones must not be handed to it (see its docstring).
@@ -1019,11 +1208,11 @@ class Loader:
                     _isolate, intercepts = resolve_names(entry, self._keys.get)
                     self.apply_metadata(entry, intercepts)
                 case "config":
-                    await self.apply_config(entry, entry.config)
+                    await self._apply_config(entry, entry.config)
                 case "disable":
                     await self.disable(entry)
                 case "enable":
-                    await self.enable(entry)
+                    await self._enable(entry)
 
     async def _retract(self, entry_id: str, /) -> None:
         """Take one entry out: retire, await, O-Remove children before parent, release.
@@ -1051,8 +1240,9 @@ class Loader:
         await self._drop_subtree(fiber)
         if self._registered(fiber):
             self._runtime.remove(fiber)
-        del self._records[entry_id]
-        self._release_realms(entry_id, record.shared, record.local)
+        if self._records.get(entry_id) is record:
+            del self._records[entry_id]
+            self._release_realms(entry_id, record.shared, record.local)
 
     async def _reload_in_place(self, fiber: Fiber, /) -> None:
         """Algorithm 7 Line 9 under OD-12(a): one full unload-then-reload of the same fiber.
@@ -1182,12 +1372,21 @@ class Loader:
         Rebuilding the group is the ordered route, and `apply`'s own two phases are the same
         ruling one level up.
         """
-        changes = reconcile_children(old, new)
-        if any(
-            change.kind == "remove" or (change.kind == "update" and tuple(change.changes) != ("metadata",))
-            for change in changes
-        ):
-            return False
+        changes = tuple(
+            change
+            for change in reconcile_children(old, new)
+            # A child disabled on both sides declares no fiber, so there is nothing to apply.
+            if not (change.old and change.new and change.old.disabled and change.new.disabled)
+        )
+        for change in changes:
+            record = self._records.get(change.id)
+            if change.kind == "remove":
+                return False
+            if change.kind == "update" and (tuple(change.changes) != ("metadata",) or record is None):
+                return False
+            # Left by an update that raised part way: only a rebuild can take it from here.
+            if change.kind == "create" and record is not None and record.fiber.parent.fiber is ctx.fiber:
+                return False
         gained = tuple(change.new for change in changes if change.kind == "create" and change.new is not None)
         self._graft(gained, ctx)  # index every gained component, then instantiate
         for change in changes:

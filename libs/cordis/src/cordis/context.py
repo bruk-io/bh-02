@@ -644,13 +644,23 @@ class Context:
         fiber = self._host.instantiate(self, spec)
 
         def callback() -> Effect:
+            again = (
+                None
+                if fiber.retired
+                else plan_insert(fiber.provide, self._realms_for_all(fiber.provide), self._claims())
+            )
+            if fiber.retired or again is not None:
+                # No O-Insert is taken, so there is no O-Retire to keep: `Runtime.remove` never
+                # sees a fiber that is not a row, and the entry would hold it for ever.
+                enrolment, fiber.enrolment = fiber.enrolment, None
+                if enrolment is not None:
+                    sink.discard(enrolment)
             if fiber.retired:
                 # Retired between the arming and this callback, so there is no O-Insert to
                 # take: see the method docstring's "a fiber retired before its own O-Insert".
                 # Ahead of the re-check, because a key its own withdrawn claim has freed for
                 # someone else must make this a silent skip rather than §4.4's Failure route.
                 return None
-            again = plan_insert(fiber.provide, self._realms_for_all(fiber.provide), self._claims())
             if again is not None:
                 refused = self._with_fibers(again, fiber)
                 # §11: the premise refused **this** fiber, so the raise is recorded on it as
