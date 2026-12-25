@@ -3,6 +3,9 @@
 `backlog/` is the Backlog.md board this repository used before asdlc. It is history: nothing here
 is updated. Open work moves to an intent when someone picks it up.
 
+decision-0013 is superseded by the paper port of cordis (`libs/cordis/DESIGN.md`), which is on the
+`cordis-paper-port` branch and not merged yet.
+
 ## Open when it was archived
 
 | id | status | title (from the file name) |
@@ -41,7 +44,7 @@ is updated. Open work moves to an intent when someone picks it up.
 | TASK-0216 | To Do | Find why scripts check on darwin fails with a killpg EPERM and an appender teardown error |
 | TASK-0217 | To Do | Let darwin share one session jail by narrowing each starts channel and scratch grants |
 | TASK-0218 | To Do | Make test_a_linux_jail_ends_when_the_host_renames_over_a_write_deny_and_a_new_one_holds_it hold a write in the tripwires window fails its later assertion |
-| TASK-0219 | To Do | Give each jailed process a session keyring of its own or say a key is shared |
+| TASK-0219 | To Do | Close the jail's hole to the kernel's session keyring: a jailed program reads a host secret (high priority, security; tracked as bruk-io/brig TASK-0062) |
 | TASK-0220 | To Do | Keep the jail fields refused mount mark while any degraded jail runs |
 | TASK-0221 | To Do | Fix three low findings in the shared session jail |
 | TASK-0222 | In Progress | What is cordiss authoring vocabulary for 0.2 and where do children lifecycle events and later composition live |

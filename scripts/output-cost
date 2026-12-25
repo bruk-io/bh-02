@@ -1,0 +1,364 @@
+#!/usr/bin/env -S uv run --quiet python
+"""What the python tool's outputs cost a model's context, from real sessions' transcripts.
+
+Reads every session's transcripts under bh-02's state directory (`$XDG_STATE_HOME/bh-02/sessions`,
+else `~/.local/state/bh-02/sessions`, or `--sessions DIR`): the session's own `transcript.jsonl`,
+the ones /clear and /compact kept (`.bak`, `.bak.2`, ...) and its sub-agents' (`agents/NAME/`). It
+reports, over every python input that ran: the median, 90th and 99th percentile and largest
+output (by nearest rank); the share of every tool's result characters that the largest tenth of
+the inputs account for; how many inputs were cut by the Python process's cap and how many
+characters the cuts left out; and the share of their output that is ANSI codes, carriage-return
+redraws and runs of identical lines, with a few examples of each.
+
+    scripts/output-cost                  # every session here
+    scripts/output-cost --model local/qwen    # only the sessions that started on one model
+    scripts/output-cost --examples 10    # more examples of each
+    scripts/output-cost --json           # every figure, as one JSON object
+
+An input's output is what its `tool` entry gave the model, in characters, less what the loop told
+with it (its asides and any change in the instructions). The python row's own lines in it (the
+namespace's changes, a refusal) count: the model reads them. A call that never ran (refused,
+denied, stopped) is not an input, though its answer is among every tool's result characters.
+
+The three cleanable shares are measured one after the other, each on what the one before left, so
+they add up: the ANSI escape sequences; then, on each line, all but the text after its last
+carriage return (the CR of a CRLF line end is kept); then every line of a run of identical lines
+but the first. A cut output is measured as the model read it: what was cut away is not here.
+
+It only reads: nothing is written into a session directory. It is the standard library alone.
+"""
+
+import argparse
+import itertools
+import json
+import os
+import re
+import sys
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+type Message = Mapping[str, Any]
+
+TRANSCRIPT = "transcript.jsonl"
+_FILE = re.compile(re.escape(TRANSCRIPT) + r"(?:\.bak(?:\.[0-9]+)?)?")
+_CHANGED = "(bh-02: your instructions have changed since this conversation began."  # the loop's aside
+# How the loop and the python tool answer a call whose code never ran, or whose output was lost.
+_NOT_RUN = (
+    "denied: the person said no",
+    "interrupted: the person stopped this call",
+    "interrupted: bh-02 stopped before this call",
+    "not run: the person stopped",
+    "error: there is no tool named",
+    "error: 'python' was added",
+    "error: python takes",
+    "error: python needs",
+    "error: the python tool",
+)
+# The marker `python_cordis_plugin/worker.py` puts where it cut an output (`_Repl._capped`).
+_CUT = re.compile(r"\n\.\.\. \[([0-9]+) characters cut here(?:; all of it is in [^\n]*)?\] \.\.\.\n")
+_ANSI = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]"  # CSI: colours, cursor moves
+    r"|\][^\x07\x1b\n]*(?:\x07|\x1b\\)"  # OSC: titles, links
+    r"|[ -/]*[0-Z\\^-~])"  # the rest, two characters and up
+)
+_KINDS = ("ansi", "redraws", "repeats")
+_WIDTH = 80  # of an example's excerpt
+
+
+@dataclass(frozen=True, slots=True)
+class Input:
+    """One python input that ran: where it was, its code, and what the model read of it."""
+
+    session: str
+    agent: str | None
+    code: str
+    result: str
+
+
+@dataclass(frozen=True, slots=True)
+class Other:
+    """A tool result that is not a python input's output: another tool's, or a call that never ran."""
+
+    characters: int
+    not_run: bool  # a python call whose code never ran, or whose output was lost
+
+
+@dataclass(frozen=True, slots=True)
+class Cleaned:
+    """What cleaning one output would remove, in characters, and an excerpt of each kind found."""
+
+    ansi: int
+    redraws: int
+    repeats: int
+    excerpts: Mapping[str, str]  # by kind, only those found
+
+
+def _excerpt(text: str, at: int) -> str:
+    """The text around `at`, with its escapes written out, so it can't drive the terminal."""
+    start = max(0, at - _WIDTH // 4)
+    return repr(text[start : start + _WIDTH])
+
+
+def _last_state(line: str) -> str:
+    """A line as its carriage returns leave it: the text after the last one, the CRs that end the
+    line (a CRLF's) kept."""
+    body = line.rstrip("\r")
+    return body.rsplit("\r", 1)[-1] + line[len(body) :]
+
+
+def cleaned(result: str) -> Cleaned:
+    """What ANSI codes, then redraws, then repeated lines take of `result`."""
+    excerpts: dict[str, str] = {}
+    if found := _ANSI.search(result):
+        excerpts["ansi"] = _excerpt(result, found.start())
+    plain = _ANSI.sub("", result)
+    lines = plain.split("\n")
+    kept = [_last_state(line) for line in lines]
+    redraws = sum(map(len, lines)) - sum(map(len, kept))
+    if redraws:
+        first = next(before for before, after in zip(lines, kept, strict=True) if before != after)
+        excerpts["redraws"] = _excerpt(first, first.find("\r"))
+    repeats, longest, repeated = 0, 1, ""
+    for line, run in itertools.groupby(kept):
+        count = sum(1 for _ in run)
+        repeats += (count - 1) * (len(line) + 1)  # each copy and its line end
+        if count > longest:
+            longest, repeated = count, line
+    if repeats:
+        excerpts["repeats"] = f"{longest} x {repeated[:_WIDTH]!r}"
+    return Cleaned(len(result) - len(plain), redraws, repeats, excerpts)
+
+
+def _result(message: Message) -> str:
+    """What a `tool` entry's call gave, without the asides and the change in the instructions that
+    the loop put after it (scripts/model-friction reads it the same way)."""
+    told = str(message.get("content") or "").split(f"\n\n{_CHANGED}", 1)[0]
+    asides = message.get("asides")
+    if isinstance(asides, list):
+        return told.removesuffix("".join(f"\n\n{aside}" for aside in asides))
+    return told
+
+
+def read_transcript(session: str, agent: str | None, messages: Sequence[Message]) -> Iterator[Input | Other]:
+    """One transcript's tool results, pure: an `Input` for each python input that ran, an `Other`
+    for each other result. A result is matched to the last call before it that has its id."""
+    calls: dict[str, Mapping[str, Any]] = {}
+    for message in messages:
+        role = message.get("role")
+        if role == "assistant":
+            calls |= {str(call.get("id")): call for call in message.get("tool_calls") or ()}
+        elif role == "tool":
+            call = calls.get(str(message.get("call_id")), {})
+            result = _result(message)
+            python = call.get("name") == "python"
+            if python and not result.startswith(_NOT_RUN):
+                code = str((call.get("input") or {}).get("code") or "")
+                yield Input(session, agent, code, result)
+            else:
+                yield Other(len(result), python)
+
+
+def _rank(ordered: Sequence[int], percent: int) -> int | None:
+    """The nearest-rank percentile of `ordered`, smallest first; None of none."""
+    return ordered[(percent * len(ordered) + 99) // 100 - 1] if ordered else None
+
+
+def _ratio(part: int, whole: int) -> float | None:
+    return part / whole if whole else None
+
+
+def _short(text: str) -> str:
+    one = " ".join(text.split())
+    return one if len(one) <= _WIDTH else one[: _WIDTH - 3] + "..."
+
+
+def _example(one: Input, **figures: object) -> dict[str, Any]:
+    return {"session": one.session, "agent": one.agent, "characters": len(one.result), **figures}
+
+
+def report(
+    inputs: Sequence[Input], others: Sequence[Other], *, sessions: int, examples: int
+) -> dict[str, Any]:
+    """Every figure, as the `--json` object. `others`: the tool results that are not a python
+    input's output."""
+    largest = sorted(inputs, key=lambda i: len(i.result), reverse=True)
+    sizes = [len(i.result) for i in reversed(largest)]
+    python = sum(sizes)
+    every = python + sum(o.characters for o in others)
+    tenth = (len(inputs) + 9) // 10
+    top = sum(len(i.result) for i in largest[:tenth])
+    cuts = [found for i in inputs if (found := _CUT.findall(i.result))]
+    measured = [(i, cleaned(i.result)) for i in inputs]
+    removed: dict[str, list[tuple[int, Input, str]]] = {
+        kind: sorted(
+            ((getattr(c, kind), i, c.excerpts[kind]) for i, c in measured if getattr(c, kind)),
+            key=lambda found: found[0],
+            reverse=True,
+        )
+        for kind in _KINDS
+    }
+    cleanable = {
+        kind: {
+            "characters": (characters := sum(n for n, _, _ in found)),
+            "inputs": len(found),
+            "share": _ratio(characters, python),
+        }
+        for kind, found in removed.items()
+    }
+    total = sum(n for found in removed.values() for n, _, _ in found)
+    cleanable["total"] = {
+        "characters": total,
+        "inputs": sum(1 for _, c in measured if c.excerpts),
+        "share": _ratio(total, python),
+    }
+    return {
+        "sessions": sessions,
+        "inputs": len(inputs),
+        "not_run": sum(1 for o in others if o.not_run),
+        "python_characters": python,
+        "tool_result_characters": every,
+        "size": {
+            "median": _rank(sizes, 50),
+            "p90": _rank(sizes, 90),
+            "p99": _rank(sizes, 99),
+            "largest": sizes[-1] if sizes else None,
+        },
+        "top_tenth": {"inputs": tenth, "characters": top, "share_of_tool_results": _ratio(top, every)},
+        "cut": {"inputs": len(cuts), "characters": sum(int(n) for found in cuts for n in found)},
+        "cleanable": cleanable,
+        "examples": {
+            "largest": [_example(i, code=_short(i.code)) for i in largest[:examples]],
+            **{
+                kind: [_example(i, removed=n, excerpt=excerpt) for n, i, excerpt in found[:examples]]
+                for kind, found in removed.items()
+            },
+        },
+    }
+
+
+def _sessions_dir(given: str | None) -> Path:
+    if given:
+        return Path(given)
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state) / "bh-02" / "sessions"
+
+
+def _started_on(session: Path) -> str | None:
+    """The model a session started on (its meta.json's `stack`), or None when it can't be read."""
+    try:
+        meta = json.loads((session / "meta.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return meta.get("stack") if isinstance(meta, dict) else None
+
+
+def _read(path: Path) -> list[Message]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    entries: list[Message] = []
+    for line in text.split("\n"):
+        try:
+            if isinstance(loaded := json.loads(line), dict):
+                entries.append(loaded)
+        except ValueError:
+            continue  # a blank line, or one cut off when bh-02 was killed mid-write
+    return entries
+
+
+def _transcripts(directory: Path) -> list[Path]:
+    return sorted(p for p in directory.glob(TRANSCRIPT + "*") if _FILE.fullmatch(p.name) and p.is_file())
+
+
+def _sessions(root: Path, model: str | None) -> Iterator[list[tuple[str, str | None, Path]]]:
+    """Each session with a transcript: its files, as (session, sub-agent or None, path)."""
+    for directory in sorted(p for p in root.iterdir() if p.is_dir()):
+        if model is not None and _started_on(directory) != model:
+            continue
+        agents = directory / "agents"
+        subs = sorted(p for p in agents.iterdir() if p.is_dir()) if agents.is_dir() else []
+        files: list[tuple[str, str | None, Path]] = [
+            (directory.name, None, path) for path in _transcripts(directory)
+        ]
+        files += [(directory.name, sub.name, path) for sub in subs for path in _transcripts(sub)]
+        if files:
+            yield files
+
+
+def _percent(value: float | None) -> str:
+    return "-" if value is None else f"{100 * value:.1f}%"
+
+
+def _size(value: int | None) -> str:
+    return "-" if value is None else str(value)
+
+
+def _text(data: Mapping[str, Any]) -> str:
+    size, top, cut = data["size"], data["top_tenth"], data["cut"]
+    lines = [
+        f"{data['sessions']} sessions, {data['inputs']} python inputs ({data['not_run']} more never ran), "
+        f"{data['python_characters']} characters of their output "
+        f"({data['tool_result_characters']} of every tool's results)",
+        "",
+        f"output per input, characters: median {_size(size['median'])}, 90th {_size(size['p90'])}, "
+        f"99th {_size(size['p99'])}, largest {_size(size['largest'])}",
+        f"the largest tenth ({top['inputs']} inputs): {top['characters']} characters, "
+        f"{_percent(top['share_of_tool_results'])} of every tool's results",
+        f"cut: {cut['inputs']} inputs, {cut['characters']} characters left out",
+        "",
+        f"{'cleanable':<28}{'characters':>12}{'inputs':>8}{'share':>8}",
+    ]
+    names = {
+        "ansi": "ANSI codes",
+        "redraws": "carriage-return redraws",
+        "repeats": "runs of identical lines",
+        "total": "in all",
+    }
+    for kind, name in names.items():
+        found = data["cleanable"][kind]
+        lines.append(f"{name:<28}{found['characters']:>12}{found['inputs']:>8}{_percent(found['share']):>8}")
+    for kind, found in data["examples"].items():
+        if not found:
+            continue
+        lines += ["", f"{names.get(kind, kind)}, the most:"]
+        for e in found:
+            who = e["session"][:8] + (f"/{e['agent']}" if e["agent"] else "")
+            what = e["code"] if kind == "largest" else f"{e['removed']} removable  {e['excerpt']}"
+            lines.append(f"  {who}  {e['characters']} characters  {what}")
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--sessions", help="bh-02's sessions directory (default: its state directory's)")
+    parser.add_argument(
+        "--model", help="only the sessions that started on this model (by its name, ENDPOINT/MODEL)"
+    )
+    parser.add_argument("--examples", type=int, default=3, help="examples of each (default 3)")
+    parser.add_argument("--json", action="store_true", help="print every figure as a JSON object")
+    args = parser.parse_args(argv)
+    root = _sessions_dir(args.sessions)
+    if not root.is_dir():
+        print(f"no sessions at {root}; run bh-02, or say where with --sessions DIR", file=sys.stderr)
+        return 1
+    sessions = 0
+    inputs: list[Input] = []
+    others: list[Other] = []
+    for files in _sessions(root, args.model):
+        sessions += 1
+        for session, agent, path in files:
+            for found in read_transcript(session, agent, _read(path)):
+                if isinstance(found, Input):
+                    inputs.append(found)
+                else:
+                    others.append(found)
+    data = report(inputs, others, sessions=sessions, examples=max(0, args.examples))
+    print(json.dumps(data) if args.json else _text(data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

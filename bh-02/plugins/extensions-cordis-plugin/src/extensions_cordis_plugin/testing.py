@@ -18,7 +18,7 @@ from pathlib import Path
 __all__ = ["PlainJail"]
 
 _READY_S = 10.0
-
+_GONE = (ProcessLookupError, PermissionError)  # a group already ended (darwin: only zombies left)
 
 _UNENFORCED: Mapping[str, str] = {"fs_write": "unenforced", "network": "unenforced"}
 
@@ -57,7 +57,7 @@ class _Started:
         if self._connection is not None:
             self._connection.close()
         if self.process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(*_GONE):
                 os.killpg(self.process.pid, signal.SIGKILL)
         await self.process.wait()
         shutil.rmtree(Path(self.endpoint).parent, ignore_errors=True)

@@ -700,8 +700,10 @@ class PythonProcess:
         the startup files told. "" when no Python process is running, or it holds no names. Read
         from the listing the last input's `done` brought: it asks the worker nothing, so it
         never waits, and no value's `repr` is in it."""
-        if self._process is None:
-            return ""
+        # read once: the event loop may stop the process while this reads it
+        process, reader = self._process, self._reader
+        if process is None or reader is None or reader.at_eof() or process.ended():
+            return ""  # none running, or it ended between inputs and no input has noticed yet
         return _carried(self._names, self._startup_told, self._unlisted)
 
     async def __aenter__(self) -> PythonProcess:

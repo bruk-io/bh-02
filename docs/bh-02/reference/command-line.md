@@ -239,5 +239,6 @@ block that does not parse, or has no blank line before it).
 
 Provider keys and the Claude token are read from the environment through a model's `key`
 (`{ env = "NAME" }`), not from a file ([Get started](../get-started.md#the-credential),
-[Models](../using/models.md#the-key)). Under `--no-jail` they also reach the model's code
+[Models](../using/models.md#the-key)). Under `--no-jail` the variables so named are not passed to
+the model's code either, but that is not a boundary
 ([the jail](../using/jail.md#without-the-jail-no-jail)).

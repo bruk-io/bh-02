@@ -8,7 +8,7 @@ over it; and `/release`. The only package in the workspace that imports brig (th
 | Row | Binds | Consumes |
 |---|---|---|
 | `runner:confined` | `runner` over a brig jail (bruk-io/brig's `create_bwrap_jail`, bubblewrap: Linux only for now, darwin, or Linux with no `bwrap`, reports every grade `unenforced` from the start and says before the first input to use `runner:unconfined`, and refuses each start), a jail per start; config: `write` (default `["."]`), `deny`, `allow` (names taken off the self-modification list, `SELF_MODIFYING`; default `["CLAUDE.md", "AGENTS.md"]`), `hide` (files in the project inputs may not read; none by default), `env` (the names that survive the scrub; unset, they are the baseline `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM` plus the names in the person's `runner.toml`, below) | `host` (also `key_envs` and `models_file`, below) |
-| `runner:unconfined` | `runner`: each program as a plain subprocess (`--no-jail`), every axis reported `unenforced`, its environment without `CLAUDE*` (`CLAUDE_CODE_OAUTH_TOKEN`, and what a Claude Code that launched bh-02 leaves, a messaging token among them), `ANTHROPIC_*`, `TMUX` or `TMUX_PANE` (hygiene, not a boundary: an input without a jail can find the tmux socket itself; the confined runner's `env` allowlist never passes them, `tests/test_runner_tmux.py` shows both) | |
+| `runner:unconfined` | `runner`: each program as a plain subprocess (`--no-jail`), every axis reported `unenforced`, its environment without `CLAUDE*` (`CLAUDE_CODE_OAUTH_TOKEN`, and what a Claude Code that launched bh-02 leaves, a messaging token among them), `ANTHROPIC_*`, `TMUX`, `TMUX_PANE` or a variable the models file names as a key source (hygiene, not a boundary: an input without a jail can find the tmux socket itself; the confined runner's `env` allowlist never passes them, `tests/test_runner_tmux.py` shows both) | |
 | `runner:approval` | `approval`: `confined` (whether the runner confines what runs in it), `unasked(question) -> bool` (whether it runs without asking the person) | `runner` (`report`) |
 | `runner:release` | (nothing: registers `/release`) | `runner` (`release`), `commands` (`register`) |
 
@@ -218,12 +218,16 @@ The modules:
   write it: `host.trusted` is not writable in the jail.
 
 Without the jail (`runner:unconfined`, `--no-jail`) none of this holds but the scrub of
-`CLAUDE*` and `ANTHROPIC_*` (and tmux's): every axis is `unenforced`, so the `approval` rule asks
+`CLAUDE*` and `ANTHROPIC_*` (and tmux's, and the variables the models file names as key sources,
+`key = { env = "NAME" }`): every axis is `unenforced`, so the `approval` rule asks
 about every input and extension, its code shown, and one the person approves runs with their
-permissions. **Every other variable of bh-02's environment reaches the program, a model's provider
-key (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) among them**, so the model's code can read it
-(`tests/test_runner_tmux.py` shows it passed, and the Claude token not). It could also read the
-environment of any process the person owns (the Claude Code child's, which holds the token), or
+permissions. **Every other variable of bh-02's environment reaches the program**, a secret no
+endpoint names among them (`tests/test_runner_tmux.py` shows one passed, and the Claude token and a
+named key not). The names come from the default models file, read at each start
+(`unconfined._read_key_variables`) and only ever added to: a variable the file stops naming is still
+in bh-02's environment. That is what `host.key_envs` carries too; the row reads the file itself
+because `runner:unconfined` depends on no key. An input could also read the
+environment of any process the person owns (bh-02's own, or the Claude Code child's), or
 rewrite bh-02's config directory or its own code.
 
 One policy, one platform for now. **Linux**: brig's bubblewrap jail, which reads by allowlist.

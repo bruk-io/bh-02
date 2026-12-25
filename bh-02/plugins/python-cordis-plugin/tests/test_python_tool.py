@@ -2275,6 +2275,24 @@ async def test_carried_is_empty_with_no_process_or_no_names() -> None:
         assert k.carried() == "the python REPL holds: z (int)"
 
 
+async def test_carried_is_empty_once_the_worker_has_ended_between_inputs() -> None:
+    async with _process(Unjailed(), PythonProcessConfig()) as k:
+        pid = int((await k.run("import os; hits = [1]; os.getpid()")).rpartition("\n")[2])
+        assert "hits" in k.carried()
+        os.killpg(pid, 9)
+        async with asyncio.timeout(30):
+            while k.carried():
+                await asyncio.sleep(0.05)
+
+
+async def test_carried_is_empty_once_the_jail_says_it_ended_the_worker() -> None:
+    jail = Ending()
+    async with _process(jail, PythonProcessConfig()) as k:
+        await k.run("x = 1")
+        jail.why = "the host replaced a file"
+        assert k.carried() == ""
+
+
 async def test_carried_leaves_out_the_functions_the_startup_files_told(tmp_path: Path) -> None:
     _project_s(tmp_path, "def sh(cmd):\n    return cmd\n\nTOOLS = 2\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
