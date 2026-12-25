@@ -5,8 +5,9 @@ Three lines of Algorithm 5 carry Theorem 70's coeffect ordering and *where each 
 makes it hold (paper lines 3286-3297), so each test here reads an order rather than an endpoint:
 Line 14 commits the resolved view and Line 28 discards it only after every inverse has run; Line
 10 marks the fiber UNLOADING before the transition task exists, so dependents recompute against
-that before any inverse is scheduled; Line 25 then waits for each notified dependent, ahead of
-the whole recovery rather than inside one of the inverses being waited on.
+that before any inverse is scheduled; Line 25 then waits for each dependent that relies on it,
+ahead of the whole recovery rather than inside one of the inverses being waited on. The tests
+under "Theorem 16" read the other order: what `ctx.effect` does, and when.
 
 The harness mirrors `test_cordis_lifecycle.py`'s and is repeated rather than imported: a test
 module importing another test module makes one suite's collection depend on the other's, and
@@ -14,7 +15,7 @@ module importing another test module makes one suite's collection depend on the 
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,6 +39,9 @@ from cordis.decisions import provided
 
 PATIENCE = 5.0
 """The outer bound on every wait here; the gates are events a test opens, never sleeps."""
+
+TURNS = 40
+"""Loop turns enough for anything that is not waiting on a gate to have happened."""
 
 
 # --- the harness ---------------------------------------------------------------------------
@@ -347,28 +351,14 @@ async def test_provider_table_frozen_while_relied_upon(runtime: Runtime) -> None
     assert log.index("holder:release:end") < log.index("source:release")
 
 
-async def test_a_provider_that_withdrew_in_episode_drains_on_nobody(runtime: Runtime) -> None:
-    """**§11.10's recorded deviation**, pinned so it cannot change unnoticed.
+async def test_a_provider_that_withdrew_in_episode_waits_for_its_dependents(runtime: Runtime) -> None:
+    """**Definition 54 / Theorem 70(2)** where the provider withdrew its own binding first.
 
-    Theorem 70(2)'s bracketing and Lemma 67(1) hold on the route the two tests above drive — the
-    provider is retired with its bindings still in the store, so Line 25's `provided(fiber)`
-    names them, the drain selects the dependents that hold them and waits. They do **not** hold
-    where a provider withdraws its own binding mid-episode, through the `Dispose` handle its
-    `ctx.set` returned: paper line 3279 makes that the sanctioned way "a component that wants its
-    replacement to propagate" works, and `Context.effect`'s OD-7 refusal covers an UNLOADING or
-    INACTIVE fiber only, so an ACTIVE one may run a constituent of its own `g_n` at a step the
-    calculus has no rule for. Line 25 then reads an empty `dom(σ_n)` off the live store, selects
-    nobody, and Lines 26-34 run under a dependent that is still handing the resource back.
-
-    So this asserts the window, not the guarantee: at the turn the provider reaches INACTIVE its
-    own inverse has already run while the dependent is still UNLOADING. §11.10 records why the
-    port keeps the printed line (Algorithm 5 as printed has the same gap, and the two candidate
-    closures each cost more than the ordering they buy) and what it costs. Should this state
-    ever be closed, this test is where the deviation was written down and is the one to rewrite.
-
-    The same state is reachable with **no** `retire()` on the provider at all — a middle that
-    withdraws its own key and then leaves service by L-Leave when *its* provider goes — which is
-    the close-out scratchpad's `probe_r2_c.py`. The route here is the shortest one.
+    Paper line 3279 makes the `Dispose` handle `ctx.set` returned the sanctioned way to replace a
+    binding, so an ACTIVE provider may empty its own `dom(σ_n)`. Algorithm 5 Line 25 as printed
+    selects the dependents to drain from that set, which is then empty, while L-Unload's premise
+    `¬relied_n` still fails: the dependent's committed view names the provider. The theorem wins
+    over the pseudocode (DESIGN.md §11.10): the provider's other inverses wait for the dependent.
     """
     log: list[str] = []
     gate = asyncio.Event()
@@ -378,35 +368,288 @@ async def test_a_provider_that_withdrew_in_episode_drains_on_nobody(runtime: Run
     await quiesce(runtime)
     assert tag(holder) is FiberState.ACTIVE
 
-    # The provider withdraws its own binding while ACTIVE (paper line 3279's idiom, the half of
-    # it that reinstalls nothing). The dependent is notified and blocks in its own inverse.
     await source_script.cells["handle"]()
     async with asyncio.timeout(PATIENCE):
         while "holder:release:begin" not in log:
             await asyncio.sleep(0)
-    assert tag(source) is FiberState.ACTIVE
-    assert provided(runtime.store, source.uid) == frozenset()  # Line 25 will select nobody
+    assert provided(runtime.store, source.uid) == frozenset()
 
     source.retire()
-    window: tuple[FiberState, bool] | None = None
-    for _ in range(40):  # bounded by turns: the failure mode would be a busy loop, not a wait
+    for _ in range(TURNS):
         await asyncio.sleep(0)
-        if tag(source) is FiberState.INACTIVE:
-            window = (tag(holder), "source:release" in log)
-            break
 
-    # L-Unload was taken while the dependent still held the view that names this provider, and
-    # the provider's own inverse had already run.
-    assert window == (FiberState.UNLOADING, True)
+    assert tag(source) is FiberState.UNLOADING
+    assert "source:release" not in log
 
     gate.set()
     await quiesce(runtime)
 
-    # Nothing hangs and nothing is left installed: what is lost is the order alone.
-    assert log.index("source:release") < log.index("holder:release:end")
+    assert log.index("holder:release:end") < log.index("source:release")
     assert tag(source) is FiberState.INACTIVE
     assert tag(holder) is FiberState.INACTIVE
     assert runtime.store == frozendict()
+
+
+async def test_a_withdrawn_binding_still_holds_its_provider_for_a_loading_dependent(
+    runtime: Runtime,
+) -> None:
+    """The same guard where the dependent is LOADING, blocked inside its own `apply`: it
+    committed a view naming the provider at L-Begin, so it is installed and relies on it."""
+    log: list[str] = []
+    gate = asyncio.Event()
+    source_script = Script(name="source", log=log)
+    source = row(runtime.root.use(_source, source_script))
+    await quiesce(runtime)
+    loader = row(runtime.root.use(_stepper, Script(name="stepper", log=log, gate=gate)))
+    async with asyncio.timeout(PATIENCE):
+        while "stepper:step1" not in log:
+            await asyncio.sleep(0)
+    assert tag(loader) is FiberState.LOADING
+
+    await source_script.cells["handle"]()
+    source.retire()
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+
+    assert "source:release" not in log
+
+    gate.set()
+    await quiesce(runtime)
+
+    assert tag(loader) is FiberState.INACTIVE
+    assert tag(source) is FiberState.INACTIVE
+    assert log[-1] == "source:release"
+
+
+@written(inject=(DB,), name="cancelled")
+async def _cancelled(ctx: Any, config: Script) -> AsyncIterator[Inverse | None]:
+    """A dependent whose load ends in a `CancelledError` of its own, behind a slow inverse."""
+
+    async def release() -> None:
+        config.log.append(f"{config.name}:release:begin")
+        await config.cells["leave"].wait()
+        config.log.append(f"{config.name}:release:end")
+
+    yield release
+    assert config.gate is not None
+    await config.gate.wait()
+    abandoned = asyncio.get_running_loop().create_future()
+    abandoned.cancel()
+    await abandoned
+
+
+async def test_a_dependent_cancelled_in_apply_is_still_waited_for(runtime: Runtime) -> None:
+    """**Theorem 70(2)**: a `CancelledError` out of a dependent's `apply` ends its reload task
+    and chains its unload, so the provider must go on waiting through the chain."""
+    log: list[str] = []
+    gate, leave = asyncio.Event(), asyncio.Event()
+    source = row(runtime.root.use(_source, Script(name="source", log=log)))
+    await quiesce(runtime)
+    dependent = row(
+        runtime.root.use(_cancelled, Script(name="dependent", log=log, gate=gate, cells={"leave": leave}))
+    )
+    async with asyncio.timeout(PATIENCE):
+        while tag(dependent) is not FiberState.LOADING:
+            await asyncio.sleep(0)
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+
+    source.retire()
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+    gate.set()
+    async with asyncio.timeout(PATIENCE):
+        while "dependent:release:begin" not in log:
+            await asyncio.sleep(0)
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+
+    assert "source:release" not in log
+
+    leave.set()
+    async with asyncio.timeout(PATIENCE):
+        await runtime.settle()
+
+    assert log.index("dependent:release:end") < log.index("source:release")
+    assert tag(source) is FiberState.INACTIVE
+    assert source.outcome is None  # the dependent's cancellation is not the provider's outcome
+
+
+@written(inject=(DB,), name="two_step")
+async def _two_step(ctx: Any, config: Script) -> AsyncIterator[Inverse | None]:
+    """A dependent with an older inverse behind a newer one that blocks."""
+
+    def first() -> None:
+        config.log.append(f"{config.name}:undo:first:{ctx[DB]}")
+
+    async def second() -> None:
+        config.log.append(f"{config.name}:undo:second:begin")
+        assert config.gate is not None
+        await config.gate.wait()
+        config.log.append(f"{config.name}:undo:second:end")
+
+    yield first
+    yield second
+
+
+async def test_shutdown_past_its_grace_keeps_the_order_of_a_teardown(runtime: Runtime) -> None:
+    """`shutdown`'s grace runs out while a dependent is still in an inverse. Nothing that is
+    reverting is cancelled: the dependent's inverses stay LIFO, the provider keeps waiting
+    (Theorem 70), and both rows report UNLOADING until the inverse ends."""
+    log: list[str] = []
+    gate = asyncio.Event()
+    source = row(runtime.root.use(_source, Script(name="source", log=log)))
+    dependent = row(runtime.root.use(_two_step, Script(name="dependent", log=log, gate=gate)))
+    await quiesce(runtime)
+
+    async with asyncio.timeout(PATIENCE):
+        await runtime.shutdown(grace=0.05)
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+
+    assert log == ["source:install", "dependent:undo:second:begin"]
+    assert tag(dependent) is FiberState.UNLOADING
+    assert tag(source) is FiberState.UNLOADING
+
+    gate.set()
+    async with asyncio.timeout(PATIENCE):
+        await runtime.settle()
+
+    assert log[2:] == ["dependent:undo:second:end", "dependent:undo:first:db", "source:release"]
+    assert tag(dependent) is FiberState.INACTIVE
+    assert tag(source) is FiberState.INACTIVE
+
+
+async def test_shutdown_cancels_a_load_that_never_returns_and_keeps_the_order(runtime: Runtime) -> None:
+    """A load is forward work, so `shutdown` may cancel it once its grace runs out. The
+    provider's own teardown is not cancelled with it, and still follows the dependent's."""
+    log: list[str] = []
+    source = row(runtime.root.use(_source, Script(name="source", log=log)))
+    await quiesce(runtime)
+    stuck = row(runtime.root.use(_stepper, Script(name="stepper", log=log, gate=asyncio.Event())))
+    async with asyncio.timeout(PATIENCE):
+        while "stepper:step1" not in log:
+            await asyncio.sleep(0)
+
+    async with asyncio.timeout(PATIENCE):
+        await runtime.shutdown(grace=0.05)
+
+    assert tag(stuck) is FiberState.INACTIVE
+    assert tag(source) is FiberState.INACTIVE
+    assert log[-1] == "source:release"
+
+
+# --- Theorem 16 ----------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Stack:
+    """A state whose inverses do not commute: each one must meet its own entry on top."""
+
+    entries: list[str] = field(default_factory=list)
+    broken: list[str] = field(default_factory=list)
+
+    def push(self, entry: str) -> Inverse:
+        self.entries.append(entry)
+
+        def pop() -> None:
+            if not self.entries or self.entries[-1] != entry:
+                self.broken.append(entry)
+                return
+            self.entries.pop()
+
+        return pop
+
+
+def _sync_value(stack: Stack) -> Callable[[], Effect]:
+    return lambda: stack.push("armed")
+
+
+def _sync_iterator(stack: Stack) -> Callable[[], Effect]:
+    def callback() -> Iterator[Inverse | None]:
+        yield stack.push("armed")
+
+    return callback
+
+
+def _async_iterator(stack: Stack) -> Callable[[], Effect]:
+    async def callback() -> AsyncIterator[Inverse | None]:
+        yield stack.push("armed")
+
+    return callback
+
+
+def _coroutine(stack: Stack) -> Callable[[], Effect]:
+    async def callback() -> Inverse:
+        return stack.push("armed")
+
+    return callback
+
+
+@pytest.mark.parametrize("shape", [_sync_value, _sync_iterator, _async_iterator, _coroutine])
+async def test_an_effect_and_the_code_after_it_revert_in_the_reverse_of_their_application(
+    runtime: Runtime, shape: Callable[[Stack], Callable[[], Effect]]
+) -> None:
+    """**Theorem 16** through `ctx.effect`: the callback runs, up to its first suspension, at the
+    call, so what the component does next is applied after it and reverted before it."""
+    stack = Stack()
+
+    @component()
+    async def armed_then_inline(ctx: Any, _: None) -> AsyncIterator[Inverse | None]:
+        ctx.effect(shape(stack))
+        yield stack.push("inline")
+
+    fiber = row(runtime.root.use(armed_then_inline))
+    await quiesce(runtime)
+    assert stack.entries == ["armed", "inline"]
+
+    fiber.retire()
+    await quiesce(runtime)
+
+    assert stack.broken == []
+    assert stack.entries == []
+    assert fiber.outcome is None
+
+
+async def test_a_nested_effect_reverts_before_the_one_that_armed_it(runtime: Runtime) -> None:
+    """**Theorem 16** where an effect arms another: what the outer one opened before arming
+    the inner one is still there while the inner one is reverted."""
+    stack = Stack()
+
+    @component()
+    async def nesting(ctx: Any, _: None) -> None:
+        def outer() -> Inverse:
+            close = stack.push("outer")
+            ctx.effect(lambda: stack.push("inner"))
+            return close
+
+        ctx.effect(outer)
+
+    fiber = row(runtime.root.use(nesting))
+    await quiesce(runtime)
+    fiber.retire()
+    await quiesce(runtime)
+
+    assert stack.broken == []
+    assert stack.entries == []
+
+
+async def test_a_binding_is_readable_as_soon_as_set_returns(runtime: Runtime) -> None:
+    """Algorithm 2 through an eagerly started effect: `set` has installed when it returns."""
+    seen: list[str | None] = []
+
+    @component(provide=(DB,))
+    async def sets(ctx: Any, _: None) -> None:
+        ctx.set(DB, "db")
+        seen.append(ctx.get(DB))
+
+    runtime.root.use(sets)
+    await quiesce(runtime)
+
+    assert seen == ["db"]
+
+
+# --- the dependents ------------------------------------------------------------------------
 
 
 @written(inject=(DB,), name="held_release")

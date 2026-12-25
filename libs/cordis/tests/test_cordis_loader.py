@@ -168,6 +168,18 @@ async def consume_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
     yield releasing(spec)
 
 
+@written(inject=(DB,), name="witness_db")
+async def witness_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
+    """A consumer whose inverse records whether its provider `p` had already been reverted."""
+    spec.ledger.acquire(spec.name)
+
+    def release() -> None:
+        spec.seen["provider_live_at_release"] = spec.ledger.live("p")
+        spec.ledger.release(spec.name)
+
+    yield release
+
+
 @written(inject=(DB,), name="slow_consume_db")
 async def slow_consume_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
     """A consumer whose load blocks at a gate the test opens: a reload held in flight."""
@@ -376,6 +388,7 @@ CATALOGUE: dict[str, Component[Any]] = {
     "toy:consume_db": consume_db,
     "toy:consume_cache": consume_cache,
     "toy:slow_consume_db": slow_consume_db,
+    "toy:witness_db": witness_db,
     "toy:slow_release_db": slow_release_db,
     "toy:provide_db_with_child": provide_db_with_child,
     "toy:provide_two": provide_two,
@@ -1319,24 +1332,77 @@ async def test_a_dependent_of_a_spliced_binding_is_notified_when_it_goes(
     assert reader.target is NoTarget
 
 
+async def test_a_reassigned_provider_waits_for_the_old_realms_dependents(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """Theorem 70(2) across Algorithm 7: Line 8 writes `ρ'` before Line 9's transition, so Line
+    25's realm test no longer selects the dependents of the old realm. They still rely on the
+    provider, so its inverses wait for theirs."""
+    provider = Spec(name="p", ledger=ledger)
+    watched = Spec(name="c", ledger=ledger)
+    before = isolated("p", "toy:provide_db", provider, {"db": "alpha"})
+    after = isolated("p", "toy:provide_db", provider, {"db": "beta"})
+    consumer = isolated("c", "toy:witness_db", watched, {"db": "alpha"})
+    runtime, loader = await load(tree(before, consumer), resolver)
+
+    await reapply(runtime, loader, tree(after, consumer))
+
+    assert watched.seen["provider_live_at_release"] == 1
+    assert row_of(loader, "c").state is FiberState.INACTIVE
+
+
+async def test_a_spliced_bindings_provider_waits_for_its_dependents(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """Theorem 70(2)-(3) for a binding Algorithm 7 Lines 13-14 moved: the dependent resolves the
+    new slot, the provider's context still resolves the old one, and the provider's inverses
+    must wait for the dependent's all the same."""
+    runtime, loader, _spec, gamma = await _spliced(resolver, ledger)
+    gate = asyncio.Event()
+    log: list[str] = []
+
+    @component(inject=(CACHE,))
+    async def leaving(ctx: Any, _: None) -> AsyncIterator[Inverse]:
+        async def release() -> None:
+            log.append("begin")
+            async with asyncio.timeout(PATIENCE):
+                await gate.wait()
+            log.append("end")
+
+        yield release
+
+    runtime.root.isolate(CACHE, gamma).use(leaving)
+    await quiesce(runtime)
+    provider = row_of(loader, "p")
+
+    provider.retire()
+    async with asyncio.timeout(PATIENCE):
+        while "begin" not in log:
+            await asyncio.sleep(0)
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+
+    assert tag(provider) is FiberState.UNLOADING
+    assert ledger.live("p") == 1  # its own inverse has not run under the dependent
+
+    gate.set()
+    await quiesce(runtime)
+
+    assert tag(provider) is FiberState.INACTIVE
+    assert ledger.live("p") == 0
+
+
 async def test_splice_against_a_transition_in_flight(resolver: FakeResolver, ledger: Ledger) -> None:
-    """A reload in flight across the splice diverts and re-resolves (§2.7, OD-17).
+    """A reload in flight across a reassignment diverts, and the move waits for it (§2.7, OD-17).
 
-    Between Line 9's transition and Line 18's notify every `fiber.target` is stale with respect
-    to the store, which is the one window in the system where the store moves without a notify.
-    What Line 18 cannot repair synchronously is a reload that snapshotted its target before the
-    splice and resolves after it: Line 17 diverts it and it re-resolves. The claim asserted is
-    that it never *lands* against a store it never targeted — it does not reach ACTIVE holding
-    a committed view of a provider that has moved — and that its ledger still balances.
+    The dependent is LOADING, so it is installed with a committed view naming the provider, and
+    Line 9's transition may not revert the provider under it (Theorem 70): `apply` returns only
+    once the dependent's step has landed and it has unloaded. The claim asserted is also that
+    it never *lands* against a store it never targeted — it does not reach ACTIVE holding a
+    committed view of a provider that has moved — and that its ledger still balances.
 
-    One mechanism this test pins that is easy to read the wrong way round: the whole
-    reassignment completes **while the dependent's reload is still in flight**, and not because
-    anything raced. Line 8 writes `ρ'` before Line 9's transition, so the `notify` inside the
-    entry's own unload (Algorithm 5 Line 25) compares candidates against the *new* realm table
-    and the old-realm dependents are not among them — which is exactly why Algorithm 7 ends
-    with its own batched `notify(ctx, Δ, affected)` "in place of the realm test of Algorithm 3"
-    (Line 18). So the old-realm dependent is reached by `affected` alone, after the splice, and
-    `Line 9`'s drain has nothing to wait for.
+    Line 8 writes `ρ'` before Line 9's transition, so Line 25's realm test does not select the
+    old-realm dependent; what holds the provider is the committed view (`decisions.relied`).
     """
     gate = asyncio.Event()
     provider = Spec(name="p", ledger=ledger)
@@ -1353,17 +1419,22 @@ async def test_splice_against_a_transition_in_flight(resolver: FakeResolver, led
     assert row_of(loader, "c").state is FiberState.LOADING
     assert blocked.seen["db"] == "value"
 
-    async with asyncio.timeout(PATIENCE):
-        await loader.apply(tree(after, consumer))
+    moving = asyncio.create_task(loader.apply(tree(after, consumer)))
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
 
-    # The reassignment is done — the store has moved — with the dependent's reload still in
-    # flight against the target it snapshotted before the splice, and already diverted.
-    assert bindings(runtime, (DB,)) == {("beta", "db"): "value"}
-    assert row_of(loader, "p").state is FiberState.ACTIVE
+    # The provider has left service and reverts nothing while the dependent's load is in flight,
+    # and that load is already diverted.
+    assert not moving.done()
+    assert row_of(loader, "p").state is FiberState.UNLOADING
+    assert bindings(runtime, (DB,)) == {("alpha", "db"): "value"}
+    assert ledger.live("p") == 1
     assert row_of(loader, "c").state is FiberState.LOADING
     assert row_of(loader, "c").target is NoTarget
 
     gate.set()
+    async with asyncio.timeout(PATIENCE):
+        await moving
     await quiesce(runtime)
 
     assert bindings(runtime, (DB,)) == {("beta", "db"): "value"}

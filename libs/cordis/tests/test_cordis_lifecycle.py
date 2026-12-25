@@ -1089,9 +1089,9 @@ async def test_a_background_effect_cannot_wedge_the_unload(runtime: Runtime, log
             await asyncio.sleep(0)
             await runtime.settle()
     assert tag(fiber) is FiberState.ACTIVE
-    # `apply` first: `ctx.effect` is synchronous and only spawns (Line 11, footnote 2), so the
-    # watcher's first step runs after the step that armed it has returned.
-    assert log == ["plug:apply", "plug:watch:up"]
+    # The watcher first: `ctx.effect` runs its callback inside the call, up to the first await,
+    # so the step that armed it goes on only afterwards.
+    assert log == ["plug:watch:up", "plug:apply"]
     assert len(runtime.store) == 1
 
     fiber.retire()
@@ -1104,7 +1104,7 @@ async def test_a_background_effect_cannot_wedge_the_unload(runtime: Runtime, log
     # Creation-order LIFO over the one chain: the watcher was armed after the `set`, so its
     # disposal runs first and the withdrawal last. The plugin's own release is yielded by the
     # last step of `apply`, so it is newest of the three.
-    assert log == ["plug:apply", "plug:watch:up", "plug:release", "plug:watch:down"]
+    assert log == ["plug:watch:up", "plug:apply", "plug:release", "plug:watch:down"]
     assert isinstance(fiber.outcome, RecoveryFailed)
     assert [type(member) for member in fiber.outcome.exceptions] == [EffectAbandoned]
     assert is_quiet(runtime)

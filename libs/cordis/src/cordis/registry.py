@@ -26,9 +26,9 @@ Three readings this module settles, each recorded because the design leaves it o
   `Fiber` object keeps its `uid` field, because a message about a removed fiber still has to
   name it.
 - **`shutdown`'s "says so" is the state it leaves.** The printed signature returns `None` and
-  the package logs nothing, so a disposal task that outlives the grace period is reported by
-  the fiber staying UNLOADING with its handle still in `inertia`, which `idle()` can still
-  await and `inspection.explain()` renders. Nothing is cancelled to tidy it away.
+  the package logs nothing, so a teardown that outlives the grace period is reported by its
+  fiber staying UNLOADING with its handle still in `inertia`, which `idle()` can still await
+  and `inspection.explain()` renders. Nothing that is reverting is cancelled to tidy it away.
 
 One limit of the "no escaping exception may leave `inertia` stale" guarantee, measured rather
 than assumed: a transition task cancelled **before its first step** runs none of its own body,
@@ -37,14 +37,16 @@ coroutine's own entry, where neither `reload`'s handler nor `unload`'s `finally`
 fiber is then left at the tag `divert` wrote with a finished handle in `inertia`, so `quiet` is
 false for it although `settle()` returns. No in-package caller cancels a transition — nothing
 cancels `fiber.inertia` from outside (§4.4's inertia: the landing alternative alone) — except
-`shutdown`'s cancel-after-grace, which §1.10c already documents as a host escape hatch outside
-the calculus and already admits may return with a fiber left mid-transition. It is recorded here
+`shutdown`'s cancel-after-grace of a LOADING fiber's transition, a host escape hatch outside
+the calculus, which reaches this case only with a grace too short for a spawned task to have
+taken its first step. It is recorded here
 because the only closes available are a state write from a done-callback (which cannot know
 whether an unapplied accumulator is still in the store) or a second task per transition, and
 both would buy less than they cost at the one call site that reaches the case.
 """
 
 import asyncio
+import contextlib
 from collections.abc import Coroutine, Iterable
 from collections.abc import Set as AbstractSet
 from typing import Any
@@ -52,6 +54,7 @@ from typing import Any
 from cordis.coeffects import realm_of
 from cordis.context import Context
 from cordis.decisions import (
+    Reliance,
     binding_test,
     candidates,
     decide_refresh,
@@ -59,9 +62,11 @@ from cordis.decisions import (
     decide_unload_exit,
     provided,
     realm_test,
+    relied,
     resolve,
     target_view,
 )
+from cordis.effects import lifo
 from cordis.engine import execute
 from cordis.errors import CordisError
 from cordis.fiber import Fiber
@@ -415,17 +420,12 @@ class Runtime:
         installed through `ctx.isolate(k, r).set(k, v)` invisible to Line 5 (§10.1).
 
         It is the *context's* current reading and **not** the store slot the binding sits in,
-        and the two are not always the same realm (§11 corrects an earlier claim here that they
-        were, outside Algorithm 7's window): a pinned install the splice moved sits at `s₂` for
-        good while its issuing context goes on resolving `s₁`. The context's reading is still
-        what these two lines take, and the reason is Line 8: it rewrites the entry's ρ' before
-        Line 9's transition precisely so the old-realm dependents are **not** drained on (§2.7),
-        Line 18's batched `affected` notify being what reaches them. Taking the slot — even as a
-        union with this reading — makes Line 25's drain wait for a dependent Algorithm 7 means
-        to divert, and that wait is a hang, which `test_splice_against_a_transition_in_flight`
-        measures. What the choice costs is written down in §11: the dependents of a *spliced*
-        binding are not selected here, so they are deactivated by the withdrawal's own notify
-        one step later instead of being drained ahead of the provider's inverses.
+        and the two are not always the same realm: a pinned install Algorithm 7's splice moved
+        sits at `s₂` for good while its issuing context goes on resolving `s₁`. So Line 25's
+        notify can miss a dependent of a spliced binding, as it misses the old realm's
+        dependents once Line 8 has rewritten ρ'. Neither weakens the guard on L-Unload, which
+        does not wait on whom this notify selected: `unload`'s drain waits on committed views and
+        refreshes each row it finds there.
 
         **The withdrawal itself does not go through this reading**, and must not: `Context.set`'s
         inverse withdraws at `coeffects.installed_at` and notifies at the realm it withdrew
@@ -446,6 +446,26 @@ class Runtime:
                 table = frozendict()
             held[key] = held.get(key, frozenset()) | {realm_of(table, key)}
         return held
+
+    def _relying(self, fiber: FiberLike, /) -> tuple[Fiber, ...]:
+        """The installed rows whose committed view names `fiber`: the witnesses of `relied_n`
+        (Definition 54), read one row at a time through `decisions.relied`."""
+        return tuple(
+            row
+            for row in self._rows.values()
+            if relied(
+                fiber.uid,
+                (
+                    Reliance(
+                        uid=row.uid,
+                        installed=row.state is not FiberState.INACTIVE,
+                        committed=row.committed,
+                        inject=frozenset(row.inject),
+                        realms=frozendict(),  # `relied` reads none; `relied_coarse` does
+                    ),
+                ),
+            )
+        )
 
     def _candidate(self, row: Fiber, /) -> Candidate:
         """One registry row as Algorithm 3 Line 5 and Algorithm 7 Line 17 need it (§1.2b)."""
@@ -701,55 +721,65 @@ class Runtime:
         `fiber.dispose` initiates a fiber's effects concurrently, and "a wait placed within one
         of them would leave the rest unordered" (paper line 3296).
 
-        The drain passes `return_exceptions=True` and Lines 26-34 run in an **await-free
-        `finally`**, which is what makes UNLOADING able to end (Theorem 73(2)). A bare `gather`
-        propagates the first exception any dependent's `__await__` raises — a `CancelledError`
-        from a cancelled `inertia`, or anything escaping a dependent's transition — and with no
-        handler that exception leaves the coroutine before Lines 26-34 run: the recovery never
-        happens, the bindings stay in the store, `state` stays UNLOADING and `inertia` stays set
-        forever, so `quiet` is false forever and `settle()` never returns.
+        **The drain is the guard on L-Unload**, `¬relied_n` (Definition 54). Line 25's notify is
+        as printed, but what is waited for is every installed row whose committed view names
+        this fiber, not whom the notify selected (§11.15). The two differ wherever the store no
+        longer says who holds a binding, and there the printed line lets the provider revert
+        under a dependent that still names it (Theorem 70): a binding its provider withdrew, one
+        Algorithm 7 spliced or whose realm it rewrote first, and a dependent whose transition
+        ended (a `CancelledError` out of its `apply`) by handing on to the next one. Each
+        relying row is refreshed, since the change that unseated it need not have notified it,
+        and its transitions are waited for one at a time: `asyncio.wait` neither raises what a
+        transition raised nor cancels it when the waiter is cancelled. A relying row with
+        nothing in flight after its refresh has no rule left that would move it (a failed
+        fiber, or one whose transition was cancelled before it ran), so it is not waited for.
 
-        A cancellation is the host's and is re-raised at the end (OD-6); anything else is
-        recorded as a `"recovery"` outcome, which `decide_unload_exit` admits back into reload
-        where an iteration failure does not (paper line 2909).
+        Lines 26-34 run whatever the drain met, and 27-34 in an **await-free `finally`**, which
+        is what makes UNLOADING able to end (Theorem 73(2)): an exception that left this
+        coroutine first would leave the recovery unrun, the bindings in the store, `state` at
+        UNLOADING and `inertia` set for ever, so `settle()` would never return.
 
-        **The fiber is not its own dependent** (§10.2). `k ∈ d_n ∩ p_n` is legal — eq. 50's
-        `∃m ≠ n` cannot express self-reliance, and nothing validates the overlap — and Line 5's
-        two conjuncts both hold of the notifier itself, so the row selected its own transition
-        and `gather` awaited the task it was running in: UNLOADING for ever, `settle()` and
-        `await fiber` never returning, the bindings never withdrawn. Excluded here, at the
-        *await*, rather than in `notify`: Algorithm 3 is over every live fiber and `refresh` on
-        the row itself is the idempotent no-op Line 3 answers.
+        A cancellation of this task is the host's and is re-raised at the end (OD-6); a
+        dependent's is its own. Anything else is recorded as a `"recovery"` outcome, which
+        `decide_unload_exit` admits back into reload where an iteration failure does not (paper
+        line 2909).
+
+        **The fiber is not its own dependent** (§10.2). `k ∈ d_n ∩ p_n` is legal, and Line
+        25's notify selects the fiber that issued it; `relied`'s `m ≠ n` is what keeps the
+        drain from waiting on the task it runs in.
 
         **A cancellation out of Line 25's drain falls through to Line 26** (§10.3). Caught by
         the outer handler it skipped `fiber.dispose.run()` altogether while Line 27's `reset`
         ran anyway — the whole inverse chain discarded unrun, with the row reading exactly like
-        a clean teardown and the store still holding what the fiber installed. The documented
-        public route to it is `shutdown`'s cancel-after-grace at its default grace, so that was
-        Corollary 69 and OD-6 ("nothing installed is unrecoverable") falsified at a state one
-        public call reaches. Once the `CancelledError` is caught the task may await again, and
-        `effects.lifo` handles a further cancellation per inverse (the interrupted-inverse case,
-        which was already correct). Line 27 is then conditional on Line 26 having run, so a
-        chain that was *not* applied stays on the fiber with its epoch intact rather than being
-        emptied: it is unrun either way, and discarding it would make the loss invisible.
+        a clean teardown and the store still holding what the fiber installed, which falsifies
+        Corollary 69 and OD-6 ("nothing installed is unrecoverable"). Once the
+        `CancelledError` is caught the task may await again, and `effects.lifo` handles a
+        further cancellation per inverse. Line 27 is then conditional on Line 26 having run, so
+        a chain that was *not* applied stays on the fiber with its epoch intact rather than
+        being emptied: discarding it would make the loss invisible.
         """
         cancelled: asyncio.CancelledError | None = None
         unwound = False
         try:
             try:
                 held = self._provided_realms(fiber)
-                refreshed = self.notify(fiber.ctx, frozenset(held), binding_test(held))  # Line 25
-                dependents = frozenset(row for row in refreshed if row.uid != fiber.uid)
-                if dependents:
-                    drained = await asyncio.gather(*dependents, return_exceptions=True)
-                    for result in drained:
-                        if not isinstance(result, BaseException):
-                            continue
-                        if isinstance(result, asyncio.CancelledError):
-                            cancelled = cancelled if cancelled is not None else result
-                        elif fiber.outcome is None:
-                            fiber.outcome = result
+                self.notify(fiber.ctx, frozenset(held), binding_test(held))  # Line 25
+                while relying := self._relying(fiber):
+                    for row in relying:
+                        self.refresh(row)
+                    handles = [row.inertia for row in relying if row.inertia is not None]
+                    moving = {handle for handle in handles if not handle.done()}
+                    ended = {handle for handle in handles if handle.done()}
+                    if moving:
+                        landed, _ = await asyncio.wait(moving, return_when=asyncio.FIRST_COMPLETED)
+                        ended |= landed
+                    for task in ended:
+                        failure = None if task.cancelled() else task.exception()
+                        if failure is not None and fiber.outcome is None:
+                            fiber.outcome = failure
                             fiber.origin = "recovery"
+                    if not moving:
+                        break
             except asyncio.CancelledError as exc:
                 # Recorded and **fallen through to Line 26**, never jumped past it.
                 cancelled = cancelled if cancelled is not None else exc
@@ -788,7 +818,9 @@ class Runtime:
 
     # -- the one task factory ---------------------------------------------------------------
 
-    def spawn[T](self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False) -> asyncio.Task[T]:
+    def spawn[T](
+        self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False, eager: bool = False
+    ) -> asyncio.Task[T]:
         """The one task factory: generic in the result, adding to the owned set.
 
         `engine.arm` spawns `execute`, whose result is `BaseException | None` and not `None`,
@@ -799,11 +831,12 @@ class Runtime:
         per effect being disposed, and that task is where the inverses actually run, so
         `shutdown` must not cancel it.
 
-        The task never starts inside this call (`eager_start=False`), whatever task factory the
-        host loop has: `divert` and `reload` write a fiber's state and `inertia` after spawning, and
-        a transition that had already run would be overwritten and leave its fiber LOADING with
-        nothing in flight. A host sets such a factory without asking cordis (Textual sets
-        `asyncio.eager_task_factory` on the loop it runs on).
+        `eager` is stated either way, whatever task factory the host loop has (Textual sets
+        `asyncio.eager_task_factory` on the loop it runs on). An effect's task starts inside
+        this call, so that the effect is applied where it is armed (Theorem 16). A transition's
+        never does: `divert` and `reload` write a fiber's state and `inertia` after spawning,
+        and a transition that had already run would be overwritten and leave its fiber LOADING
+        with nothing in flight.
 
         A coroutine no task took ownership of is closed before the refusal leaves: `divert`
         and `arm` build theirs at the call, so with no running loop (a `Fiber.retire()` or a
@@ -811,7 +844,7 @@ class Runtime:
         at an arbitrary later point, naming a frame whose caller is long gone.
         """
         try:
-            task = asyncio.get_running_loop().create_task(coro, eager_start=False)
+            task = asyncio.get_running_loop().create_task(coro, eager_start=eager)
         except RuntimeError:
             coro.close()
             raise
@@ -947,9 +980,8 @@ class Runtime:
             raise self._failures.pop(0)
 
     async def shutdown(self, *, grace: float = 1.0) -> None:
-        """Retire the root's children, settle, run the root's own inverses, and cancel anything
-        still mid-step after `grace` — **except a disposal task**, which is where a teardown's
-        inverses run and which `shutdown` exists to avoid abandoning half-applied.
+        """Retire the root's children, settle, and run the root's own inverses. A load still
+        running after `grace` is cancelled. **Nothing that is reverting ever is.**
 
         Retiring is the two writes §2.4's O-Retire closure makes — `retired = True` then
         `divert(…, ⊥)` — rather than `Fiber.retire()`, which `FiberLike` does not carry;
@@ -958,33 +990,31 @@ class Runtime:
         them. The loop is synchronous and await-free on purpose: every child is out of service
         before anything below can block, so a hanging teardown cannot leave a sibling running.
 
+        Past `grace`, only the transitions of LOADING fibers are cancelled: that is forward
+        work, and the cancelled load chains into its own unload. An unload is never cancelled.
+        Cancelling one ran a provider's inverses while a dependent was still tearing down
+        (Theorem 70), and started a dependent's older inverses while a newer one was still
+        running (Theorem 16). So a teardown that hangs leaves its fiber, and every provider
+        waiting on it, UNLOADING when this returns, and it goes on if the inverse ever ends:
+        an honest report rather than a clean state that is not one. The cancellation of a load
+        is **outside the calculus** (§4.4 line 2893: "the rules never decline a deactivation")
+        and is documented as a host escape hatch.
+
         **Then the root marker's own accumulator, which the retire loop does not reach, on
         every exit.** §1.10c's argument for the marker being ACTIVE is that the bootstrap may
         arm effects on `Runtime.root` — "those effects' inverses are what `shutdown` has to
-        run" — and the only cell they land in is `marker.dispose`. Retiring the root's children
-        runs each *child's* accumulator through Algorithm 5 Line 26 and never touches the
-        root's, so a bootstrap's own `root.effect(open_the_log)` was reverted by nothing at all:
-        a leaked inverse, which is OD-6's one prohibition. It runs **last**, which is the order
-        a bootstrap wants (its resources outlive the composition they were opened for and are
-        released after it) and the order LIFO gives within the cell itself; the `ctx.use`
-        handles in the same cell are reached by it too and are no-ops by then, each one's
-        `retire` closure diverting an already-retired INACTIVE child to the ⊥ it already
-        records. It is **past** the cancel-after-grace block rather than inside the settle's
-        timeout, because the composition that fails to settle is the one most likely to be
-        holding a root-level resource, and a `return` on the settle's happy path alone would
-        reach it in exactly the case that needs it least.
+        run" — and the only cell they land in is `marker.dispose`. It runs **last**, which is
+        the order a bootstrap wants (its resources outlive the composition they were opened for)
+        and the order LIFO gives within the cell itself; the `ctx.use` handles in the same cell
+        are reached by it too and are no-ops by then. It is **past** the grace block rather
+        than inside it, because the composition that fails to settle is the one most likely to
+        be holding a root-level resource. It is spawned as a transition, waited for `grace` and
+        left running past it, for the same reason an unload is.
 
         A raise from a root-level inverse is **recorded for `idle()`**, not propagated:
         `effects.lifo` continues past a bad inverse and raises `RecoveryFailed` at the end
-        (§2.9), and `shutdown` letting that out would skip nothing (it is the last step) but
-        would make the one method a host calls while shutting down a method that raises, where
-        a fiber's equivalent is `fiber.outcome` and nothing propagates either. The marker has no
-        lifecycle and so no `outcome`; `idle()` is where background failures reach a caller.
-
-        If a disposal task hangs, `shutdown` returns with that fiber still UNLOADING, which is
-        an honest report rather than a silent half-teardown. That cancellation is **outside the
-        calculus** (§4.4 line 2893: "the rules never decline a deactivation") and is documented
-        as a host escape hatch.
+        (§2.9). The marker has no lifecycle and so no `outcome`; `idle()` is where background
+        failures reach a caller.
         """
         for row in tuple(self._rows.values()):
             if _parent_fiber(row) is self._marker:
@@ -994,38 +1024,30 @@ class Runtime:
             async with asyncio.timeout(grace):
                 await self.settle()
         except TimeoutError:
-            for task in self._pending():
-                if task not in self._undoing:
-                    task.cancel()
-            # `asyncio.wait` rather than `gather` under a timeout: a timeout cancels what it is
-            # awaiting, and `gather`'s cancellation reaches its children — which would cancel
-            # the disposal tasks this method is forbidden to cancel.
-            remaining = self._pending()
-            if remaining:
-                await asyncio.wait(remaining, timeout=grace)
+            for row in tuple(self._rows.values()):
+                if row.state is FiberState.LOADING and row.inertia is not None:
+                    row.inertia.cancel()
+            await self._settle_within(grace)
+        # The root's own unload, counted as a transition: `settle()` waits for it and for what
+        # it notifies, and its failure reaches `idle()`.
+        self.spawn_transition(lifo(self._marker.dispose.chain))
         try:
-            async with asyncio.timeout(grace):
-                await self._marker.dispose.run()
-                await self.settle()  # a root-level inverse may withdraw a binding, so notify
-        except TimeoutError:
-            pass
-        except asyncio.CancelledError:
-            raise  # the host's own, addressed to whoever is awaiting `shutdown` (OD-6)
-        except BaseException as exc:  # noqa: BLE001 - §2.9: a bad inverse is reported, not fatal
-            self._record(exc)
+            await self._settle_within(grace)
         finally:
             # Algorithm 5 Line 27 for the one row that never unloads. The marker is not in
             # `_rows`, so no `unload` ever resets its accumulator — the chain the teardown just
             # consumed otherwise survived it, and with it the epoch that tells a closed episode
             # from a live one. The reset is what makes a leftover background task's push onto
             # the root refusable after `shutdown` (`DeadContext`, §1.3/OD-7) instead of
-            # installing onto a chain nothing will ever run again. It is in a `finally` because
-            # the chain was applied whatever the outcome above was: a `TimeoutError` left part
-            # of it unrun and re-running that part is the host's business, not a second
-            # `shutdown`'s. (Re-running it would in fact be inert — every inverse here is an
-            # `arm` handle and those are at-most-once — so this is the retention and the epoch,
-            # not double application.)
+            # installing onto a chain nothing will ever run again. The unwind holds the tuple
+            # it was handed, so a reset takes nothing away from it.
             self._marker.dispose.reset()
+
+    async def _settle_within(self, seconds: float, /) -> None:
+        """`settle()`, given up on after `seconds`. Only the waiting is cancelled."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                await self.settle()
 
 
 def _conforms(runtime: Runtime, /) -> HostLike:

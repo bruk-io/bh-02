@@ -311,8 +311,9 @@ class Context:
     def effect(self, callback: Callback, /, *, label: str | None = None) -> Dispose:
         """`effectΓ(e)` (Table 2) — the one primitive every other operation reduces to.
 
-        Synchronous; returns the dispose handle **before** the callback's first step has
-        necessarily run (Algorithm 1 Line 18). Delegates to `engine.arm` against **the
+        Synchronous, and the callback runs inside the call up to its first suspension, so a
+        plain function or generator has been applied by the time the handle is returned
+        (`engine.arm` says why: Theorem 16). Delegates to `engine.arm` against **the
         accumulator on `self.fiber`** — the `Context` holds none of its own, so Algorithm 1
         Line 17's write and Algorithm 5 Line 26's `await fiber.dispose()` are provably the same
         slot and an inverse registered by a nested `ctx.effect` can never be stranded.
@@ -343,7 +344,7 @@ class Context:
         refusal = _refusal(fiber)
         if refusal is not None:
             raise refusal
-        return arm(fiber.dispose, callback, self._host.spawn, self._failed, label=label)
+        return arm(fiber.dispose, callback, self._host.spawn, self._failed, label=label, eager=True)
 
     def _failed(self, raised: BaseException, /) -> None:
         """`arm`'s `on_raise`: §4.4's Failure route, taken at the raise and not at disposal.
@@ -409,11 +410,12 @@ class Context:
         `AlreadyProvided` needs nothing — its `provider` is recoverable from the store's
         `Impl.fiber`.
 
-        The callback then performs the already-decided install and **re-checks** the slot; if
-        the realm was taken in the window between, the callback raises, which is §4.4's Failure
-        route proper. The callback and its inverse both close over the one resolved realm
-        (OD-4), and the mutation always precedes its notification, so a dependent is never
-        classified against a half-applied state.
+        The callback then performs the already-decided install and **re-checks** the slot. It
+        runs inside this call on `Runtime`, so the binding is installed when `set` returns; a
+        host that defers it opens a window, and a realm taken in it makes the callback raise,
+        which is §4.4's Failure route proper. The callback and its inverse both close over the
+        one resolved realm (OD-4), and the mutation always precedes its notification, so a
+        dependent is never classified against a half-applied state.
         """
         fiber = self._fiber
         decided = plan_set(self._host.store, self._realms_for(key), key, fiber.provide)
@@ -523,8 +525,8 @@ class Context:
 
         `use` itself is pure bookkeeping: `bind_config(component, config)` → an `Instantiation`
         → `host.instantiate(self, spec)` (which draws the uid, builds the `Fiber`, derives
-        `fiber.ctx` and binds `fiber.apply`, and registers **nothing**) → `self.effect(callback)`
-        → `return fiber`.
+        `fiber.ctx` and binds `fiber.apply`, and registers **nothing**) → an effect on this
+        context whose callback starts a loop turn later → `return fiber`.
 
         **O-Insert's disjointness premise is checked eagerly in `use`**, at `(key, realm)`
         pairs, raising `ProvisionConflict` to the caller for the same reason `set`'s check is
@@ -659,7 +661,17 @@ class Context:
         # Nothing here disposes it - the entry is the child's O-Retire (Definition 52) and must
         # stand for as long as the row does - and the write is before the callback's task can
         # run, so a row the registry holds always carries the entry that retires it.
-        fiber.enrolment = self.effect(callback, label=f"use({component.name})")
+        # Not through `self.effect`, which starts its callback inside the call: O-Insert waits
+        # one loop turn. Its inverse is O-Retire, which writes only the child's own `τ` and so
+        # commutes with every other inverse on this accumulator, and Theorem 43 covers the
+        # order Theorem 16 would otherwise have to. OD-7's refusal was taken above.
+        fiber.enrolment = arm(
+            self._fiber.dispose,
+            callback,
+            self._host.spawn,
+            self._failed,
+            label=f"use({component.name})",
+        )
         return fiber
 
     # -- declared access (Algorithm 6) ----------------------------------------------------

@@ -61,8 +61,8 @@ through one guarded loop (Algorithm 1).
 It owns every live fiber, performs every transition, and is the only thing that spawns a task.
 `settle()` returns at a `quiet` state (Definition 53 eq. 49), `idle()` awaits owned background
 work and re-raises the first failure, `shutdown(grace=…)` retires the root's children and
-cancels what is still mid-step afterwards — except a disposal task, which is where inverses
-actually run.
+cancels a load still running after the grace - never anything that is reverting, so a teardown
+that hangs is left UNLOADING, along with every provider waiting on it.
 
 **Key** (`Key[V, M]`, Definition 19) — a name, equal to another by `name` alone. A key carries its
 value type, its declared metadata type, an optional `≃_k` (`eq`, Definition 31: the equivalence

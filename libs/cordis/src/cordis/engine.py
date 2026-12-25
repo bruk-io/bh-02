@@ -31,10 +31,9 @@ for every effect whose step does finish (the paper's reading, and what
 `test_dispose_awaits_effect_in_flight` pins) and keeps Line 26 able to end for the ones that
 do not.
 
-`1.0` is `Runtime.shutdown`'s own default grace, deliberately: it is the same trade-off
-against the same hazard, and a teardown that already accepts cancel-after-one-second from
-`shutdown` gains nothing from a second, different number. `arm` takes `grace` per effect for
-a step that is legitimately slower."""
+`1.0` is `Runtime.shutdown`'s own default grace, deliberately: both bound how long a teardown
+waits for forward work that may never end. `arm` takes `grace` per effect for a step that is
+legitimately slower."""
 
 type Guard = Callable[[], bool]
 """The `guard` parameter: `armed` at the effect level, `fiber.target`'s stability at the
@@ -50,8 +49,14 @@ class Spawn(Protocol):
     both the call and the result's use strict-mypy errors.
     """
 
-    def __call__[T](self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False) -> asyncio.Task[T]:
-        """Spawn an owned task; `undoing=True` tags a disposal task `shutdown` must not cancel."""
+    def __call__[T](
+        self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False, eager: bool = False
+    ) -> asyncio.Task[T]:
+        """Spawn an owned task.
+
+        `undoing=True` tags a disposal task, which `shutdown` must not cancel. `eager=True` runs
+        the coroutine, inside this call, up to its first suspension.
+        """
         ...
 
 
@@ -157,12 +162,29 @@ def arm(
     *,
     label: str | None = None,
     grace: float = DISPOSE_GRACE,
+    eager: bool = False,
 ) -> Dispose:
     """**Algorithm 1 Lines 9-18.**
 
-    Synchronous; spawns the task through `spawn` and returns `dispose` before any step has
-    necessarily run. It owns an `Accumulator` of its own for the effect's own inverses and
-    pushes `dispose` onto the caller's `accumulator` (Line 17).
+    Synchronous; spawns the task through `spawn` and returns `dispose`. It owns an `Accumulator`
+    of its own for the effect's own inverses and pushes `dispose` onto the caller's
+    `accumulator` (Line 17).
+
+    **`eager=True` runs the callback at the call, up to its first suspension** (footnote 2's
+    eager host), and `Context.effect` asks for it. The inverse takes its place in
+    `accumulator` now, so the forward action must happen now too: deferred by a loop turn, it
+    was applied after whatever the caller did next and still reverted after it, which is not
+    LIFO (Theorem 16). A plain function and a plain generator are then applied whole before
+    `arm` returns; a coroutine or an async generator as far as its first real `await`, and what
+    follows runs beside the caller, where only independence orders it (Theorem 43). The
+    default leaves even the first step to a later loop turn (footnote 2's lazy host), which is
+    only sound for an effect whose inverse commutes with every other on the accumulator
+    (`Context.use`).
+
+    **`dispose` is pushed before the callback runs**, so an effect the callback itself arms on
+    the same accumulator is newer and reverts first: what the callback opened before arming it
+    is still there. Line 17 as printed pushes after an eager callback, which would revert them
+    in the order they were applied.
 
     `on_raise` is how a raise from the callback **reaches the fiber at the moment it happens**
     rather than at disposal — whichever of the four `Shape`s the callback is, Line 2's own
@@ -179,14 +201,15 @@ def arm(
     armed = True  # Line 10
     mine = Accumulator()  # this effect's own inverses: the sink `execute` writes into
     done: asyncio.Task[None] | None = None  # the shared completion record
+    running: asyncio.Task[Any] | None = None  # the callback's task, known from its first line
 
     async def run() -> BaseException | None:
+        nonlocal running
+        running = asyncio.current_task()
         raised = await execute(callback, lambda: armed, mine)
         if raised is not None:
             on_raise(raised)  # §4.4 Failure, AT THE RAISE and not at disposal
         return raised
-
-    task = spawn(run())  # Line 11 - footnote 2: lazy scheduling, so spawn now
 
     async def recover() -> None:
         """Lines 15-16: await what is in flight, then apply its inverses, LIFO.
@@ -212,9 +235,8 @@ def arm(
         So: wait under `grace`, then cancel the step, then wait under `grace` again (an effect
         may swallow the cancellation, and the second bound is what keeps even that from
         blocking Line 26 for ever). `cancel()` is what makes the step's own `finally`s and the
-        stranded inverses run; the effect task is in `shutdown`'s cancellable set already —
-        `run()` is spawned with no `undoing=True` — so this is the same cancellation
-        `shutdown(grace=…)` performs, only reached from the teardown that actually needs it.
+        stranded inverses run. What is cancelled is the effect's forward work (`run()` is
+        spawned with no `undoing=True`), never an inverse.
 
         The abandonment is **reported**, never swallowed: `EffectAbandoned` is raised after the
         unwind, `lifo` collects it and runs the inverses behind it, and `Runtime.unload` records
@@ -264,7 +286,7 @@ def arm(
     async def dispose() -> None:
         nonlocal armed, done
         # Reentrancy, BY IDENTITY, before any flag - over **both** tasks `dispose` awaits.
-        # `task` is §2.1's case: disposing from inside the callback. `done` is the same hazard
+        # `running` is §2.1's case: disposing from inside the callback. `done` is the same hazard
         # one task over: the inverses run inside `recover`, so an *inverse* that calls this
         # handle would fall through to `shield(done)` and await the task it is itself running
         # in. That one is the worse of the two, because `recover`'s task is tagged
@@ -275,7 +297,7 @@ def arm(
         # `None` when a coroutine is driven outside a task, which `None is None` would read as
         # a reentrant call.
         current = asyncio.current_task()
-        if current is task or (done is not None and current is done):
+        if current is not None and (current is running or current is done):
             raise ReentrantDispose(label)  # §2.1 as printed; `label` may be `None` (§1.9)
         if done is None:  # the first caller
             armed = False  # Line 14 - BEFORE the await, so the guard trips at the next step
@@ -297,4 +319,9 @@ def arm(
     # channel. Whether `ctx.effect` should also be per-episode (a `ContextVar` bound by `reload`
     # is the only mechanism that reaches an arbitrary caller) is recorded there as the owner's.
     accumulator.push(dispose)
+    try:
+        task = spawn(run(), eager=eager)  # Line 11 - footnote 2
+    except BaseException:
+        accumulator.discard(dispose)  # nothing was spawned, so there is nothing to revert
+        raise
     return dispose  # Line 18 - synchronous return

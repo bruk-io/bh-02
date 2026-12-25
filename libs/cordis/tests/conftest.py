@@ -482,9 +482,11 @@ class FakeHost:
         fiber.target = target
         self.calls.append(("divert", (fiber.uid, target)))
 
-    def spawn[T](self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False) -> asyncio.Task[T]:
+    def spawn[T](
+        self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False, eager: bool = False
+    ) -> asyncio.Task[T]:
         """A real task, kept in `tasks` so a test can await it."""
-        task = asyncio.get_running_loop().create_task(coro)
+        task = asyncio.get_running_loop().create_task(coro, eager_start=eager)
         self.tasks.append(task)
         self.calls.append(("spawn", undoing))
         return task

@@ -203,23 +203,21 @@ class Fiber:
         return self.outcome is not None
 
     def __await__(self) -> Generator[Any, None, Fiber]:
-        """Algorithm 5 Line 25's `f.await()`.
+        """Wait until this fiber is settled (paper line 3272's `f.await()`).
 
         **It loops until no transition is in flight** — `inertia is None` *and* the state is
         settled (INACTIVE or ACTIVE) — rather than awaiting the handle it first saw: a
-        dependent that chains unload→reload *replaces* `fiber.inertia` with a new task (Line
-        34), so awaiting the captured handle would return while the dependent is mid-reload and
-        let the provider run its inverses underneath it.
+        fiber that chains unload→reload *replaces* `fiber.inertia` with a new task (Line 34),
+        so awaiting the captured handle would return while it is mid-reload.
 
         **Each turn of that loop awaits `asyncio.shield(inertia)`.** Without the shield,
         cancelling any one waiter cancels the transition every other waiter is watching:
         `Task.cancel` cancels the future the task is blocked on, and a bare `await inertia`
-        blocks on the transition itself. Line 25's drain awaits every notified dependent.
+        blocks on the transition itself.
 
-        A failure escaping the transition **propagates to the waiter**, which is what Line 25's
-        drain classifies: `gather(..., return_exceptions=True)` re-raises a `CancelledError` at
-        the end of `unload` and records anything else as a `"recovery"` outcome (§2.5), and
-        both arms are unreachable unless a dependent's `__await__` raises.
+        A failure escaping the transition **propagates to the waiter**. Algorithm 5 Line 25's
+        drain does not come through here: it waits for a dependent to stop relying on its
+        provider, not to settle (`Runtime`, §11.15).
         """
         return self._wait_until_settled().__await__()
 

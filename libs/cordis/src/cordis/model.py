@@ -338,11 +338,15 @@ class HostLike(Protocol):
         """
         ...
 
-    def spawn[T](self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False) -> asyncio.Task[T]:
+    def spawn[T](
+        self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False, eager: bool = False
+    ) -> asyncio.Task[T]:
         """The one task factory, generic in the coroutine's result.
 
         `engine.arm` spawns `execute`, whose result is not `None`. `undoing=True` tags a
-        disposal task, which `shutdown` leaves alone and awaits past its grace period.
+        disposal task, which `shutdown` leaves alone. `eager=True` runs the coroutine, inside
+        this call, up to its first suspension, which is how an effect is applied where it is
+        armed (Theorem 16); otherwise nothing of it runs before this returns.
         """
         ...
 

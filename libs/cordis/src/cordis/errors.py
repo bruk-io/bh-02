@@ -215,8 +215,8 @@ class EffectAbandoned(CordisError):
 
     What is lost is only an **untracked** side effect of that one step: `ctx.set` and
     `ctx.effect` push their inverses synchronously at call time, so everything the step
-    installed through cordis is still reverted. That is the same exposure
-    `Runtime.shutdown`'s own cancel-after-grace already accepts.
+    installed through cordis is still reverted. `Runtime.shutdown` accepts the same exposure
+    for a load it cancels.
     """
 
     def __init__(self, label: str | None, reason: str, grace: float, /) -> None:

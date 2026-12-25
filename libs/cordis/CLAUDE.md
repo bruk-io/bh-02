@@ -65,11 +65,11 @@ ordering claims no endpoint assertion can see.
 | L16 | the accumulator write of L-Iter/L-Finish/L-Divert | **a no-op in the port**: `execute` folds each inverse onto `fiber.dispose` as it is produced, so the write the paper does here at the end is already done — unconditionally, and interleaved with nested effects' disposes in creation order. The property L16 exists for (a diverted reload still carrying its partial inverses) then holds under cancellation as well as under a raise |
 | L17–20 | L-Finish landing with `target = ω` | ACTIVE, then L19's notify lets dependents see the new bindings; L20 clears inertia *after* the notify, so a dependent's `refresh` sees the transition as finished |
 | L22–23 | **L-Divert** → **L-Leave**, chained | the inter-transition chaining of §4.4, with no idle tick between them |
-| L25 | **the guard on L-Unload** | the drain sits ahead of the whole recovery, never inside one inverse |
+| L25 | **the guard on L-Unload** | the drain sits ahead of the whole recovery, never inside one inverse. It waits on committed views (`decisions.relied`, Definition 54), not on whom L25's notify selected (`DESIGN.md` §11.15) |
 | L26 | **L-Unload**'s `g(γ) = δ` | LIFO and sequential |
 | L27–28 | L-Unload's writes | reset then discard, both **after** L26, so a teardown stage can still read `ctx[key]` |
 | L29–34 | **L-Unload**'s destination, and the mutual chaining | the exit chooses INACTIVE or an immediate L-Begin; it never declines to recover |
-| L25–34, a drain raise or a cancellation | **L-Unload still reaching its destination** | the drain is `return_exceptions=True` and L26–34 sit in an await-free `finally`: UNLOADING is left by L-Unload alone and must be able to end (Theorem 73(2)), so nothing may escape leaving `inertia` set |
+| L25–34, a drain raise or a cancellation | **L-Unload still reaching its destination** | the drain never re-raises what a dependent raised and L27–34 sit in an await-free `finally`: UNLOADING is left by L-Unload alone and must be able to end (Theorem 73(2)), so nothing may escape leaving `inertia` set |
 
 ## Things a reviewer reaches for that are wrong here
 

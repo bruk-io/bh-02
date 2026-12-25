@@ -28,7 +28,7 @@ Line 18) and nothing is installed until that task has run.
 """
 
 import asyncio
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from typing import Any
 
@@ -331,16 +331,26 @@ async def test_set_inverse_unsets_the_realm_captured_at_install(host: FakeHost, 
     assert host.store == frozendict()  # (a): the captured realm. (b) would strand the binding.
 
 
-async def test_set_recheck_fails_when_the_realm_is_taken_in_the_window(
-    host: FakeHost, fiber: FakeFiber
-) -> None:
+class DeferringHost(FakeHost):
+    """A host that starts no task inside `spawn`, whatever it is asked: the one way a window
+    opens between `set`'s eager check and its callback."""
+
+    def spawn[T](
+        self, coro: Coroutine[Any, Any, T], /, *, undoing: bool = False, eager: bool = False
+    ) -> asyncio.Task[T]:
+        return super().spawn(coro, undoing=undoing)
+
+
+async def test_set_recheck_fails_when_the_realm_is_taken_in_the_window(fiber: FakeFiber) -> None:
     """§2.2's second half: the callback **re-checks**, and a lost race is §4.4's Failure route.
 
     The eager check passed, so `set` returned a handle; the realm is then taken before the
     spawned task runs its first step. The re-check has to see that, and the *providing* fiber
     is the one that fails — with the error as its `outcome`, origin `"iteration"` and a divert
-    to ⊥ — rather than the install overwriting another provider's binding.
+    to ⊥ — rather than the install overwriting another provider's binding. `Runtime` starts an
+    effect inside the call, so only a host that defers it has this window.
     """
+    host = DeferringHost()
     fiber.provide = frozenset({DB})
     ctx = root_ctx(host, fiber)
     fiber.state = FiberState.LOADING
@@ -389,7 +399,7 @@ async def test_effect_is_armed_on_the_fibers_accumulator(
         return lambda: log.append("revert")
 
     live.effect(callback, label="toy")
-    assert log == []  # Algorithm 1 Line 18: the handle comes back before the first step
+    assert log == ["install"]  # applied at the call, where its inverse is placed (Theorem 16)
     assert len(fiber.dispose.chain) == 1
 
     await drain(host)
@@ -428,16 +438,11 @@ async def test_an_early_disposed_effect_is_never_applied_without_its_inverse(
 ) -> None:
     """OD-6 / line 2225: "never applied" or "applied then reverted" — never a third outcome.
 
-    The handle is disposed before the spawned task's first step, which is the window Algorithm
-    1 Line 4's guard-before-the-first-step is supposed to close. A plain callback returning an
-    inverse is the shape §1.10a's own worked example has (`ctx.effect(start_server)`), and it
-    is the shape `set` and `use` are written in.
-
-    The disjunction is what OD-6 permits; `[]` is what the wave-4 engine fix delivers, so that
-    is what is asserted. Reading the guard ahead of Line 2 means the callback never runs at
-    all, which is §2.1's "never applied" rather than the "applied then reverted" it also
-    tolerates — and `["install"]` alone, the third outcome neither allows, was what this unit
-    produced until the fix.
+    The handle is disposed as soon as it is returned. A plain callback returning an inverse is
+    the shape §1.10a's own worked example has (`ctx.effect(start_server)`), and `ctx.effect`
+    has applied it by then, so the outcome is "applied then reverted". `["install"]` alone is
+    the third outcome neither permits. (`arm`'s deferred start, where the guard read ahead of
+    Line 2 makes it "never applied", is `test_cordis_engine.py`'s.)
     """
     log: list[str] = []
 
@@ -449,7 +454,7 @@ async def test_an_early_disposed_effect_is_never_applied_without_its_inverse(
     await handle()
     await drain(host)
 
-    assert log == []
+    assert log == ["install", "revert"]
 
 
 async def test_an_early_disposed_set_leaves_nothing_in_the_store(host: FakeHost, fiber: FakeFiber) -> None:

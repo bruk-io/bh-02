@@ -1016,6 +1016,23 @@ async def test_reentrant_dispose_of_an_unlabelled_effect_invents_no_name(host: F
         await dispose()  # and from outside its own task it still disposes
 
 
+async def test_reentrant_dispose_raises_inside_the_eager_start(host: FakeHost) -> None:
+    """The same refusal where the callback runs inside `arm` itself, before there is a handle
+    to hold or a task to name: the callback reaches it through the caller's own cell."""
+    raised: list[BaseException] = []
+    accumulator = Accumulator()
+
+    async def effect() -> AsyncIterator[Inverse | None]:
+        own = accumulator.chain[0]()
+        assert own is not None
+        await own
+        yield None
+
+    arm(accumulator, effect, host.spawn, raised.append, label="self_disposer", eager=True)
+
+    assert [type(exc) for exc in raised] == [ReentrantDispose]
+
+
 async def test_reentrant_dispose_raises(host: FakeHost) -> None:
     """Alg 1 L13 / §2.1: `dispose()` from inside its own callback raises, never deadlocks.
 
