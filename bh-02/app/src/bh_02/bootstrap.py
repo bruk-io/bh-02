@@ -16,9 +16,10 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Protocol, cast, runtime_checkable
 
+from bh_02.graph import Declared, rendered
 from bh_02.sessions import Listing
 from bh_02_keys import DONE, HOST, LIFECYCLE, LOADER, SESSION
-from cordis import Context, CordisError, component
+from cordis import Component, Context, CordisError, Key, component
 from cordis.composition import Entry
 from cordis_helpers import (
     Composition,
@@ -31,6 +32,7 @@ from cordis_helpers import (
     read_layer,
     require,
     resolve,
+    unsatisfiable,
     while_up,
 )
 from host_paths import Appender, config_home, passes, roots, state_home
@@ -43,16 +45,19 @@ __all__ = [
     "Recoverable",
     "booted",
     "code_directories",
+    "composed",
     "key_variables",
     "models_keys",
     "code_packages",
     "config_directories",
+    "graphed",
     "memory_directory",
     "project_of",
     "unreadable",
     "layers",
     "read_layers",
     "run",
+    "shell_rows",
 ]
 
 
@@ -394,6 +399,53 @@ def _unresolved(entries: Iterable[Entry]) -> list[str]:
     return lines
 
 
+#: The keys the host publishes itself, by no row of a layer.
+_SHELL_KEYS = (LOADER, LIFECYCLE)
+
+
+def composed(sources: Sequence[tuple[str, Sequence[Row]]]) -> list[Entry]:
+    """The rows `sources` (each layer's name and its rows, in the order they apply) compose to;
+    raise `LayerError` for a row with no `use` that no layer below it added."""
+    if problem := _row_without_use(sources):
+        raise LayerError(problem)
+    return compose([rows for _, rows in sources])
+
+
+def shell_rows(watched: Mapping[str, object] = frozendict(), session: Listing | None = None) -> list[Row]:
+    """bh-02's own rows, which `run` adds after every layer and pinned on, so no layer can take
+    them away: `shell`, `host` (its config `watched`) and `session`."""
+    return [
+        Row("shell", "bh_02.bootstrap:shell", disabled=False),
+        Row("host", "bh_02.bootstrap:host", config=watched, disabled=False),
+        Row("session", "bh_02.bootstrap:session", config=asdict(session or Listing()), disabled=False),
+    ]
+
+
+def graphed(
+    entries: Iterable[Entry],
+    find: Callable[[str], Component[object]] = resolve,
+    shell: Sequence[Key[object]] = _SHELL_KEYS,
+) -> list[str]:
+    """What `bh-02 graph` says of the composed rows `entries` (`graph.rendered`): each component is
+    found as the loader finds it (`find`), which imports its module, and none is started. A `use`
+    that names nothing is a line under its row, and the rest is still said."""
+    rows: list[Declared] = []
+    found: dict[str, Component[object]] = {}
+    for entry in entries:
+        if entry.disabled:
+            rows.append(Declared(entry.id, entry.url, disabled=True))
+            continue
+        try:
+            made = found[entry.id] = find(entry.url)
+        except Exception as error:  # importing a module runs it, and it can raise anything
+            noted = "".join(f"; {note}" for note in getattr(error, "__notes__", ()))
+            why = f"{type(error).__name__}: {error}{noted}"
+            rows.append(Declared(entry.id, entry.url, unresolved=why))
+            continue
+        rows.append(Declared(entry.id, entry.url, provides=made.provide, injects=frozenset(made.inject)))
+    return rendered(rows, shell, unsatisfiable(found, shell))
+
+
 def layers() -> list[Traversable]:
     """The shipped layers: the whole shipped composition (`bh-02.toml`). Every later file is a
     patch over it, so a session's own layer and a user's `--patch` compose the same way whichever
@@ -554,7 +606,7 @@ async def booted(
         for listener in listeners:
             runtime.lifecycle.add(listener)
         try:
-            for rid, missing in composition.unsatisfiable((LOADER, LIFECYCLE)).items():
+            for rid, missing in composition.unsatisfiable(_SHELL_KEYS).items():
                 say(f"{rid} needs {', '.join(missing)}; no row that can start provides it")
             await composition.reload()
         except (CordisError, OSError, ValueError) as error:
@@ -641,18 +693,11 @@ async def run(
         "auto_memory": auto_memory,
         "models_file": models_file,
     }
-    last = [
-        *overrides,
-        # bh-02's own rows, after every layer and pinned on, so no layer can take them away
-        Row("shell", "bh_02.bootstrap:shell", disabled=False),
-        Row("host", "bh_02.bootstrap:host", config=watched, disabled=False),
-        Row("session", "bh_02.bootstrap:session", config=asdict(session or Listing()), disabled=False),
-    ]
+    last = [*overrides, *shell_rows(watched, session)]
     # What is known before a row starts is said before one does: the ui row depends on nothing and
     # would draw the app, only for it to vanish when the error is said.
-    if problem := _row_without_use([*read, ("run()'s overrides", last)]):
-        raise LayerError(problem)
-    if unresolved := _unresolved(compose([*(rows for _, rows in read), last])):
+    entries = composed([*read, ("run()'s overrides", last)])
+    if unresolved := _unresolved(entries):
         raise NotStarted("could not start:\n" + "\n".join(unresolved))
     traced: list[_Listener] = [] if trace is None else [lambda event: trace(str(event))]
     async with (

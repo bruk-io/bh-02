@@ -43,6 +43,7 @@ from memory_cordis_plugin.keeping import (
     Read,
     Save,
     index_line,
+    over_cap,
     topic_file,
     topic_text,
     understood,
@@ -83,13 +84,16 @@ def keep(directory: Path, asked: Action) -> str:
 
 def _saved(directory: Path, save: Save) -> str:
     """`save` written under a lock on `directory`: the index checked first, so a refusal writes
-    nothing; then the topic file, then the index with the memory's line."""
+    nothing; then the topic file, then the index with the memory's line. A memory over the recall
+    cap is saved all the same, with a warning on the line after."""
     file = topic_file(save.name)
+    text = topic_text(save)
+    warning = over_cap(text)
     try:
         with _locked(directory) as at:
             try:
                 index = _index(at)
-                replaced = write_beneath(at, [file], topic_text(save).encode())
+                replaced = write_beneath(at, [file], text.encode())
             except OSError as error:
                 return _failed(error, f"save the memory {save.name!r}")
             try:
@@ -104,7 +108,7 @@ def _saved(directory: Path, save: Save) -> str:
     return (
         f"{'updated' if replaced else 'saved'} the memory {save.name!r} ({save.kind}) in {file}, "
         f"and its line in {INDEX}"
-    )
+    ) + (f"\n{warning}" if warning else "")
 
 
 def _read(directory: Path, name: str) -> str:

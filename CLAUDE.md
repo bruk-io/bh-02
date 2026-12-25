@@ -36,7 +36,7 @@ scripts/check bh-02/plugins/python-cordis-plugin          # the same for one mem
 uv run pytest -q                                          # every member
 uv run pytest -q -n auto --dist loadgroup                 # every member on every core, as scripts/check runs it; tests that start real jails are grouped in the root conftest.py
 uv run pytest libs/cordis -q                              # one member
-uv run pytest libs/cordis/tests/test_runtime.py::test_name -q
+uv run pytest libs/cordis/tests/test_cordis_lifecycle.py::test_name -q
 uv run ruff format .                                      # format
 uv run ruff check .                                       # lint; applies safe fixes by default (fix = true), --no-fix to only report
 uv run mypy                                               # strict; checked paths come from [tool.mypy] files
@@ -45,6 +45,8 @@ scripts/linux-jail-check                                  # the Linux jail (bubb
 uv run pytest -m "not real_launch"                        # skip the tests that launch the real app in a pty
 scripts/sync-tokens [--check] [--bh-01 PATH]              # bh-01's token CSS -> bh-02's Textual theme (reads ../bh-01)
 scripts/model-friction [--model NAME] [--examples N] [--json]  # where models trip in bh-02 sessions here: wrong tools, shell habits, errors, lost output, nudges
+scripts/output-cost [--model NAME] [--examples N] [--json]  # what the python tool's outputs cost a model's context, from bh-02 sessions here
+scripts/cache-efficiency [--model NAME] [--ttl S] [--examples N] [--json]  # how well requests hit the prompt cache, and what broke it, from bh-02 sessions here
 uv run bh-02                                              # the harness: a CodeAct session in a TUI (confined on Linux, one bubblewrap jail per program; on a Mac, pass --no-jail)
 uv tool install --editable ./bh-02/app                    # use it daily: bh-02 as a command on your PATH, every plugin from this checkout (--reinstall after a pull that adds or renames one)
 uv run bh-02 --resume [ID]                                # continue this directory's newest session (or ID: whole, its start, or its last part)
@@ -75,7 +77,7 @@ hand-format. Files changed outside Claude Code still need `uv run ruff format . 
 pytest runs with `asyncio_mode = "auto"`, so async tests need no marker. Tests import members by
 package name with no `sys.path` changes. pytest
 uses `--import-mode=importlib`, so test modules are named from the repo root
-(`libs.cordis.tests.test_runtime`; a row naming a test module's component uses `__name__`) and
+(`libs.cordis.tests.test_cordis_lifecycle`; a row naming a test module's component uses `__name__`) and
 pytest itself accepts the same test file name in two members. pypeeker names a test module by
 its path under `tests/`, so two `tests/test_x.py` are one module there: `check` still reports
 each file's findings at its own path, but the index merges them (`pypeeker tree test_x` lists
