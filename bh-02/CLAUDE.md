@@ -54,7 +54,7 @@ role without opening the plugin.
 the one place the key's-name exception applies. `tui:ui` reads as a stutter and is kept on purpose,
 named in the rule (see the sweep).
 
-The rule and the renames it made are decision-0005 (`backlog/decisions/`).
+The rule and the renames it made are decision-0005 (`archive/backlog/decisions/`).
 
 ## How the family stays apart
 
