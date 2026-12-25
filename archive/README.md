@@ -3,8 +3,8 @@
 `backlog/` is the Backlog.md board this repository used before asdlc. It is history: nothing here
 is updated. Open work moves to an intent when someone picks it up.
 
-decision-0013 is superseded by the paper port of cordis (`libs/cordis/DESIGN.md`), which is on the
-`cordis-paper-port` branch and not merged yet.
+decision-0013 is superseded by the paper port of cordis (`libs/cordis/DESIGN.md`), merged in
+pull request #41.
 
 ## Open when it was archived
 
