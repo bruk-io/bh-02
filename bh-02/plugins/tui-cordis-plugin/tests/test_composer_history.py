@@ -12,6 +12,7 @@ from textual.pilot import Pilot
 from tui_cordis_plugin import BhApp
 from tui_cordis_plugin.frame import PaletteEntry
 from tui_cordis_plugin.messages import Asked
+from tui_cordis_plugin.testing import until
 from tui_cordis_plugin.widgets import ApprovalScreen, Completions, Composer
 
 _SIZE = (100, 30)
@@ -96,8 +97,8 @@ async def test_a_command_run_from_the_list_or_the_palette_is_recalled_as_sent() 
         await pilot.pause()
         await pilot.press("enter")  # takes the highlighted /help: it is what was sent
         await pilot.pause()
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "earlier"
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "/help"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "earlier"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "/help"
         app.choose(PaletteEntry("/rows", "the composition"))  # the palette's choice
         await pilot.pause()
         assert [await _shown(pilot, "up") for _ in range(3)] == ["/rows", "/help", "earlier"]
@@ -112,8 +113,8 @@ async def test_an_edited_recalled_line_is_sent_as_edited_and_added_never_changed
         assert _composer(app).text == "hello there"
         await pilot.press("enter")
         await pilot.pause()
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "hello world"
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "hello there"  # what was sent
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "hello world"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "hello there"  # what was sent
         assert _composer(app).text == ""
         assert [await _shown(pilot, "up") for _ in range(3)] == ["hello there", "hello world", "hello world"]
 
@@ -226,12 +227,12 @@ async def test_with_a_question_up_the_keys_go_to_the_modal_and_the_composer_is_l
         answer = app.bridge.question()
         assert answer is not None
         app.post_message(Asked({"tool": "bash", "input": {"command": "ls"}}, answer))
-        await pilot.pause(0.2)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         assert isinstance(app.screen, ApprovalScreen)
         await pilot.press("up", "down", "up")
         await pilot.pause()
         assert _composer(app).text == "draft"
         await pilot.press("n")
-        await pilot.pause(0.1)
+        await until(pilot, lambda: answer.done() and not isinstance(app.screen, ApprovalScreen))
         assert await answer is False
         assert await _shown(pilot, "up") == "earlier"  # the composer has its history again

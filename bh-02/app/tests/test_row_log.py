@@ -27,6 +27,11 @@ type Record = dict[str, str]
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
 CHAT = Row("chat", config={"prompt": "hi"})
 
+# What each wait on a run guards is that it ends: the deadline only stops a hung test, and is far
+# above what a boot of the shipped stack takes on a loaded machine (10 s was not enough at 84
+# workers on 28 cores).
+_HUNG = 60
+
 
 @pytest.fixture
 def open_umask() -> Iterator[None]:
@@ -59,7 +64,9 @@ async def test_each_reload_is_a_line_with_its_time_kind_and_row_in_a_file_for_it
     composition: Callable[..., Path], tmp_path: Path
 ) -> None:
     log, heard = tmp_path / "rows.jsonl", []
-    await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT], trace=heard.append, row_log=log), 10)
+    await asyncio.wait_for(
+        run([*layers(), patch(composition)], [CHAT], trace=heard.append, row_log=log), _HUNG
+    )
     kept = rows_of(log)
     assert stat.S_IMODE(log.stat().st_mode) == 0o600  # under a umask that takes nothing away
     assert all(set(record) == {"at", "kind", "row"} and STAMP.fullmatch(record["at"]) for record in kept)
@@ -89,7 +96,7 @@ async def test_a_row_restarted_by_a_command_is_kept_as_the_reload_of_its_new_fib
         '[[plugin]]\nid = "loop"\nuse = "fragile:echo_model"\n'
         '[[plugin]]\nid = "ui"\nuse = "fragile:scripted_ui"\n'
     )
-    await asyncio.wait_for(run([*layers(), ui], row_log=log), 10)
+    await asyncio.wait_for(run([*layers(), ui], row_log=log), _HUNG)
     kept = rows_of(log)
     assert {record["kind"] for record in kept} == {"reload"}
     for restarted in ("loop", "transcript", "python"):  # up once, and again for /clear
@@ -110,7 +117,7 @@ async def test_the_trajectory_of_the_rows_written_is_the_boot_as_one_line_and_ea
         '[[plugin]]\nid = "loop"\nuse = "fragile:echo_model"\n'
         '[[plugin]]\nid = "ui"\nuse = "fragile:scripted_ui"\n'
     )
-    await asyncio.wait_for(run([*layers(), ui], row_log=log), 10)
+    await asyncio.wait_for(run([*layers(), ui], row_log=log), _HUNG)
     seen: set[str] = set()
     firsts: list[str] = []
     again: list[str] = []
@@ -132,7 +139,7 @@ async def test_a_row_that_fails_is_kept_with_its_error_though_the_run_stops_for_
     log = tmp_path / "rows.jsonl"
     broken = patch(composition, '[[plugin]]\nid = "broken"\nuse = "fragile:broken_on_purpose"\n')
     with pytest.raises(NotStarted):
-        await asyncio.wait_for(run([*layers(), broken], [CHAT], row_log=log), 10)
+        await asyncio.wait_for(run([*layers(), broken], [CHAT], row_log=log), _HUNG)
     (failed,) = [record for record in rows_of(log) if record["kind"] == "failed"]
     assert failed == {
         "at": failed["at"],
@@ -148,7 +155,7 @@ async def test_a_sub_agents_rows_are_kept_like_any_other(
 ) -> None:
     log = tmp_path / "rows.jsonl"
     child = patch(composition, '[[plugin]]\nid = "agents/general-1/heart"\nuse = "fragile:heartbeat"\n')
-    await asyncio.wait_for(run([*layers(), child], [CHAT], row_log=log), 10)
+    await asyncio.wait_for(run([*layers(), child], [CHAT], row_log=log), _HUNG)
     (kept,) = [record for record in rows_of(log) if record["row"].startswith("agents/")]
     assert (kept["kind"], kept["row"]) == ("reload", "agents/general-1/heart")
 
@@ -174,7 +181,7 @@ async def test_the_listener_only_queues_a_line_the_file_is_opened_and_written_of
 
     monkeypatch.setattr(os, "open", spy_open)
     monkeypatch.setattr(os, "write", spy_write)
-    await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT], row_log=log), 10)
+    await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT], row_log=log), _HUNG)
     monkeypatch.undo()
     assert len(touched) > 10 and loop_thread not in touched  # an open, then a write for each line
     assert len(records(log)) == len(touched) - 1
@@ -210,7 +217,7 @@ async def test_a_log_that_cannot_be_written_ends_and_the_run_goes_on(
         nonlocal held
         if attempted.is_set() and not held:
             held = True
-            failed.wait(10)
+            failed.wait(_HUNG)
             time.sleep(0.2)
 
     monkeypatch.setattr(os, "open", spy_open)
@@ -234,14 +241,16 @@ async def test_a_log_that_was_written_to_the_end_tells_nobody_anything(
     composition: Callable[..., Path], tmp_path: Path
 ) -> None:
     log, told = tmp_path / "rows.jsonl", []
-    await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT], report=told.append, row_log=log), 10)
+    await asyncio.wait_for(
+        run([*layers(), patch(composition)], [CHAT], report=told.append, row_log=log), _HUNG
+    )
     assert records(log) and told == []
 
 
 async def test_no_log_is_kept_unless_one_is_asked_for(
     composition: Callable[..., Path], tmp_path: Path
 ) -> None:
-    await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT]), 10)
+    await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT]), _HUNG)
     assert not list(tmp_path.rglob("rows.jsonl"))
 
 
@@ -252,7 +261,7 @@ async def test_a_second_run_goes_on_in_the_same_file_after_a_marker_of_its_own_a
     first, and without the marker between them each would be a `row reload` line."""
     log = tmp_path / "rows.jsonl"
     for _ in range(2):
-        await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT], row_log=log), 10)
+        await asyncio.wait_for(run([*layers(), patch(composition)], [CHAT], row_log=log), _HUNG)
     kept = records(log)
     starts = [number for number, record in enumerate(kept) if record["kind"] == "run"]
     assert len(starts) == 2 and starts[0] == 0  # one marker for each run, the first line of its part

@@ -55,5 +55,5 @@ async def test_a_second_process_registers_alongside_the_first() -> None:
 async def test_a_command_that_cannot_spawn_fails_the_composition() -> None:
     override = Row("example", config={"name": "example", "command": ["/no/such/warden-test-binary"]})
     with pytest.raises(CompositionError) as raised:
-        await asyncio.wait_for(run(layers(), overrides=[override]), 2)
+        await asyncio.wait_for(run(layers(), overrides=[override]), 60)
     assert "could not start" in raised.value.message

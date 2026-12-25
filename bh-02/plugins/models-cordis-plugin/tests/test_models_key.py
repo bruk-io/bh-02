@@ -6,12 +6,14 @@ small shell line printing a stand-in: no real key is ever read.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
 import subprocess
 import sys
 import textwrap
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -76,9 +78,9 @@ def _running(pid: int) -> bool:
     return True
 
 
-async def _gone(pid: int) -> None:
+async def _gone(pid: int, within: float = 60.0) -> None:
     """Wait for process `pid` to end: killed, it is there until something reaps it."""
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(within):
         while _running(pid):
             await asyncio.sleep(0.02)
 
@@ -103,7 +105,7 @@ async def test_a_row_that_leaves_ends_the_key_command_it_was_waiting_on(tmp_path
     rt = Runtime()
     row = mounted(rt.root, asking)
     await rt.settle()
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(60):
         while not (noted.exists() and noted.read_text().strip()):
             await asyncio.sleep(0.02)
     pid = int(noted.read_text())
@@ -112,6 +114,36 @@ async def test_a_row_that_leaves_ends_the_key_command_it_was_waiting_on(tmp_path
     await rt.settle()
     await _gone(pid)
     await rt.shutdown()
+
+
+async def test_a_key_command_cancelled_before_its_start_returned_ends_with_what_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a loaded machine the command already runs while bh-02 has yet to hear that it started:
+    a cancel then ends what it started too, not the shell alone."""
+    noted, real_popen = tmp_path / "pid", subprocess.Popen
+    asking: asyncio.Future[str]
+
+    def popen_then_cancel(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        """Start the shell, and cancel the wait once its command runs, before the start returns."""
+        shell = real_popen(*args, **kwargs)
+        deadline = time.monotonic() + 60
+        while not (noted.exists() and noted.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        asking.cancel()
+        return shell
+
+    monkeypatch.setattr(subprocess, "Popen", popen_then_cancel)
+    asking = asyncio.ensure_future(command_key("work", f"sleep 30 & echo $! > {noted}; wait"))
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    monkeypatch.undo()
+    pid = int(noted.read_text())
+    try:
+        await _gone(pid, within=10)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 async def test_a_deadline_is_kept_when_the_command_left_a_program_holding_its_output() -> None:

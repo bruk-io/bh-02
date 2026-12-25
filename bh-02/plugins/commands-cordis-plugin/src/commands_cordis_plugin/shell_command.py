@@ -162,17 +162,27 @@ async def run_command(command: str, config: ShellCommandConfig, withheld: Collec
     """Run `command` as the person (the module's docstring says how) and wait for it to end, at
     most `config.timeout` seconds, without the variables in `withheld` (`environment`). Raises
     OSError when it can't start (no such shell or `cwd`)."""
-    process = await asyncio.create_subprocess_exec(
-        config.shell or os.environ.get("SHELL") or "/bin/sh",
-        "-c",
-        command,
-        cwd=config.cwd,
-        env=environment(os.environ, withheld),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
+    starting = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(
+            config.shell or os.environ.get("SHELL") or "/bin/sh",
+            "-c",
+            command,
+            cwd=config.cwd,
+            env=environment(os.environ, withheld),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
     )
+    try:
+        process = await asyncio.shield(starting)
+    except asyncio.CancelledError:
+        # cancelled before the start returned, when the command may already run: cancelling the
+        # start itself would kill the shell alone and leave what it has started
+        with contextlib.suppress(OSError):
+            await _end(await starting)
+        raise
     output = _Output()
     reading = asyncio.ensure_future(output.read(process.stdout))
     stopped = False

@@ -3,12 +3,13 @@ composer, redrawn about once a second by a Textual timer that starts and stops w
 
 The tests drive the clock through the seams `BhApp(clock=, working_every=)`: a clock the test
 sets, and an interval short enough to wait for. One test runs at the real clock and the real
-interval. Waiting is `pilot.pause` in a short poll (`_until`), never a sleep for as long as a
+interval. Waiting is for what is asserted (`until`, `drawn`), never a sleep for as long as a
 tick."""
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+import time
+from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from textual.pilot import Pilot
 
 from tui_cordis_plugin import BhApp, TuiOutput, render
 from tui_cordis_plugin.messages import Asked, ReplyEnded, ReplyStarted, Shown
+from tui_cordis_plugin.testing import drawn, until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Completions, Composer, Working
 
 _SIZE = (80, 20)
@@ -56,15 +58,6 @@ def _seconds(app: BhApp) -> int:
     return int(shown[1]) if shown else -1
 
 
-async def _until(pilot: Pilot[None], done: Callable[[], bool], *, within: float = 3.0) -> None:
-    """Let the app run until `done()`, polling in short pauses."""
-    for _ in range(round(within / 0.02)):
-        if done():
-            return
-        await pilot.pause(0.02)
-    raise AssertionError("what the test waited for never happened")
-
-
 def _app(clock: _Clock, every: float = _FAST) -> BhApp:
     return BhApp(clock=clock, working_every=every)
 
@@ -72,7 +65,7 @@ def _app(clock: _Clock, every: float = _FAST) -> BhApp:
 async def _started(app: BhApp, pilot: Pilot[None]) -> None:
     """A reply began, and the app has taken its start from the clock."""
     app.post_message(ReplyStarted())
-    await _until(pilot, lambda: app.query_one(Working).ticking)
+    await until(pilot, lambda: app.query_one(Working).ticking)
 
 
 # The words: pure.
@@ -106,11 +99,11 @@ async def test_while_a_reply_runs_the_screen_says_so_and_for_how_long() -> None:
     async with app.run_test(size=_SIZE) as pilot:
         assert _line(app) is None  # nothing is running
         await _started(app, pilot)
-        await _until(pilot, lambda: _line(app) == "Working · 0s")
+        await until(pilot, lambda: _line(app) == "Working · 0s")
         clock.now += 7
-        await _until(pilot, lambda: _line(app) == "Working · 7s")  # redrawn by the timer
+        await until(pilot, lambda: _line(app) == "Working · 7s")  # redrawn by the timer
         clock.now += 58
-        await _until(pilot, lambda: _line(app) == "Working · 1m 05s")  # then minutes
+        await until(pilot, lambda: _line(app) == "Working · 1m 05s")  # then minutes
 
 
 async def test_a_tick_a_hair_early_says_the_second_it_is_nearest() -> None:
@@ -121,7 +114,7 @@ async def test_a_tick_a_hair_early_says_the_second_it_is_nearest() -> None:
     async with app.run_test(size=_SIZE) as pilot:
         await _started(app, pilot)
         clock.now += 0.9995
-        await _until(pilot, lambda: _line(app) == "Working · 1s")
+        await until(pilot, lambda: _line(app) == "Working · 1s")
 
 
 async def test_the_line_sits_between_the_chat_view_and_the_composer_and_is_one_row() -> None:
@@ -129,7 +122,7 @@ async def test_the_line_sits_between_the_chat_view_and_the_composer_and_is_one_r
     app = _app(clock)
     async with app.run_test(size=_SIZE) as pilot:
         app.post_message(ReplyStarted())
-        await _until(pilot, lambda: _line(app) is not None)
+        await until(pilot, lambda: _line(app) is not None)
         chat_view, working, composer = (app.query_one(each) for each in (ChatView, Working, Composer))
         assert working.region.height == 1
         assert chat_view.region.bottom <= working.region.y < composer.region.y
@@ -140,7 +133,7 @@ async def test_a_timer_draws_it_and_nothing_else_does() -> None:
     """The time on screen changes only when the timer fires: with a long interval a clock that
     moved is not read until the tick, and it is timing (`ticking`) from the reply's start."""
     clock = _Clock()
-    app = _app(clock, every=0.4)
+    app = _app(clock, every=3.0)  # far longer than the pause below, however loaded the machine
     async with app.run_test(size=_SIZE) as pilot:
         working = app.query_one(Working)
         assert not working.ticking
@@ -148,7 +141,7 @@ async def test_a_timer_draws_it_and_nothing_else_does() -> None:
         clock.now += 100  # nothing reads the clock but the tick
         await pilot.pause(0.1)
         assert _line(app) is None
-        await _until(pilot, lambda: _line(app) == "Working · 1m 40s")  # the first tick, 0.4 s in
+        await until(pilot, lambda: _line(app) == "Working · 1m 40s")  # the first tick, 3 s in
         assert working.ticking
 
 
@@ -170,17 +163,17 @@ async def test_it_goes_when_the_reply_ends_and_comes_back_for_the_next_counting_
     async with app.run_test(size=_SIZE) as pilot:
         await _started(app, pilot)
         clock.now += 12
-        await _until(pilot, lambda: _line(app) == "Working · 12s")
+        await until(pilot, lambda: _line(app) == "Working · 12s")
         app.post_message(ReplyEnded())
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
         assert not app.query_one(Working).ticking
         clock.now += 500  # time passes while nothing runs
         await pilot.pause(0.2)
         assert _line(app) is None  # and nothing draws it
         await _started(app, pilot)
-        await _until(pilot, lambda: _line(app) == "Working · 0s")  # the next reply, from its own start
+        await until(pilot, lambda: _line(app) == "Working · 0s")  # the next reply, from its own start
         clock.now += 3
-        await _until(pilot, lambda: _line(app) == "Working · 3s")
+        await until(pilot, lambda: _line(app) == "Working · 3s")
 
 
 async def test_replies_overlapping_are_one_line_until_the_last_ends() -> None:
@@ -191,15 +184,15 @@ async def test_replies_overlapping_are_one_line_until_the_last_ends() -> None:
     async with app.run_test(size=_SIZE) as pilot:
         await _started(app, pilot)
         clock.now += 5
-        await _until(pilot, lambda: _line(app) == "Working · 5s")
+        await until(pilot, lambda: _line(app) == "Working · 5s")
         app.post_message(ReplyStarted())
         clock.now += 1
-        await _until(pilot, lambda: _line(app) == "Working · 6s")
+        await until(pilot, lambda: _line(app) == "Working · 6s")
         app.post_message(ReplyEnded())
         await pilot.pause(0.2)
         assert _line(app) is not None and app.query_one(Working).ticking
         app.post_message(ReplyEnded())
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
 
 
 async def test_a_reply_that_ends_before_the_first_tick_never_shows_it() -> None:
@@ -242,22 +235,22 @@ async def test_it_goes_when_the_reply_finishes_is_stopped_or_fails(ending: str) 
             reply_task.cancel()
 
         stopper = asyncio.ensure_future(stopped_by_the_person())
-        await _until(pilot, lambda: app.query_one(Working).ticking)
+        await until(pilot, lambda: app.query_one(Working).ticking)
         clock.now += 30
-        await _until(pilot, lambda: _line(app) == "Working · 30s")
+        await until(pilot, lambda: _line(app) == "Working · 30s")
         if ending.startswith("is stopped"):
             await pilot.press("escape" if "Esc" in ending else "ctrl+c")
         else:
             release.set()
             stopper.cancel()  # nobody interrupts this one
         await asyncio.gather(reply_task, stopper, return_exceptions=True)
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
         assert not app.query_one(Working).ticking
         # and it comes back for the next reply
         app.post_message(ReplyStarted())
-        await _until(pilot, lambda: _line(app) == "Working · 0s")
+        await until(pilot, lambda: _line(app) == "Working · 0s")
         app.post_message(ReplyEnded())
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
 
 
 async def test_the_chat_view_keeps_its_end_in_view_as_the_line_comes_and_goes() -> None:
@@ -268,19 +261,25 @@ async def test_the_chat_view_keeps_its_end_in_view_as_the_line_comes_and_goes() 
     async with app.run_test(size=_SIZE) as pilot:
         for n in range(60):
             app.post_message(Shown({"type": "text", "text": f"line {n}\n\n"}))
-        await pilot.pause()
+        await drawn(pilot)
         chat_view = app.query_one(ChatView)
+        await until(
+            pilot, lambda: chat_view.max_scroll_y > 0 and chat_view.scroll_y == chat_view.max_scroll_y
+        )
         assert chat_view.max_scroll_y > 0 and chat_view.scroll_y == chat_view.max_scroll_y
         app.post_message(ReplyStarted())
-        await _until(pilot, lambda: _line(app) is not None)
-        await pilot.pause()
+        await until(pilot, lambda: _line(app) is not None)
+        await until(pilot, lambda: chat_view.scroll_y == chat_view.max_scroll_y and "line 59" in _screen(app))
         assert chat_view.scroll_y == chat_view.max_scroll_y and "line 59" in _screen(app)
         app.post_message(Shown({"type": "text", "text": "newest while working\n\n"}))
-        await pilot.pause()
+        await drawn(pilot)
         assert "newest while working" in _screen(app)
         app.post_message(ReplyEnded())
-        await _until(pilot, lambda: _line(app) is None)
-        await pilot.pause()
+        await until(pilot, lambda: _line(app) is None)
+        await until(
+            pilot,
+            lambda: chat_view.scroll_y == chat_view.max_scroll_y and "newest while working" in _screen(app),
+        )
         assert chat_view.scroll_y == chat_view.max_scroll_y and "newest while working" in _screen(app)
 
 
@@ -296,7 +295,7 @@ async def test_the_list_of_commands_opens_under_it_and_the_palette_and_a_questio
     async with app.run_test(size=_SIZE) as pilot:
         app.frame.commands(lambda: _SPECS)
         app.post_message(ReplyStarted())
-        await _until(pilot, lambda: _line(app) is not None)
+        await until(pilot, lambda: _line(app) is not None)
         composer, working, listed = (
             app.query_one(Composer),
             app.query_one(Working),
@@ -310,18 +309,18 @@ async def test_the_list_of_commands_opens_under_it_and_the_palette_and_a_questio
         assert not listed.is_open and app.query_one(Working).ticking
         await pilot.press("ctrl+u")
         await pilot.press("ctrl+p")
-        await _until(pilot, lambda: isinstance(app.screen, CommandPalette))
+        await until(pilot, lambda: isinstance(app.screen, CommandPalette))
         await pilot.press("escape")
-        await _until(pilot, lambda: not isinstance(app.screen, CommandPalette))
+        await until(pilot, lambda: not isinstance(app.screen, CommandPalette))
         answer = app.bridge.question()
         assert answer is not None
         app.post_message(Asked({"tool": "bash", "input": {"command": "ls"}}, answer))
-        await _until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         await pilot.press("n")
-        assert await asyncio.wait_for(answer, 1) is False
-        await _until(pilot, lambda: not isinstance(app.screen, ApprovalScreen))
+        assert await asyncio.wait_for(answer, 60) is False
+        await until(pilot, lambda: not isinstance(app.screen, ApprovalScreen))
         clock.now += 20
-        await _until(pilot, lambda: _line(app) == "Working · 20s")
+        await until(pilot, lambda: _line(app) == "Working · 20s")
 
 
 async def test_at_the_real_clock_and_interval_it_appears_after_a_second_and_counts() -> None:
@@ -330,12 +329,12 @@ async def test_at_the_real_clock_and_interval_it_appears_after_a_second_and_coun
     machine can show 1s then 3s: the count is waited past the first, not through each second."""
     app = BhApp()
     async with app.run_test(size=_SIZE) as pilot:
+        posted = time.monotonic()
         app.post_message(ReplyStarted())
-        await pilot.pause(0.4)
-        assert _line(app) is None
-        await _until(pilot, lambda: _line(app) is not None, within=3.0)
+        await until(pilot, lambda: _line(app) is not None)
+        assert time.monotonic() - posted >= 0.9  # nothing before the first tick, a second in
         first = re.fullmatch(r"Working · ([12])s", _line(app) or "")
         assert first is not None, _line(app)
-        await _until(pilot, lambda: _seconds(app) > int(first[1]), within=3.0)
+        await until(pilot, lambda: _seconds(app) > int(first[1]))
         app.post_message(ReplyEnded())
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)

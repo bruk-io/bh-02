@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import os
 import signal
+import subprocess
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -72,13 +73,13 @@ def _alive(pid: int) -> bool:
 
 async def _written(path: Path) -> int:
     """The pid a command wrote to `path`, once it has."""
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(60):
         while not (path.exists() and path.read_text().strip()):
             await asyncio.sleep(0.02)
     return int(path.read_text())
 
 
-async def _gone(pid: int, within: float = 5.0) -> bool:
+async def _gone(pid: int, within: float = 60.0) -> bool:
     """Whether `pid` stops running within `within` seconds. `run_command` returns when the output
     it read from a program it killed ends, and the kernel closes that program's descriptors while
     it exits, a moment before it is a zombie (measured under load: `R`, then `Z` 0.4 ms later), so
@@ -167,6 +168,36 @@ async def test_a_command_cancelled_while_it_runs_ends_with_its_process_group(tmp
     with pytest.raises(asyncio.CancelledError):
         await running
     assert await _gone(child)
+
+
+async def test_a_command_cancelled_before_its_start_returned_ends_with_its_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a loaded machine the command already runs while bh-02 has yet to hear that it started:
+    a cancel then ends the whole group too, not the shell alone."""
+    written, real_popen = tmp_path / "child", subprocess.Popen
+    running: asyncio.Future[Ran]
+
+    def popen_then_cancel(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        """Start the shell, and cancel the command once it runs, before the start returns."""
+        shell = real_popen(*args, **kwargs)
+        deadline = time.monotonic() + 60
+        while not (written.exists() and written.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        running.cancel()
+        return shell
+
+    monkeypatch.setattr(subprocess, "Popen", popen_then_cancel)
+    running = asyncio.ensure_future(run_command("sleep 30 & echo $! > child; wait", _config(tmp_path)))
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    monkeypatch.undo()
+    child = int(written.read_text())
+    try:
+        assert await _gone(child, within=10)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
 
 
 async def test_a_long_output_keeps_its_start_and_its_end(tmp_path: Path) -> None:
