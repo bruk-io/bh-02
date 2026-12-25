@@ -252,6 +252,23 @@ def start_question(kind: AgentType, input: Mapping[str, Any], why: Sequence[str]
     }
 
 
+def time_question(name: str, kind: str, seconds: float) -> dict[str, Any]:
+    """The limit question of a background child that has run for the `seconds` it was given
+    (CONTRACTS.md: question), labelled with the agent: a yes gives it as many again. It has no
+    `runs`, which every question about a call has."""
+    return {
+        "name": "limit",
+        "title": f"It has run in the background for {seconds:g} seconds, its limit. Keep going?",
+        "lines": [
+            f"It starts nothing new until you answer. A yes gives it {seconds:g} more seconds before "
+            "you are asked again; a no ends it, and its report holds what it had."
+        ],
+        "input": {"seconds": seconds},
+        "language": "text",
+        "agent": label(name, kind),
+    }
+
+
 def denied(kind: str, why: Sequence[str]) -> str:
     """The `agent` call's result when the person said no to its start."""
     return (
@@ -364,13 +381,20 @@ def _usage(report: Report) -> str:
     return f"({report.input_tokens} input tokens, {report.output_tokens} output tokens{cost})"
 
 
-def framed(name: str, kind: str, report: Report, limit: int | None = None) -> str:
+def framed(
+    name: str, kind: str, report: Report, limit: int | None = None, *, seconds: float | None = None
+) -> str:
     """The `agent` tool's result: the child's final answer, framed as its report and not as
     instructions to the model reading it, with how it ended when that was not an answer (its
-    step limit, `limit`, when that ended it), and its usage."""
+    step limit, `limit`, or its time limit, `seconds`, when that ended it), and its usage."""
     said = report.text or "(it said nothing)"
     if limit is not None:
         how = f"\n\n(Its step limit, {limit} model steps, ended it before it answered: this is what it had.)"
+    elif seconds is not None:
+        how = (
+            f"\n\n(Its time limit, {seconds:g} seconds, ended it before it answered: it was not allowed "
+            "to go on, and this is what it had.)"
+        )
     elif report.stop not in ("answered", None):
         how = f"\n\n(It ended with `{report.stop}`, not an answer.)"
     else:

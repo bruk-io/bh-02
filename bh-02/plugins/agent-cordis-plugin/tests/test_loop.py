@@ -1855,3 +1855,63 @@ async def test_a_question_a_call_itself_puts_is_not_counted_against_its_seconds(
     assert [question["name"] for question in person.asked] == ["python", "echo", "limit"]
     finish.set()
     assert await reply == "done"
+
+
+async def _never(seconds: float) -> None:
+    await asyncio.Event().wait()
+
+
+async def test_a_held_allowance_lets_no_model_step_and_no_call_start_until_it_is_released() -> None:
+    """A background sub-agent's loop runs under an allowance its run holds while it asks."""
+    allowance = Allowance(10, lambda: 0.0, _never)
+    shouting, requests = Shouting(), 0
+
+    class Holds(Scripted):
+        async def complete(self, messages: Sequence[Json], tools: Sequence[Json]) -> AsyncIterator[Json]:
+            nonlocal requests
+            requests += 1
+            async for chunk in super().complete(messages, tools):
+                yield chunk
+            allowance.hold()  # held as the stream ends: the call it asked for must wait
+
+    model = Holds([call("c1", "python", code="a")], [text("done")])
+    loop = LoopModel(model, as_tool(shouting), MemoryTranscript(), Confined())
+    allowance.hold()
+    with under(allowance):
+        reply = asyncio.create_task(_collect(loop, "go"))
+    await _turns()
+    assert requests == 0
+    allowance.release()
+    await _turns()
+    assert requests == 1 and shouting.ran == []
+    allowance.release()
+    await _turns()
+    assert shouting.ran == ["a"] and requests == 2
+    allowance.release()
+    assert await reply == "done"
+
+
+async def test_a_call_an_input_makes_waits_while_held_and_the_wait_counts_against_no_limit() -> None:
+    """The input is held up by the question, so its own seconds do not count meanwhile (R9)."""
+    now = [0.0]
+    run = Allowance(10, lambda: now[0], _never)  # the background run's
+    input_s = Allowance(10, lambda: now[0], _never)  # and the input's, inside it
+    ran: list[str] = []
+    tools = ToolBroker()
+
+    async def echo(input: Json) -> Json:
+        ran.append("echo")
+        return {"content": "echoed"}
+
+    tools.register({"name": "echo"}, echo)
+    loop = LoopModel(Scripted(), tools, MemoryTranscript(), Confined())
+    run.hold()
+    with under(run), under(input_s):
+        made = asyncio.create_task(loop.nested("echo", {}))
+    await _turns()
+    assert ran == []
+    now[0] = 100  # the person thinks
+    run.release()
+    assert (await made) == {"content": "echoed", "failed": False} and ran == ["echo"]
+    with pytest.raises(TimeoutError):  # 100 seconds passed, none of them counted
+        await asyncio.wait_for(input_s.spent(), 0.05)

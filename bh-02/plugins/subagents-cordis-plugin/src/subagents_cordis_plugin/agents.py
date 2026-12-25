@@ -20,17 +20,27 @@ call awaits in the same task) closes the child's reply, its model step with it, 
 the child before it ends. A background run is a task of this row's: Ctrl-C leaves it running,
 and the row unloading cancels it. A child retired from outside while it replies (its fiber, or
 the agents row unloading, which retires every child) ends the run with no report.
+
+A background run is under an allowance of its own (`background_seconds`, from when its child's
+loop is up; none of the parent call's). When it is spent the run holds it, so the child starts no
+model step and no call, and puts a limit question to the person, labelled with the agent: a yes
+gives as many seconds again, a no ends the run with what the child had said. A foreground run has
+no allowance of its own: it is within the call that waits for it. No question these put counts
+against a time limit.
 """
 
 import asyncio
 import collections
 import contextlib
 import dataclasses
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePath
 from typing import Any, Final, Protocol, runtime_checkable
 
+from cordis_helpers import Allowance, clear, paused, under, without_allowances
 from subagents_cordis_plugin.child import (
     ChildRow,
     Entry,
@@ -64,6 +74,7 @@ from subagents_cordis_plugin.child import (
     stepped,
     stop_note,
     stopped,
+    time_question,
     timeout_seconds,
     unknown_type,
     usage_event,
@@ -236,7 +247,10 @@ class Asker:
     output: Confirm
 
     async def confirm(self, question: Json) -> bool:
-        return labelled(question) and await self.output.confirm(question)
+        if not labelled(question):
+            return False
+        with paused():  # the time the person takes is not the sub-agent's, nor its parent call's
+            return await self.output.confirm(question)
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,11 +369,14 @@ class AgentsConfig:
     `transcript_row` and `model_row`: which of them is the transcript and the model; `start`:
     how long, in seconds, a child's loop has to come up; `max_running`: how many children run at
     once (a further one waits for a slot); `session_agents`: how many children start before
-    each further start is put to the person. `rows` default to the loop's and the project's
-    guidance (`memory`, `on-touch`), never auto memory.
+    each further start is put to the person; `background_seconds`: how long a background child
+    runs, from when its loop is up, before the person is asked whether it goes on, as long again
+    for each yes, 0 for no limit. `rows` default to the loop's and the project's guidance
+    (`memory`, `on-touch`), never auto memory.
 
     Raises:
-        ValueError: `max_running` is not at least 1, or `session_agents` is negative.
+        ValueError: `max_running` is not at least 1, or `session_agents` or `background_seconds`
+            is negative (or not a number).
     """
 
     rows: Sequence[str] = (
@@ -382,8 +399,16 @@ class AgentsConfig:
     start: float = 30.0
     max_running: int = 4
     session_agents: int = 16
+    background_seconds: float = 1800
 
     def __post_init__(self) -> None:
+        seconds = self.background_seconds
+        if isinstance(seconds, bool) or not isinstance(seconds, int | float) or not seconds >= 0:
+            raise ValueError(
+                f"the agents row's `background_seconds` is {seconds!r}; give it how long a background "
+                "sub-agent runs before the person is asked whether it goes on, in seconds (1800 when left "
+                "out, 0 for no limit)"
+            )
         if (
             isinstance(self.max_running, bool)
             or not isinstance(self.max_running, int)
@@ -402,6 +427,17 @@ class AgentsConfig:
                 f"the agents row's `session_agents` is {self.session_agents!r}; give it how many "
                 "sub-agents start before each further one is asked, a whole number (16 when left out)"
             )
+
+
+@dataclass(frozen=True, slots=True)
+class _Timed:
+    """A reply's time limit: its `seconds` (0: none), the `clock` and `sleep` that count them, and
+    `ask`, whether a reply that spent them goes on."""
+
+    seconds: float
+    clock: Callable[[], float]
+    sleep: Callable[[float], Awaitable[object]]
+    ask: Callable[[], Awaitable[bool]]
 
 
 class _Live:
@@ -444,8 +480,18 @@ class Agents:
     slots of the children running, and its background runs."""
 
     def __init__(
-        self, loader: Rows, mount: Mount, output: Output, types: Types, config: AgentsConfig
+        self,
+        loader: Rows,
+        mount: Mount,
+        output: Output,
+        types: Types,
+        config: AgentsConfig,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
     ) -> None:
+        self._clock = clock
+        self._sleep = sleep
         self._loader = loader
         self._mount = mount
         self._output = output
@@ -507,8 +553,11 @@ class Agents:
             model=str(model) if model is not None else None,
             session=session_model(entries, self._config.model_row),
         )
-        if why and not await self._output.confirm(start_question(kind, input, why)):
-            return {"content": denied(kind.name, why)}
+        if why:
+            with paused():
+                allowed = await self._output.confirm(start_question(kind, input, why))
+            if not allowed:
+                return {"content": denied(kind.name, why)}
         if model is not None:
             kind = dataclasses.replace(kind, model=str(model))
         # a start is counted before anything waits (the directory is made on a thread), so no two
@@ -538,7 +587,9 @@ class Agents:
         run = self._run(live, kind, str(input.get("prompt", "")), rows)
         if not background:
             return {"content": await run, "child": name}
-        self._background[name] = task = asyncio.ensure_future(run)
+        # under none of this call's allowances: it goes on past the call, and is timed on its own
+        loop = asyncio.get_running_loop()
+        self._background[name] = task = loop.create_task(run, context=without_allowances())
         task.add_done_callback(_retrieved)  # a run nobody waits for does not leave its failure unretrieved
         return {
             "content": f"agent {name} ({kind.name}) started in the background; "
@@ -671,8 +722,13 @@ class Agents:
                 try:
                     if live.stopped:
                         return (report := ended(name, kind.name, "it was stopped before it started"))
+                    seconds = self._config.background_seconds if live.background else 0
+                    asking = partial(self._may_go_on, time_question(name, kind.name, seconds))
+                    timed = _Timed(seconds, self._clock, self._sleep, asking)
                     return (
-                        report := await _driven(live, kind, prompt, child, self._config.start, events, log)
+                        report := await _driven(
+                            live, kind, prompt, child, self._config.start, events, log, timed
+                        )
                     )
                 except Exception as error:  # a bug: the log says so, and it propagates
                     report = f"(failed: {type(error).__name__}: {error})"
@@ -695,6 +751,12 @@ class Agents:
                 await self._output.show(
                     _shown({"type": "note", "text": f"agent {name} ({kind.name}) ended; it used:"}, used)
                 )
+
+    async def _may_go_on(self, question: Json) -> bool:
+        """A limit question about a background child: the person's answer, never the `approval`
+        rule's. The time they take counts against no time limit."""
+        with paused():
+            return await self._output.confirm(question)
 
     async def _opened(self, live: _Live) -> EventLog:
         """The child's event log, created 0600 in its state directory (off the event loop); a log
@@ -790,9 +852,11 @@ async def _driven(
     start: float,
     events: list[Json],
     log: EventLog,
+    timed: _Timed,
 ) -> str:
-    """Drive the child's reply to its end, to its step limit, or until it is retired, keeping
-    its events in `events`, and say what it came to.
+    """Drive the child's reply to its end, to its step limit, to its time limit, or until it is
+    retired, keeping its events in `events`, and say what it came to. `timed`: the reply's time
+    limit, counted from when the loop is up.
 
     Raises:
         Exception: what the child's reply raised that is not a recoverable failure (a bug).
@@ -818,6 +882,7 @@ async def _driven(
                     steps = stepped(steps, event)
                     if limited(steps, event, kind.steps):
                         return True
+                    await clear()  # held while asked about: no more of the reply is pulled
             finally:
                 aclose = getattr(stream, "aclose", None)
                 if aclose is not None:
@@ -827,15 +892,20 @@ async def _driven(
                 return False
             message = parent_message(mail)
 
-    work = asyncio.ensure_future(reply())
+    allowance = Allowance(timed.seconds, timed.clock, timed.sleep)
+    with under(allowance):  # the reply, and everything it starts, counts against it
+        work = asyncio.create_task(reply())
     gone = asyncio.ensure_future(hand.gone())
+    overran = False
     try:
-        await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+        overran = await _overran({work, gone}, allowance, timed.ask)
     finally:
         gone.cancel()
         if not work.done():
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
+    if overran:
+        return framed(name, kind.name, report_of(events), seconds=timed.seconds)
     if work.cancelled():
         return ended(name, kind.name, "it was stopped before it answered")
     if (error := work.exception()) is not None:
@@ -843,6 +913,36 @@ async def _driven(
             raise error
         return ended(name, kind.name, f"its reply failed: {failed}")
     return framed(name, kind.name, report_of(events), kind.steps if work.result() else None)
+
+
+async def _overran(
+    ends: set[asyncio.Future[Any]], allowance: Allowance, ask: Callable[[], Awaitable[bool]]
+) -> bool:
+    """Wait until one of `ends` finishes (False), asking `ask` each time `allowance` is spent
+    whether the work goes on, the allowance held meanwhile so nothing new of it starts; True on a
+    no. One of `ends` finishing while the question is open takes the question down."""
+    while True:
+        spent = asyncio.create_task(allowance.spent())
+        try:
+            await asyncio.wait({*ends, spent}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            spent.cancel()
+        if any(end.done() for end in ends):
+            return False
+        allowance.hold()
+        asked: asyncio.Future[bool] = asyncio.ensure_future(ask())
+        try:
+            await asyncio.wait({*ends, asked}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not asked.done():  # withdrawn: the work ended, or this run is being cancelled
+                asked.cancel()
+                await asyncio.wait({asked})
+        if any(end.done() for end in ends):
+            return False
+        if not asked.result():
+            return True
+        allowance.renew()
+        allowance.release()
 
 
 def _recoverable(error: BaseException) -> str | None:

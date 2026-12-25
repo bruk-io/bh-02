@@ -1,5 +1,6 @@
 """A sub-agent as data: its name, its rows, its label and its report, as functions."""
 
+import asyncio
 import datetime
 import errno
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from cordis_helpers import Allowance, under
 from host_paths import Failure, Replaced
 from subagents_cordis_plugin import (
     GENERAL,
@@ -321,3 +323,35 @@ def test_the_time_a_log_failed_is_told_in_utc_and_an_error_with_no_text_of_its_o
     )
     said = log_stopped("explore-2", "explore", _LOG, gone)
     assert "(it failed at 2026-10-18T20:11:21.345Z): the file went;" in said
+
+
+def test_a_report_of_a_child_ended_by_its_time_limit_says_so_and_holds_what_it_had() -> None:
+    said = framed("general-1", "general", Report("half done", None), seconds=1800)
+    assert "half done" in said and "Its time limit, 1800 seconds, ended it" in said
+
+
+def test_a_background_agent_s_seconds_are_1800_and_a_bad_value_says_what_to_write() -> None:
+    assert AgentsConfig().background_seconds == 1800
+    assert AgentsConfig(background_seconds=0).background_seconds == 0
+    for bad in (-1, float("nan"), "1800", True, None):
+        with pytest.raises(ValueError, match="`background_seconds`"):
+            AgentsConfig(background_seconds=bad)  # type: ignore[arg-type]
+
+
+async def test_a_sub_agent_s_question_counts_against_no_time_limit_of_its_parent_call() -> None:
+    now = [0.0]
+
+    async def never(seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    class Slow(_Screen):
+        async def confirm(self, question: Mapping[str, Any]) -> bool:
+            now[0] += 100  # the person takes their time
+            return await super().confirm(question)
+
+    allowance = Allowance(10, lambda: now[0], never)
+    child = Labelled(Asker(Slow()), "general-1", "general")
+    with under(allowance):
+        assert await child.confirm({"name": "python", "input": {}})
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(allowance.spent(), 0.05)

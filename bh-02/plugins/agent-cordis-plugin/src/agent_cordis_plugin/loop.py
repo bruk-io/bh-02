@@ -26,6 +26,10 @@ limit question is put beside it, the call still running. A call that ends first 
 down. A yes gives it as many seconds again; a no, or nobody to ask, has the tool end it (`end`),
 and the model reads what it had done and then why it was ended. A stop of the reply stops both.
 
+Before each model step and each call, an input's own among them, the loop waits while an allowance
+it runs under is held (`cordis_helpers.clear`): a background sub-agent's run holds its own while the
+person is asked whether it goes on, so nothing new starts until they answer.
+
 Every request begins with the system prompt the conversation began with, kept in its transcript,
 so a model server's cache of the conversation stays good. When the prompt reads differently (an
 extension loaded, the branch switched, CLAUDE.md edited), the new reading is kept after it, as
@@ -90,7 +94,7 @@ from agent_cordis_plugin.records import (
 )
 from agent_cordis_plugin.stops import ACT, ANSWERED, FEEDBACK, REFUSED, classify
 from agent_cordis_plugin.toolset import LISTED, begun, changed, listed, mode_of, removed, told
-from cordis_helpers import Allowance, paused, under
+from cordis_helpers import Allowance, clear, paused, under
 
 __all__ = [
     "DECLINED",
@@ -347,6 +351,13 @@ def _time_question(name: str, seconds: float) -> dict[str, Any]:
         "input": {"seconds": seconds, "tool": name},
         "language": "text",
     }
+
+
+async def _cleared() -> None:
+    """Wait while an allowance this work is under is held, a question open about it: nothing new
+    starts meanwhile, and the wait counts against no time limit, the question's time being no one's."""
+    with paused():
+        await clear()
 
 
 def _asked(message: str, today: str | None, aside: str, at: str) -> dict[str, Any]:
@@ -791,6 +802,7 @@ class LoopModel:
         once `approval` says yes, then asked of `asides`, whose asides are told with the call it
         was made from. Answers `{"content", "failed"}`: what the caller reads, and whether that
         is why it did not run or failed rather than its result."""
+        await _cleared()
         call = _Call(self._clock)
         tool = self._tools.get(name)
         if tool is None:
@@ -956,6 +968,7 @@ class LoopModel:
                     yield {"type": "note", "text": _AT_LIMIT.format(taken)}
                     yield {"type": "stop", "reason": "limit"}
                     return
+            await _cleared()  # no model step starts while a question holds this work
             taken += 1
             tools = self._offered()
             offered = [str(spec["name"]) for spec in tools]
@@ -989,6 +1002,7 @@ class LoopModel:
                     for call in step.calls:
                         name, input = str(call["name"]), call["input"]
                         asides, collected, made = [], None, []
+                        await _cleared()  # nor any call
                         tool = await self._callable(call, offered)
                         collected = _Call(self._clock)
                         if isinstance(tool, str):  # why it can't run
