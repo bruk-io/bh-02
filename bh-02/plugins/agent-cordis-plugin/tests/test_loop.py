@@ -44,7 +44,7 @@ from agent_cordis_plugin import (
 from agent_cordis_plugin.testing import noon, on
 from bh_02_keys import APPROVAL, EXECUTOR, LOOP, MODEL, OUTPUT, SYSTEM, TOOLS, TRANSCRIPT
 from cordis import Component, Context, Runtime, component
-from cordis_helpers import Hooks
+from cordis_helpers import Allowance, Hooks, under
 
 type Json = Mapping[str, Any]
 
@@ -1512,6 +1512,165 @@ async def test_a_reply_over_a_file_that_is_a_directory_ends_with_the_failure_the
             pass
 
 
+class Looping:
+    """A `model` that asks for a call on every step, until its step number `answers_at`."""
+
+    def __init__(self, answers_at: int = 1000) -> None:
+        self.answers_at = answers_at
+        self.requests: list[tuple[Json, ...]] = []
+
+    async def complete(self, messages: Sequence[Json], tools: Sequence[Json]) -> AsyncIterator[Json]:
+        self.requests.append(tuple(messages))
+        if len(self.requests) == self.answers_at:
+            yield text("done")
+        else:
+            yield call(f"c{len(self.requests)}", "python", code="a")
+
+
+class _Counting(Person):
+    """A person who notes how many requests the model had made as each question came."""
+
+    def __init__(self, model: Looping, *answers: bool) -> None:
+        super().__init__(*answers)
+        self.model = model
+        self.at: list[int] = []
+
+    async def confirm(self, question: Json) -> bool:
+        self.at.append(len(self.model.requests))
+        return await super().confirm(question)
+
+
+def _limited(model: Looping, person: Person | None, **config: Any) -> tuple[LoopModel, MemoryTranscript]:
+    transcript = MemoryTranscript()
+    loop = LoopModel(model, as_tool(Shouting()), transcript, Confined(), output=person, **config)
+    return loop, transcript
+
+
+async def test_a_reply_asks_once_before_its_51st_model_step() -> None:
+    """The rule lets every call run unasked, and the limit question still reaches the person."""
+    model = Looping()
+    person = _Counting(model, False)
+    loop, _ = _limited(model, person)
+    await _collect(loop, "go")
+    assert person.at == [50] and len(model.requests) == 50
+    [question] = person.asked
+    assert question["name"] == "limit" and question["input"] == {"steps": 50}
+    assert "runs" not in question and question["language"] == "text"
+    assert "50 model steps" in question["title"] and question["lines"]
+
+
+async def test_no_question_is_put_when_the_last_step_allowed_answers() -> None:
+    model = Looping(answers_at=50)
+    person = Person()
+    loop, _ = _limited(model, person)
+    assert await _collect(loop, "go") == "done"
+    assert person.asked == []
+
+
+async def test_a_yes_gives_as_many_steps_again_before_the_next_question() -> None:
+    model = Looping()
+    person = _Counting(model, True, False)
+    loop, _ = _limited(model, person)
+    await _collect(loop, "go")
+    assert person.at == [50, 100] and len(model.requests) == 100
+    assert [q["input"]["steps"] for q in person.asked] == [50, 100]
+
+
+async def test_a_reply_not_allowed_to_go_on_ends_saying_why_and_the_conversation_goes_on() -> None:
+    model = Looping(answers_at=3)
+    loop, transcript = _limited(model, Person(False), max_steps=2)
+    events = [e async for e in loop.reply("go")]
+    assert events[-2:] == [
+        {
+            "type": "note",
+            "text": "the reply stopped at its step limit of 2 model steps: it was not allowed to go on",
+        },
+        {"type": "stop", "reason": "limit"},
+    ]
+    assert _bare(transcript.messages[-1]) == {
+        "role": "assistant",
+        "content": "[this reply stopped at its step limit of 2 model steps: it was not allowed to go on]",
+    }
+    assert await _collect(loop, "carry on") == "done"
+    sent = [(m["role"], str(m.get("content"))) for m in model.requests[2][-3:]]
+    assert [role for role, _ in sent] == ["tool", "assistant", "user"]
+    assert "step limit of 2 model steps" in sent[1][1] and sent[2][1] == "carry on"
+
+
+async def test_with_nobody_to_ask_a_reply_stops_at_its_limit() -> None:
+    model = Looping()
+    loop, _ = _limited(model, None, max_steps=2)
+    events = [e async for e in loop.reply("go")]
+    assert events[-1] == {"type": "stop", "reason": "limit"} and len(model.requests) == 2
+
+
+async def test_a_step_fed_back_counts_towards_the_limit() -> None:
+    scripted = Scripted([], [call("c1", "python", code="a")], [text("never")])
+    person = Person(False)
+    loop = LoopModel(
+        scripted, as_tool(Shouting()), MemoryTranscript(), Confined(), output=person, max_steps=2
+    )
+    events = [e async for e in loop.reply("go")]
+    assert len(scripted.requests) == 2 and len(person.asked) == 1
+    assert [e["reason"] for e in events if e["type"] == "stop"] == ["silent", "limit"]
+
+
+async def test_a_limit_of_0_is_never_asked_about() -> None:
+    model = Looping(answers_at=60)
+    person = Person()
+    loop, _ = _limited(model, person, max_steps=0)
+    assert await _collect(loop, "go") == "done"
+    assert person.asked == []
+
+
+async def test_a_reply_stopped_while_the_limit_is_asked_is_answered_as_stopped() -> None:
+    person = Person(hang=True)
+    loop, transcript = _limited(Looping(), person, max_steps=1)
+    task = asyncio.create_task(_collect(loop, "go"))
+    while not person.asked:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert transcript.messages[-1] == {"role": "assistant", "content": STOPPED}
+    assert transcript.messages[-2]["role"] == "tool"
+
+
+async def test_neither_a_call_s_question_nor_the_limit_s_counts_against_a_time_limit() -> None:
+    now = [0.0]
+
+    async def sleep(seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    allowance = Allowance(10, lambda: now[0], sleep)
+
+    class Slow(Person):
+        async def confirm(self, question: Json) -> bool:
+            now[0] += 100  # the person takes their time
+            return await super().confirm(question)
+
+    person = Slow(True, False)
+    loop = LoopModel(
+        Looping(),
+        as_tool(Shouting()),
+        MemoryTranscript(),
+        Asked(_Never(), person),
+        output=person,
+        max_steps=1,
+    )
+    with under(allowance):
+        await _collect(loop, "go")
+        assert len(person.asked) == 2  # the call, then the limit
+        with pytest.raises(TimeoutError):  # not spent: 200 seconds passed, all with a question open
+            await asyncio.wait_for(allowance.spent(), 0.05)
+
+
+class _Never:
+    """An `approval` rule that lets nothing run unasked."""
+
+    def unasked(self, question: Json) -> bool:
+        return False
+
+
 def _users(transcript: MemoryTranscript) -> list[Json]:
     return [m for m in transcript.messages if m["role"] == "user"]
 
@@ -1674,3 +1833,205 @@ async def test_a_note_holds_all_of_five_names_of_64_characters() -> None:
     notes = _notes([e async for e in model.reply("go", typed="go")])
     assert f"told the model with your message: {line}" in notes
     assert f"told the model with this result: {line}" in notes
+
+
+class _Time:
+    """A clock that moves only when the test passes time, and the sleep that waits on it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self._moved = asyncio.Event()
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        until = self.now + seconds
+        while self.now < until:
+            await self._moved.wait()
+
+    async def passes(self, seconds: float) -> None:
+        await _turns()
+        self.now += seconds
+        self._moved.set()
+        self._moved = asyncio.Event()
+        await _turns()
+
+
+async def _turns() -> None:
+    """Let every task that can go on do so."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+class _Long:
+    """A tool whose call runs until the test finishes it or the loop ends it."""
+
+    def __init__(self) -> None:
+        self.done = asyncio.Event()
+        self.ended = 0
+        self.running = False
+
+    async def run(self, input: Json) -> Json:
+        self.running = True
+        try:
+            await self.done.wait()
+        finally:
+            self.running = False
+        return {"content": "printed so far" if self.ended else "finished", "touched": []}
+
+    def end(self) -> None:
+        self.ended += 1
+        self.done.set()
+
+
+class _Pending:
+    """A person who answers each question when the test says, and notes one taken down."""
+
+    def __init__(self) -> None:
+        self.asked: list[Json] = []
+        self.answers: list[asyncio.Future[bool]] = []
+        self.withdrawn = 0
+
+    async def confirm(self, question: Json) -> bool:
+        self.asked.append(question)
+        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self.answers.append(answer)
+        try:
+            return await answer
+        except asyncio.CancelledError:
+            self.withdrawn += 1
+            raise
+
+
+_OUT_OF_TIME = (
+    "(bh-02: this call reached its time limit of 10 seconds and was not allowed to go on. Split the "
+    "work into shorter steps; do not run it again as it was.)"
+)
+
+
+def _timed(
+    long: _Long, time: _Time, person: _Pending | None, *calls: str
+) -> tuple[LoopModel, MemoryTranscript]:
+    """A loop whose `python` takes 10 seconds before the person is asked, and runs unasked."""
+    tools = ToolBroker()
+    tools.register(PYTHON, long.run, seconds=10, end=long.end)
+    step = [call(id, "python", code="a") for id in calls or ("c1",)]
+    transcript = MemoryTranscript()
+    loop = LoopModel(
+        Scripted(step, [text("done")]),
+        tools,
+        transcript,
+        Confined(),
+        output=person,
+        clock=Clock(monotonic=time.monotonic),
+        sleep=time.sleep,
+    )
+    return loop, transcript
+
+
+def _results(transcript: MemoryTranscript) -> list[str]:
+    return [str(m["content"]) for m in transcript.messages if m["role"] == "tool"]
+
+
+async def test_a_call_past_its_seconds_asks_while_it_runs_and_ending_first_withdraws_the_question() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(9)
+    assert person.asked == []
+    await time.passes(1)
+    [question] = person.asked
+    assert long.running and not long.ended  # asked beside the call, which goes on
+    assert question["name"] == "limit" and question["input"] == {"seconds": 10, "tool": "python"}
+    assert "runs" not in question and "10 seconds" in question["title"] and question["lines"]
+    long.done.set()
+    assert await reply == "done"
+    assert person.withdrawn == 1 and _results(transcript) == ["finished"]
+
+
+async def test_a_yes_gives_a_call_as_many_seconds_again_from_the_answer() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    await time.passes(7)  # the person takes their time: the next question counts from the answer
+    person.answers[0].set_result(True)
+    await time.passes(9)
+    assert len(person.asked) == 1
+    await time.passes(1)
+    assert len(person.asked) == 2 and long.running
+    long.done.set()
+    assert await reply == "done"
+    assert _results(transcript) == ["finished"]
+
+
+async def test_a_call_not_allowed_to_go_on_is_ended_and_the_model_is_told_why_after_its_output() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    person.answers[0].set_result(False)
+    assert await reply == "done"
+    assert long.ended == 1
+    assert _results(transcript) == [f"printed so far\n\n{_OUT_OF_TIME}"]
+
+
+async def test_with_nobody_to_ask_a_call_past_its_seconds_is_ended() -> None:
+    long, time = _Long(), _Time()
+    loop, transcript = _timed(long, time, None)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    assert await reply == "done"
+    assert long.ended == 1 and _results(transcript) == [f"printed so far\n\n{_OUT_OF_TIME}"]
+
+
+async def test_a_reply_stopped_while_a_call_s_seconds_are_asked_about_leaves_every_call_answered() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person, "c1", "c2")
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    reply.cancel()
+    await asyncio.gather(reply, return_exceptions=True)
+    assert person.withdrawn == 1 and not long.running and not long.ended
+    first, second = _results(transcript)
+    assert first.startswith("interrupted:") and second.startswith("not run:")
+
+
+async def test_a_question_a_call_itself_puts_is_not_counted_against_its_seconds() -> None:
+    """An input's `tools.NAME(...)` is put to the person as the model's calls are."""
+    time, person, tools = _Time(), _Pending(), ToolBroker()
+    finish = asyncio.Event()
+
+    async def outer(input: Json) -> Json:
+        said = await tools.call("echo", {})
+        await finish.wait()
+        return {"content": said["content"]}
+
+    async def echo(input: Json) -> Json:
+        return {"content": "echoed"}
+
+    tools.register(PYTHON, outer, seconds=10, end=finish.set)
+    tools.register({"name": "echo"}, echo, runs="host")
+    loop = LoopModel(
+        Scripted([call("c1", "python", code="a")], [text("done")]),
+        tools,
+        MemoryTranscript(),
+        Asked(_Never(), person),
+        output=person,
+        clock=Clock(monotonic=time.monotonic),
+        sleep=time.sleep,
+    )
+    tools.serve(loop.nested)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await _turns()
+    person.answers[0].set_result(True)  # the input
+    await _turns()
+    assert [question["name"] for question in person.asked] == ["python", "echo"]
+    await time.passes(100)  # the person thinks about the input's own call
+    assert len(person.asked) == 2
+    person.answers[1].set_result(True)
+    await time.passes(10)
+    assert [question["name"] for question in person.asked] == ["python", "echo", "limit"]
+    finish.set()
+    assert await reply == "done"

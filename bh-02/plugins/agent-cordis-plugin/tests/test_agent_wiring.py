@@ -3,8 +3,11 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from agent_cordis_plugin import (
     FileTranscript,
+    LoopConfig,
     LoopModel,
     MemoryTranscript,
     OneAtATime,
@@ -30,7 +33,7 @@ from bh_02_keys import (
     TOOLS,
     TRANSCRIPT,
 )
-from cordis_helpers import Hooks, resolve
+from cordis_helpers import Hooks, configured, resolve
 
 
 class _Model:
@@ -145,3 +148,11 @@ async def test_a_transcript_with_a_path_is_kept_in_the_file_and_read_back(
     await row
     assert FileTranscript(path).messages == first.messages and rt.root.get(TRANSCRIPT) is None
     await rt.shutdown()
+
+
+def test_the_loop_s_max_steps_is_50_and_a_bad_one_says_what_to_write() -> None:
+    assert configured(None, LoopConfig, "loop").max_steps == 50
+    assert configured({"max_steps": 0}, LoopConfig, "loop").max_steps == 0
+    for bad in (-1, 2.5, "50", True):
+        with pytest.raises(ValueError, match="max_steps.*a whole number"):
+            configured({"max_steps": bad}, LoopConfig, "loop")

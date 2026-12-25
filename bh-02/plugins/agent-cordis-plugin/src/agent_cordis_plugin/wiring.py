@@ -115,17 +115,30 @@ class LoopConfig:
     """`max_nudges`: how many times one reply feeds a truncated, silent or undecodable step back.
     `requires`: the tools a conversation can't begin without (the shipped layer: `["python"]`),
     waited for at the loop's first request, `wait` seconds at most; a call to a tool restarting
-    waits as long."""
+    waits as long. `max_steps`: how many model steps one reply takes before the person is asked
+    whether it goes on, as many again for each yes; 0 for no limit.
+
+    Raises:
+        TypeError: `requires` is one name, not a list of them.
+        ValueError: `max_steps` is not a whole number of at least 0.
+    """
 
     max_nudges: int = 2
     requires: Sequence[str] = ()
     wait: float = 30.0
+    max_steps: int = 50
 
     def __post_init__(self) -> None:
         if isinstance(self.requires, str):
             raise TypeError(
                 f"the loop's `requires` is a list of tool names, not one: write `requires = "
                 f"[{self.requires!r}]`"
+            )
+        if isinstance(self.max_steps, bool) or not isinstance(self.max_steps, int) or self.max_steps < 0:
+            raise ValueError(
+                f"the loop's `max_steps` is {self.max_steps!r}; give it how many model steps a reply takes "
+                "before the person is asked whether it goes on, a whole number (50 when left out, 0 for "
+                "no limit)"
             )
 
 
@@ -136,9 +149,10 @@ def loop(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills the `loop` row from a raw model: `use = "agent:loop"`. The model is offered the
     tools rows register (`tools`), read at a conversation's first request once those `requires`
     names have registered; each call runs at once when the `approval` rule says it runs unasked
-    (in a runner that confines it), else only on the person's yes (`output.confirm`). After each
-    call, the functions in `asides` may add an aside to its result; with a message the person typed,
-    those in `prefaces` may say something. A call an input makes from the
+    (in a runner that confines it), else only on the person's yes (`output.confirm`). A reply asks
+    the person (`output.confirm`, never the rule) before it goes past `max_steps` model steps. After
+    each call, the functions in `asides` may add an aside to its result; with a message the person
+    typed, those in `prefaces` may say something. A call an input makes from the
     Python process (`tools.NAME(...)`) runs the same way, served through `tools.serve`. The
     prompt is read, and `asides` and `prefaces` asked, on `executor`. A new ui reloads this row (through
     `output`), which holds nothing: the transcript, the tools (the Python process's namespace
@@ -165,6 +179,8 @@ def loop(ctx: Context, config: object) -> Iterator[Inverse]:
         prefaces=prefacing,
         requires=settings.requires,
         wait=settings.wait,
+        output=output,
+        max_steps=settings.max_steps,
     )
     ctx.set(LOOP, looped)
     yield offered.serve(looped.nested)  # an input's `tools.NAME(...)` runs as the model's calls do

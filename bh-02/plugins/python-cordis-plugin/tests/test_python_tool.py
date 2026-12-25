@@ -1824,7 +1824,8 @@ async def test_the_row_starts_the_worker_registers_python_and_leaving_stops_it()
     assert row.outcome is None
     k = brokers.tools["python"][1].__self__  # the process the row entered: its call is registered
     spec, run, how = brokers.tools["python"]
-    assert spec is PYTHON and run == k.call and how == {"show": shown_call}
+    assert spec is PYTHON and run == k.call
+    assert how == {"show": shown_call, "seconds": 600.0, "end": k.end_input}  # an input's time limit
     assert brokers.sections["python"]() == k.instructions()
     assert carrying.added == [k.carried]  # what /compact says of the namespace
     pid = int((await run({"code": "import os; os.getpid()"}))["content"].rpartition("\n")[2])
@@ -2557,6 +2558,108 @@ async def test_a_fresh_repl_has_no_earlier_names_to_tell() -> None:
         assert await k.run("x = 1") == "(namespace: + x (int))"
 
 
+async def _until(path: Path) -> None:
+    """Return once an input has made `path`: it is running by then, so an interrupt reaches it."""
+    async with asyncio.timeout(30):
+        while not path.exists():
+            await asyncio.sleep(0.01)
+
+
+async def test_an_input_asked_to_end_keeps_what_it_printed_and_the_namespace(tmp_path: Path) -> None:
+    async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path))) as k:
+        running = asyncio.create_task(
+            k.run("kept = 'still here'\nprint('half way')\nopen('running', 'w').close()\nwhile True: pass")
+        )
+        await _until(tmp_path / "running")
+        k.end_input()
+        said = await asyncio.wait_for(running, 30)
+        assert "half way" in said and "KeyboardInterrupt" in said, said
+        assert await k.run("kept") == "'still here'"
+
+
+async def test_an_end_with_no_input_running_does_nothing() -> None:
+    async with _process(Unjailed(), PythonProcessConfig()) as k:
+        await k.run("kept = 1")
+        k.end_input()
+        assert await k.run("kept") == "1"
+
+
+async def test_an_input_that_will_not_end_has_its_process_stopped_and_is_told(tmp_path: Path) -> None:
+    async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path), grace=0.5)) as k:
+        running = asyncio.create_task(
+            k.run(
+                # `running` is made inside the `try`: an interrupt that came between the file and the
+                # `try` would end the input, and this one is to refuse to end
+                "while True:\n    try:\n        open('running', 'w').close()\n        while True: pass\n"
+                "    except KeyboardInterrupt:\n        pass"
+            )
+        )
+        await _until(tmp_path / "running")
+        k.end_input()
+        said = await asyncio.wait_for(running, 30)
+        assert "did not end within 0.5 seconds" in said and "its variables are gone" in said, said
+        again = await k.run("1 + 1")
+        assert again.startswith("(the REPL was started again") and again.endswith("2"), again
+
+
+class _Slow(_Offering):
+    """A `tools` value whose call never ends of itself: it says when it began and was cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__("wait")
+        self.began = asyncio.Event()
+        self.cancelled = False
+
+    async def call(self, name: str, input: Mapping[str, Any]) -> Mapping[str, Any]:
+        self.began.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        raise AssertionError("unreachable")
+
+
+async def test_an_input_ended_while_it_waits_on_a_tool_call_has_that_call_cancelled() -> None:
+    slow = _Slow()
+    async with _process(Unjailed(), PythonProcessConfig(), tools=slow) as k:
+        running = asyncio.create_task(k.run("print('before')\ntools.wait(text='x')\nprint('after')"))
+        await asyncio.wait_for(slow.began.wait(), 30)
+        k.end_input()
+        said = await asyncio.wait_for(running, 30)
+        assert slow.cancelled
+        assert "before" in said and "after" not in said and "KeyboardInterrupt" in said, said
+        assert await k.run("1 + 1") == "2"
+
+
+async def test_an_input_that_goes_on_after_an_end_makes_no_further_call(tmp_path: Path) -> None:
+    slow = _Slow()
+    async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path)), tools=slow) as k:
+        running = asyncio.create_task(
+            k.run(
+                "try:\n    tools.wait(text='x')\nexcept BaseException:\n    pass\n"
+                "try:\n    tools.wait(text='y')\nexcept tools.Error as error:\n    print(error)"
+            )
+        )
+        await asyncio.wait_for(slow.began.wait(), 30)
+        slow.began.clear()
+        k.end_input()
+        said = await asyncio.wait_for(running, 30)
+        assert "so this call did not run" in said and not slow.began.is_set(), said
+
+
+async def test_an_end_during_a_startup_file_keeps_the_input_after_it_from_running(tmp_path: Path) -> None:
+    _project_s(tmp_path, "def quick():\n    return 1\nopen('running', 'w').close()\nwhile True: pass\n")
+    async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
+        running = asyncio.create_task(k.run("open('ran', 'w').close()"))
+        await _until(tmp_path / "running")
+        k.end_input()
+        said = await asyncio.wait_for(running, 30)
+        assert ".bh-02/startup.py was ended as it ran" in said, said
+        assert "this input did not run" in said and not (tmp_path / "ran").exists(), said
+        assert await k.run("quick()") == "1"  # the file is not run again in this process
+
+
 async def test_both_streams_are_labelled_and_one_alone_reads_as_it_did() -> None:
     async with _process(Unjailed(), PythonProcessConfig()) as k:
         await k.run("import sys")
@@ -2667,3 +2770,11 @@ def test_the_section_says_to_reuse_what_the_repl_holds_and_is_no_longer() -> Non
 def test_an_allowlist_says_nothing_else_can_be_read_not_that_nothing_else_exists() -> None:
     told = instructions_for(True, reads=("/a",))
     assert "Nothing else can be read in it" in told and "Nothing else exists" not in told
+
+
+def test_an_input_s_seconds_are_600_and_a_bad_value_says_what_to_write() -> None:
+    assert PythonProcessConfig().seconds == 600
+    assert PythonProcessConfig(seconds=0).seconds == 0
+    for bad in (-1, float("nan"), "600", True, None):
+        with pytest.raises(ValueError, match="`seconds`"):
+            PythonProcessConfig(seconds=bad)  # type: ignore[arg-type]
