@@ -33,6 +33,23 @@ from python_cordis_plugin import (
 )
 from runner_cordis_plugin import UNENFORCED, Approval, Mechanism, Runner, Unjailed
 
+# What the first input of each start is told of its interpreter, on a project with no `.venv`, as
+# most of these are. What it says and where is `test_python_venv.py`'s to check.
+_NO_VENV = "there is no .venv at the project's root, so inputs run on bh-02's own Python"
+
+
+class _Process(PythonProcess):
+    """The process under test, its outputs without that line, so each test compares the rest."""
+
+    async def run(self, code: str) -> str:
+        return _without_interpreter(await super().run(code))
+
+
+def _without_interpreter(text: str) -> str:
+    """`text` without that line: alone, or first, between or last among an opening's others."""
+    alone = text.replace(f"({_NO_VENV})\n", "")
+    return alone.replace(f"{_NO_VENV}. ", "").replace(f". {_NO_VENV})", ")")
+
 
 def _process(
     mechanism: Mechanism | Runner,
@@ -47,7 +64,7 @@ def _process(
         "BH_TEST_MYPY_CACHE"
     ):  # conftest: one mypy cache for the run, warm after the first
         config = dataclasses.replace(config, mypy_cache=cache)
-    return PythonProcess(runner, config, access, rule=Approval(runner), tools=tools)
+    return _Process(runner, config, access, rule=Approval(runner), tools=tools)
 
 
 # The real worker, run by path as `worker_argv` runs it, with `accept` held back until the file named

@@ -52,6 +52,8 @@ GROUPS = (
             "bh-02/plugins/runner-cordis-plugin/tests/test_runner_approval.py",
             "bh-02/plugins/runner-cordis-plugin/tests/test_runner_confined.py",
             "bh-02/plugins/runner-cordis-plugin/tests/test_runner_tmux.py",
+            "bh-02/plugins/python-cordis-plugin/tests/test_python_venv.py",
+            "bh-02/plugins/runner-cordis-plugin/tests/test_runner_venv.py",
             "bh-02/plugins/subagents-cordis-plugin/tests/test_agents_wiring.py",
         ),
     ),

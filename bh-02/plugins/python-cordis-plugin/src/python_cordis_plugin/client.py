@@ -3,7 +3,12 @@ runner started, and the `python(code)` tool's call (`call`), which runs an input
 python row registers that with `tools`.
 
 An input goes to the worker once and is answered once: the worker runs the code and says it is
-done. Whether the person is asked first is the `approval` rule's to answer and the loop's to ask,
+done. The worker runs on the interpreter of the project's `.venv` when it has one to use
+(`host_paths.project_venv`, asked again at each start), with the project's root last on its path,
+and on bh-02's own interpreter otherwise: with no `.venv`, one that can't be used, or one a worker
+won't start on, the first input is told which. bh-02 makes and changes no `.venv`.
+
+Whether the person is asked first is the `approval` rule's to answer and the loop's to ask,
 so the process depends on its runner alone and a new ui keeps the namespace. It reads `confined` from
 that rule (`Rule`) only to decide what the model is told and whether the startup files run
 unasked: one place decides what runs unasked. The python row starts and stops it, and on
@@ -70,12 +75,22 @@ import socket
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from sys import executable
 from types import TracebackType
 from typing import Any, Protocol, runtime_checkable
 
-from host_paths import config_home, walked
+from host_paths import (
+    CREDENTIALS,
+    NoVenv,
+    UnusableVenv,
+    UsableVenv,
+    config_home,
+    project_venv,
+    state_home,
+    walked,
+)
 from python_cordis_plugin.python import PYTHON, instructions_for
 from python_cordis_plugin.startup_check import CODES, ELSEWHERE
 
@@ -107,6 +122,7 @@ _LEFT = (
     "input did not run and no REPL was started for it; a call made now goes to the python row there "
     "is now, if there is one"
 )
+_SAID = 600  # the most characters of why a worker would not start on a `.venv` that are told
 _CUT = 160  # the longest signature, in characters, the model is told of a function
 _READ = 4 * _CUT  # how much of one the Python process sends: the host cleans it, then cuts it at `_CUT`
 # The most characters of signatures (`name(signature)`, cleaned and cut) the model is told across a
@@ -662,12 +678,63 @@ def _placed(names: Sequence[str], root: Path, home: Path, environ: Mapping[str, 
     return tuple(placed)
 
 
-def worker_argv(endpoint: str) -> list[str]:
-    """The worker, run by path under this interpreter, isolated (-I: no PYTHON* env, no cwd on
-    path), listening on `endpoint`: the socket the runner reserves for it (reserve-then-start),
-    never a path of this row's own choosing (`PythonProcess._start` passes this function itself
-    as the runner's `argv_for`)."""
-    return [executable, "-I", str(_WORKER), endpoint]
+def worker_argv(endpoint: str, *, interpreter: str = executable) -> list[str]:
+    """The worker, run by path under `interpreter` (bh-02's own unless a project's `.venv` gives
+    one), isolated (-I: no PYTHON* env, no cwd on path; a `.venv`'s site-packages stay), listening
+    on `endpoint`: the socket the runner reserves for it (reserve-then-start), never a path of this
+    row's own choosing (`PythonProcess._launch` passes this function, its interpreter bound, as the
+    runner's `argv_for`)."""
+    return [interpreter, "-I", str(_WORKER), endpoint]
+
+
+@dataclass(frozen=True, slots=True)
+class _Interpreter:
+    """What a worker is started on: the interpreter at `path`, `venv` when it is the project's
+    `.venv`'s, and else `unused`, why it is not, as the model is told it."""
+
+    path: str
+    venv: bool
+    unused: str = ""
+
+
+def _own_interpreter(why: str) -> _Interpreter:
+    """bh-02's own interpreter, used because of `why`, which may quote what the `.venv` chose (a
+    link's target, a failed start's output): one line, control and format characters stripped."""
+    return _Interpreter(executable, venv=False, unused=_plain(" ".join(why.split())))
+
+
+def _interpreter(answer: NoVenv | UnusableVenv | UsableVenv) -> _Interpreter:
+    """What a worker is started on, given what the project's `.venv` came to."""
+    match answer:
+        case UsableVenv(python=python):
+            return _Interpreter(str(python), venv=True)
+        case NoVenv():
+            return _own_interpreter("there is no .venv at the project's root")
+        case UnusableVenv(reason=reason):
+            return _own_interpreter(f"the project's .venv is not used: {reason}")
+
+
+def _project_interpreter(root: Path) -> _Interpreter:
+    """What a worker in the project at `root` is started on (in a worker thread: it reads the
+    `.venv`). The paths refused are the ones no jail reads: the person's credentials, and bh-02's
+    state, where it is now and where it is by default."""
+    home = Path.home()
+    never = (
+        *(home / name for name in CREDENTIALS),
+        state_home(os.environ, home) / "bh-02",
+        home / ".local" / "state" / "bh-02",
+    )
+    return _interpreter(project_venv(root, home=home, never=never))
+
+
+def _not_started(error: Exception) -> _Interpreter:
+    """bh-02's own interpreter, because a worker would not start on the `.venv`'s: `error` says
+    why, its last `_SAID` characters when it is long (a program's output ends with its failure)."""
+    said = str(error) or type(error).__name__
+    said = f"...{said[-_SAID:]}" if len(said) > _SAID else said
+    return _own_interpreter(
+        f"the project's .venv is not used: the Python process would not start on it ({said})"
+    )
 
 
 def _inside(paths: Sequence[str], root: str) -> tuple[str, ...]:
@@ -711,6 +778,7 @@ class PythonProcess:
         self._worker: Jailed | None = None
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
+        self._unused = ""  # why the last worker is not on the project's .venv
         self._restarted = False  # a worker started again, not the row's first
         self._fresh = False  # a worker no input has run in yet
         self._why = ""  # why the jail ended the last worker itself, told with the restart
@@ -914,6 +982,8 @@ class PythonProcess:
         earlier, self._gone = gone(self._gone or kept), ()
         if asides and earlier:
             asides.append(earlier)
+        if self._unused:
+            asides.append(f"{self._unused}, so inputs run on bh-02's own Python")
         confined = self.confined
         try:
             ready = await asyncio.to_thread(self._ready, confined)
@@ -1148,7 +1218,9 @@ class PythonProcess:
         return message
 
     async def _start(self) -> None:
-        """Start a worker, unless the row has left: nothing would stop one started then."""
+        """Start a worker, unless the row has left: nothing would stop one started then. It runs on
+        the project's `.venv` when that gives an interpreter; when a worker won't start on it, one
+        is started on bh-02's own instead, once."""
         root = str(Path(self._config.root).resolve())
         async with self._starting:
             # asked here, where leaving cannot come between: a caller may have awaited since it
@@ -1156,11 +1228,16 @@ class PythonProcess:
             if self._left:
                 return
             try:
-                self._process = self._worker = await self._runner.start(worker_argv, cwd=root)
-                self._reader, self._writer = await asyncio.open_unix_connection(
-                    sock=self._process.connection, limit=_LINE_LIMIT
-                )
-                self._send({"op": "hello"})
+                chosen = await asyncio.to_thread(_project_interpreter, Path(root))
+                try:
+                    await self._launch(root, chosen)
+                except Exception as error:
+                    if not chosen.venv:
+                        raise
+                    await self._stop()
+                    chosen = _not_started(error)
+                    await self._launch(root, chosen)
+                self._unused = chosen.unused
             except BaseException:
                 # a row's setup that stops here has yielded no inverse, and an input's cancelled
                 # here would leave this worker under the next one's: nothing else stops it
@@ -1169,6 +1246,16 @@ class PythonProcess:
         self._fresh, self._pending = True, ""  # a new worker runs its startup files afresh
         self._gone = tuple(name for name in self._names if name not in self._startup_told) or self._gone
         self._names, self._unlisted, self._startup_told = {}, 0, frozenset()
+
+    async def _launch(self, root: str, chosen: _Interpreter) -> None:
+        """Start a worker on `chosen` in `root`, connect and say hello. On a `.venv`, the hello
+        carries the root for the worker to put on its path, so the project's own modules import."""
+        argv_for = partial(worker_argv, interpreter=chosen.path)
+        self._process = self._worker = await self._runner.start(argv_for, cwd=root)
+        self._reader, self._writer = await asyncio.open_unix_connection(
+            sock=self._process.connection, limit=_LINE_LIMIT
+        )
+        self._send({"op": "hello", "root": root} if chosen.venv else {"op": "hello"})
 
     async def _stop(self) -> None:
         if self._writer is not None:

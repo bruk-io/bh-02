@@ -16,6 +16,12 @@ does not exist in the jail, the home directory included. The secrets stay masks,
 carve-outs inside that tree. A write deny or a mask at a path that is not there is held by a
 directory brig makes there for the jail's life (and removes with it).
 
+The project's `.venv` (`host_paths.project_venv`, asked about `cwd`) is write-denied whenever it
+is a directory, and never when it is absent (the placeholder would be a `.venv` nobody made) or a
+link (a mount holds what a link leads to, not the link). A program whose command is that
+`.venv`'s interpreter also reads the `.venv` and its Python installation; every other program's
+reads are as they were.
+
 bubblewrap holds each of those paths with a mount on the host's own directory entry, and a mount
 can be undone from the host (a file renamed over a denied or masked one, as a host `git config`
 does to `.git/config`; a placeholder removed; a directory brig pinned renamed away), and from then on
@@ -71,7 +77,7 @@ from brig import (
     reserve_channels,
 )
 
-from host_paths import state_home
+from host_paths import CREDENTIALS, UsableVenv, project_venv, state_home
 from runner_cordis_plugin.brig_spec import report_of, to_brig
 from runner_cordis_plugin.facts import git_identity, instead, interpreter_files, links_on_the_way
 from runner_cordis_plugin.mounts import mountable, notice_for, released_for, tripwired
@@ -84,6 +90,7 @@ from runner_cordis_plugin.policy import (
     socket_refusal,
     spec_for,
     told_reads,
+    venv_reads,
 )
 from runner_cordis_plugin.runner import ArgvFor
 from runner_cordis_plugin.tripwire import Tripwire
@@ -292,28 +299,47 @@ def planned(
 ) -> Policy:
     """The policy for `argv` in `cwd` as the Linux jail takes it: the host's `spec_for`, reading by
     allowlist, its denies made ones bubblewrap can mount, the git author (`author`) set. Reads the
-    host (the interpreter and its links, which paths exist) and makes the jail's scratch directory
-    under `scratch_root`."""
+    host (the interpreter and its links, which paths exist, the `.venv` at `cwd`) and makes the
+    jail's scratch directory under `scratch_root`."""
     scratch = str(Path(scratch_root, "tmp"))
     Path(scratch).mkdir(parents=True, exist_ok=True)
     hosted = [str(Path(p).resolve()) for p in (*import_path, prefix) if p]
     names = (host_executable, str(Path(base_prefix, "bin", "python3")))  # how the host reaches its Python
+    home = Path.home()
+    venv_dir = Path(cwd).resolve() / ".venv"
+    never = [*(home / name for name in CREDENTIALS), *map(Path, host.secrets)]
+    answer = project_venv(Path(cwd), home=home, never=never)
+    venv = answer if isinstance(answer, UsableVenv) else None
     policy = spec_for(
         root=cwd,
         scratch=scratch,
-        home=str(Path.home()),
+        home=str(home),
         config=config,
         layers=host.paths,
         host=hosted,
         secrets=host.secrets,
         trusted=host.trusted,
         code=host.code,
-        interpreters=interpreter_files(names),
-        links=[link.entry for link in links_on_the_way(names)],
+        interpreters=(*interpreter_files(names), *([str(venv.interpreter)] if venv else [])),
+        links=[
+            *(link.entry for link in links_on_the_way(names)),
+            *(map(str, venv.links) if venv else ()),
+        ],
         memory=host.auto_memory,
+        venv=str(venv_dir) if venv_dir.is_dir() and not venv_dir.is_symlink() else "",
+        installations=[str(venv.installation)] if venv else [],
+    )
+    # A command that is the `.venv`'s interpreter is not read as other paths are, where each link
+    # to a directory on its way would be shown whole: what it reads is `venv_reads`, which shows
+    # the installation and nothing else of where the links lead.
+    followed = argv[1:] if argv and Path(argv[0]).is_relative_to(venv_dir) else argv
+    its_own = (
+        venv_reads(str(venv_dir), [str(tree) for tree in venv.trees], policy.writable)
+        if venv and argv and argv[0] == str(venv.python)
+        else ()
     )
     readable = readable_roots(
-        argv=argv, interpreter=(base_prefix, prefix), system=SYSTEM_READABLE, code=host.code
+        argv=followed, interpreter=(base_prefix, prefix), system=SYSTEM_READABLE, code=host.code
     )
     # a tree reached through a link must be named as the link too: bubblewrap mounts a tree
     # at the path the policy spells (a uv venv's `python` points into `cpython-3.15-...`, a
@@ -322,11 +348,11 @@ def planned(
     # does not mount every link on the way to the interpreter it runs its supervisor under
     links = [
         link.entry
-        for each in (*(os.path.abspath(arg) for arg in argv if arg.startswith("/")), *names)
+        for each in (*(os.path.abspath(arg) for arg in followed if arg.startswith("/")), *names)
         for link in links_on_the_way([each])
         if link.through
     ]
-    policy = allowlisted(policy, [p for p in (*readable, *links) if Path(p).exists()])
+    policy = allowlisted(policy, [p for p in (*readable, *links, *its_own) if Path(p).exists()])
     denies = mountable(policy.write_denies, instead(policy.write_denies, policy.writable))
     return replace(policy, write_denies=denies, env_set=(*policy.env_set, *author))
 

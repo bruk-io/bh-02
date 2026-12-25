@@ -36,9 +36,9 @@ from bh_02.bootstrap import (
 )
 from cordis_helpers import Row
 from extensions_cordis_plugin import Extensions, ExtensionsConfig
+from host_paths import CREDENTIALS
 from python_cordis_plugin import PythonProcess, PythonProcessConfig, worker_argv
 from runner_cordis_plugin import (
-    CREDENTIALS,
     Approval,
     BrigConfig,
     BrigJail,
@@ -67,10 +67,30 @@ def _needs_a_jail() -> None:
         )
 
 
+# What the first input of each start is told of its interpreter, on these projects, which have no
+# `.venv`. What it says is the python plugin's tests' to check (`test_python_venv.py`), so it is taken
+# out of what is compared here.
+_NO_VENV = "there is no .venv at the project's root, so inputs run on bh-02's own Python"
+
+
+def _without_interpreter(text: str) -> str:
+    """`text` without what each start's first input is told of its interpreter: alone, or first,
+    between or last among an opening's others."""
+    alone = text.replace(f"({_NO_VENV})\n", "")
+    return alone.replace(f"{_NO_VENV}. ", "").replace(f". {_NO_VENV})", ")")
+
+
+class _Process(PythonProcess):
+    """The process under test, its outputs without that line, so each test compares the rest."""
+
+    async def run(self, code: str) -> str:
+        return _without_interpreter(await super().run(code))
+
+
 def _shown() -> str:
     import fragile  # the module the fixture wrote, imported by the composition
 
-    return str(fragile.shown())
+    return _without_interpreter(str(fragile.shown()))
 
 
 def _asked() -> list[str]:
@@ -467,7 +487,7 @@ def _python(jail: BrigJail | Runner, config: PythonProcessConfig) -> PythonProce
     """The python tool's process over `jail`, as the python row builds it: started by a runner,
     its inputs confined as the approval rule says of that runner."""
     runner = jail if isinstance(jail, Runner) else Runner(jail)
-    return PythonProcess(runner, config, rule=Approval(runner))
+    return _Process(runner, config, rule=Approval(runner))
 
 
 async def test_on_linux_release_frees_the_jail_s_placeholder_until_the_next_input(
@@ -1591,7 +1611,7 @@ async def test_a_resumed_conversation_is_told_its_asides_once_and_clear_tells_th
     fragile.script("go", "/clear", "go")
     _answers(*[True] * 6)
     await asyncio.wait_for(run([*layers(), resumed]), 30)
-    again, afresh = fragile.SHOWN
+    again, afresh = map(_without_interpreter, fragile.SHOWN)
     assert again.startswith(told) and again.endswith("\n[2] 6\n[3] 0\n"), again  # resumed: none again
     assert afresh.startswith(told) and afresh.endswith("\n[2] 6\n[3] 0\n"), afresh  # /clear: told afresh
     assert (
@@ -1645,4 +1665,6 @@ async def test_a_resumed_session_reads_what_its_inputs_were_told_from_the_asides
     assert first["asides"] == [f"{guide}\n\nUse the session.\n\n(Never by script.)\n\n{rule}", other]
     assert resumed["asides"] == [trimmed, other]
     for entry in (first, resumed):
-        assert entry["content"] == "\n\n".join(["6", *entry["asides"]])  # what the model reads, as before
+        assert _without_interpreter(entry["content"]) == "\n\n".join(
+            ["6", *entry["asides"]]
+        )  # what the model reads, as before

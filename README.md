@@ -94,6 +94,7 @@ runs with bubblewrap installed (the `bubblewrap` package), one jail per program.
 ```sh
 git clone https://github.com/bruk-io/bh-02 && cd bh-02
 uv sync --all-packages
+uv python install 3.12                    # the oldest Python the REPL's worker runs on; a test starts it there
 claude setup-token                        # the subscription's token; a gateway (base_url, key) needs none
 export CLAUDE_CODE_OAUTH_TOKEN=<the token>   # or from direnv, `op run`, your profile: the endpoint's `key` names it
 cd ~/some/project && ~/path/to/bh-02/.venv/bin/bh-02             # Linux (bubblewrap)
