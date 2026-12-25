@@ -158,6 +158,21 @@ end and goes on following new output, and scrolled up it stays where it is.
 New output starts cut, and a session you resume shows its results cut again. The line isn't
 part of what a selection copies.
 
+## While you are elsewhere
+
+When a reply finishes, or a command answers, while the terminal is not focused, bh-02 rings the
+terminal's bell. What a bell does is your terminal's choice: a sound, a flash, a mark on the tab.
+With lines typed ahead it rings once, after the last. bh-02 knows it lost the focus only from
+the terminal's own focus reports, so a terminal that sends none never gets a bell (tmux passes
+them on with `set -g focus-events on`).
+
+## Tables
+
+A table in a reply is drawn with its columns lined up, when its lines start with `|` and the
+second is the row of dashes. A table wider than the window wraps like any long line. A very long
+one (over about 8,000 characters) is lined up only for its first rows; the rest show as written.
+`Ctrl+T` copies the markdown as the model wrote it.
+
 ## Copying
 
 Select text in the conversation with the mouse and it is copied as you let go: bh-02 says

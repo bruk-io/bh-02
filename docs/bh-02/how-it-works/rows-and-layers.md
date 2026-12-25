@@ -38,7 +38,8 @@ their own:
   change to what they show reloads them instead of the app. What they show is never replaced by
   `/clear` or `/model`, so neither reloads the status bar.
 
-`/rows` shows each row and its state. [The app](../reference/app.md#the-compositions) has the
+`bh-02 graph` prints, without starting anything, each row, what it provides and injects, and what
+restarting it reloads ([command line](../reference/command-line.md#bh-02-graph)). `/rows` shows each row and its state. [The app](../reference/app.md#the-compositions) has the
 shipped rows and what each depends on.
 
 ## Why the shipped rows are cut where they are
@@ -49,6 +50,9 @@ alone:
 - **`tools`**, the broker of the model's tools (each a standard spec and the function that runs a
   call, offered in name order), depends on nothing. A tool's row restarting (the python row's, on
   `/clear`) reloads neither the loop nor any other row.
+- **`held-names`** (`python:names`) is a row of its own over `transcript`: it outlives a
+  `/restart python`, so the new Python process is told which names the old one held, and a new
+  conversation (`/clear`) starts it empty.
 - **`models`** (`models:catalog`) is the models there are and which one the model row names, read
   fresh each time and depending on the loader alone. `/model` (the `switch` row) and
   the status bar read it, not `model`, so a switch reloads neither.
