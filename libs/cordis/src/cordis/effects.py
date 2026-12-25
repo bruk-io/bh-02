@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, Literal
 
-from cordis.errors import DeadContext, RecoveryFailed
+from cordis.errors import DeadContext, RecoveryFailed, StrayCancellation
 
 __all__ = [
     "EMPTY",
@@ -48,6 +48,7 @@ __all__ = [
     "fold",
     "lifo",
     "read_callback",
+    "unwind",
     "without",
 ]
 
@@ -204,6 +205,33 @@ async def lifo(chain: Chain, /) -> None:
     if cancelled is not None:
         raise cancelled from group
     raise group
+
+
+async def unwind(chain: Chain, /) -> None:
+    """`lifo` for a teardown, where a `CancelledError` is the host's only if the host asked.
+
+    `lifo` cannot tell an inverse's own `CancelledError` (`t.cancel(); await t`) from a
+    cancellation of the task it runs in, so it re-raises either and the ordinary failures ride
+    along as a cause every caller drops. Here the task is asked: one that nobody cancelled
+    since this unwind began raises a `RecoveryFailed` of the stray cancellation and every
+    failure beside it.
+    """
+    task = asyncio.current_task()
+    asked = 0 if task is None else task.cancelling()
+    try:
+        await lifo(chain)
+    except asyncio.CancelledError as exc:
+        if task is None or task.cancelling() > asked:
+            raise
+        stray = StrayCancellation("an inverse")
+        stray.__cause__ = exc
+        beside = exc.__cause__.exceptions if isinstance(exc.__cause__, RecoveryFailed) else ()
+        raise RecoveryFailed(
+            "an inverse let a CancelledError out while nothing was cancelling the teardown, so it "
+            "did not finish and the inverses behind it ran at a state no application of their "
+            "effect produced.",
+            [stray, *beside],
+        ) from None
 
 
 def composite(chain: Chain, /) -> Composite:

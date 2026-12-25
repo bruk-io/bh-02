@@ -12,12 +12,14 @@ and the task factory to spawn with, and **it must never reach for `create_task`,
 
 import asyncio
 from collections.abc import Callable, Coroutine
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from cordis.effects import Accumulator, Callback, Dispose, Inverse, advance, read_callback
-from cordis.errors import EffectAbandoned, ReentrantDispose
+from cordis.effects import Accumulator, Callback, Dispose, Inverse, advance, read_callback, unwind
+from cordis.errors import EffectAbandoned, ReentrantDispose, StrayCancellation
 
-__all__ = ["DISPOSE_GRACE", "Dispose", "Guard", "Spawn", "arm", "execute"]
+__all__ = ["DISPOSE_GRACE", "Dispose", "Guard", "Spawn", "arm", "attempt", "execute", "landing"]
 
 DISPOSE_GRACE = 1.0
 """Seconds Algorithm 1 Line 15 waits for a disarmed effect's in-flight step before cancelling.
@@ -38,6 +40,41 @@ legitimately slower."""
 type Guard = Callable[[], bool]
 """The `guard` parameter: `armed` at the effect level, `fiber.target`'s stability at the
 component level."""
+
+
+@dataclass(slots=True, eq=False)
+class _Step:
+    """One armed effect's forward work, as what it registers once its fiber is leaving sees it.
+
+    `episode` and `epoch` name the accumulator the effect was armed for, and which episode of
+    it. `late` holds what the step registers after that accumulator stopped taking inverses;
+    the effect's own recovery reverts it, and sets `landed` first, after which nothing more
+    would.
+    """
+
+    episode: Accumulator
+    epoch: int
+    late: Accumulator = field(default_factory=Accumulator)
+    landed: bool = False
+
+
+_STEP: ContextVar[_Step | None] = ContextVar("cordis_step", default=None)
+"""The armed effect whose callback is running in this task. `arm`'s two tasks set it, each in
+its own copy of the context."""
+
+
+def landing(episode: Accumulator, /) -> Accumulator | None:
+    """Where a registration goes that `episode`'s fiber can no longer take, or `None`.
+
+    Algorithm 1 Lines 15-16 wait for the step in flight and then apply what it did, so a
+    `ctx.set`, `ctx.effect` or `ctx.use` of that step is part of it and is reverted with it.
+    Anything else (a task with no step of this episode, a step already waited for or given up
+    on) gets `None`, so OD-7's refusal of a leaving fiber stands.
+    """
+    step = _STEP.get()
+    if step is None or step.landed or step.episode is not episode or step.epoch != episode.epoch:
+        return None
+    return step.late
 
 
 class Spawn(Protocol):
@@ -153,6 +190,29 @@ async def execute(
     return None  # Line 8
 
 
+async def attempt(
+    callback: Callback, guard: Guard, sink: Accumulator, /, *, epoch: int | None = None
+) -> BaseException | None:
+    """`execute` for a task the runtime owns, where a `CancelledError` has to be told apart.
+
+    `execute` re-raises every `CancelledError` (OD-6). Only one the task was asked for is the
+    host's: a component's own (a task it cancelled and awaited, a future somebody else
+    cancelled) is its raise, returned like any other so that §4.4's Failure route takes it.
+    Treated as the host's it wrote no outcome and left the target as it was, so the fiber
+    loaded and raised for ever.
+    """
+    task = asyncio.current_task()
+    asked = 0 if task is None else task.cancelling()
+    try:
+        return await execute(callback, guard, sink, epoch=epoch)
+    except asyncio.CancelledError as exc:
+        if task is None or task.cancelling() > asked:
+            raise
+        stray = StrayCancellation("a component's effect function")
+        stray.__cause__ = exc
+        return stray
+
+
 def arm(
     accumulator: Accumulator,
     callback: Callback,
@@ -163,6 +223,8 @@ def arm(
     label: str | None = None,
     grace: float = DISPOSE_GRACE,
     eager: bool = False,
+    episode: Accumulator | None = None,
+    leaving: Callable[[], bool] = lambda: False,
 ) -> Dispose:
     """**Algorithm 1 Lines 9-18.**
 
@@ -194,19 +256,31 @@ def arm(
     so a second caller returns only once the inverses have run and a cancelled first caller
     strands nothing.
 
+    **`episode` is the fiber's accumulator**, for an effect whose `accumulator` is not it: one
+    registered by a step that was still in flight when the fiber began to leave (`landing`).
+
+    **A step's own `CancelledError` is not a raise once the effect is disarmed, or `leaving`
+    answers that its fiber is**: the disposal, or the teardown around it, cancelled what the
+    step was waiting on (a newer inverse cancelling its task, say).
+
     **`grace` bounds Line 15** (see `DISPOSE_GRACE`, which is its default and carries the
     ruling). An effect whose step never finishes is cancelled and the abandonment is raised as
     `EffectAbandoned`, because an unbounded Line 15 makes Algorithm 5 Line 26 unable to end.
     """
     armed = True  # Line 10
     mine = Accumulator()  # this effect's own inverses: the sink `execute` writes into
+    owner = accumulator if episode is None else episode
+    step = _Step(owner, owner.epoch)
     done: asyncio.Task[None] | None = None  # the shared completion record
     running: asyncio.Task[Any] | None = None  # the callback's task, known from its first line
 
     async def run() -> BaseException | None:
         nonlocal running
         running = asyncio.current_task()
-        raised = await execute(callback, lambda: armed, mine)
+        _STEP.set(step)
+        raised = await attempt(callback, lambda: armed, mine)
+        if isinstance(raised, StrayCancellation) and (not armed or leaving()):
+            return None  # the teardown's doing, so nothing failed and nothing is reported
         if raised is not None:
             on_raise(raised)  # §4.4 Failure, AT THE RAISE and not at disposal
         return raised
@@ -245,6 +319,7 @@ def arm(
         step is lost — everything it installed through `ctx.set`/`ctx.effect` is not, because
         those push synchronously at call time.
         """
+        _STEP.set(None)  # an inverse is not the step its disposer happens to be in (OD-7)
         cancellation: asyncio.CancelledError | None = None
         abandoned: str | None = None
         try:
@@ -264,8 +339,11 @@ def arm(
             except asyncio.CancelledError as exc:
                 cancellation = exc
         finally:
+            step.landed = True  # nothing registered from here on would be reverted
             try:
-                await mine.run()  # Line 16 - iterative, LIFO, sequential
+                # Line 16, iterative, LIFO, sequential. What the step registered after its
+                # fiber stopped taking inverses is newer than what it yielded.
+                await unwind(step.late.chain + mine.chain)
             finally:
                 # §11: Line 16 has run, so this handle is `idΓ` from here on - `dispose` is
                 # at-most-once and a later caller awaits this same completed task - and the

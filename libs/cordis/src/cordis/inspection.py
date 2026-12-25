@@ -135,8 +135,8 @@ class FiberInfo:
         failure is re-enterable and an `"iteration"` failure is not, and an operator looking at
         a stuck composition needs to know which.
 
-        **The label is therefore sticky, as the design fixes it**: `outcome` is written once
-        and never cleared (nothing in `registry` assigns it `None`), so a fiber whose *inverse*
+        **The label is therefore sticky, as the design fixes it**: `outcome` is never cleared
+        (only a later iteration's raise replaces a recovery's), so a fiber whose *inverse*
         failed and which a later `notify` has since carried back to ACTIVE still reads `FAILED
         (recovery)` — which is the honest reading of `Fiber.failed`, "`outcome is not None`,
         the FAILED *view*, never a lifecycle state". `FiberInfo.state` is beside it for a

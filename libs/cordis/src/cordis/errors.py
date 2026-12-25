@@ -32,6 +32,7 @@ __all__ = [
     "ProvisionConflict",
     "RecoveryFailed",
     "ReentrantDispose",
+    "StrayCancellation",
     "UndeclaredAccess",
     "UndeclaredProvision",
     "UnknownKey",
@@ -232,6 +233,24 @@ class EffectAbandoned(CordisError):
             f"background loop, that is the shape to write — `yield` the inverse that stops "
             f"the loop, then await; if the step is legitimately slow, give `arm` a longer "
             f"`grace`."
+        )
+
+
+class StrayCancellation(CordisError):
+    """A `CancelledError` came out of a component's own code while nothing cancelled its task.
+
+    It is that code's raise and not the host's cancellation (§4.4, §2.9), so it is reported as
+    any other failure is, with the `CancelledError` as its `__cause__`.
+    """
+
+    def __init__(self, where: str, /) -> None:
+        self.where = where
+        super().__init__(
+            f"a CancelledError came out of {where} although nothing had cancelled it, so it did "
+            f"not finish. It awaited something that had been cancelled: a task it cancelled "
+            f"itself, or a future somebody else did. To wait for a task you cancel, use "
+            f"`await asyncio.wait((task,))`, which raises nothing of the task's; otherwise "
+            f"catch the CancelledError where you expect it."
         )
 
 

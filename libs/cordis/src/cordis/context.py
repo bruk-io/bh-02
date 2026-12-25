@@ -90,8 +90,8 @@ from cordis.coeffects import (
 )
 from cordis.component import Component, ConfigCell, bind_cell, bind_config
 from cordis.decisions import Claim, Frame, binding_test, plan_insert, resolve_access
-from cordis.effects import Callback, Dispose, Effect
-from cordis.engine import arm
+from cordis.effects import Accumulator, Callback, Dispose, Effect
+from cordis.engine import arm, landing
 from cordis.errors import (
     AlreadyProvided,
     CordisError,
@@ -324,7 +324,8 @@ class Context:
         mislabelled as a recovery failure.
 
         **It raises `DeadContext(self.fiber, self.fiber.state)` when the fiber is UNLOADING or
-        INACTIVE, synchronously and before it calls `arm`** (OD-7). A refusal raised later — at
+        INACTIVE, synchronously and before it calls `arm`** (OD-7), unless the caller is a step
+        in flight (the last paragraph). A refusal raised later — at
         `arm`'s Line-17 push — would land *after* `spawn`, leaving the effect armed and running
         with its inverses in an `Accumulator` nobody can reach. That is unrevertible, the one
         thing OD-6 forbids, so nothing may be spawned when this check fires.
@@ -339,12 +340,37 @@ class Context:
         fiber is LOADING or ACTIVE again is **not** refused; the only mechanism that would reach
         an arbitrary caller is a per-episode `ContextVar` bound by `reload` around `execute`,
         which is out of scope and is the owner's call (§1.3, §1.10a).
+
+        **The one registration a leaving fiber takes** is from an armed effect's step that was
+        in flight when it began to leave: `_sink` hands it to that effect, whose recovery
+        reverts it.
+        """
+        return arm(
+            self._sink(),
+            callback,
+            self._host.spawn,
+            self._failed,
+            label=label,
+            eager=True,
+            episode=self._fiber.dispose,
+            leaving=lambda: self._fiber.state in _DEAD,
+        )
+
+    def _sink(self) -> Accumulator:
+        """The accumulator a registration made now lands on.
+
+        Raises:
+            DeadContext: The fiber is UNLOADING or INACTIVE and no effect's step in flight
+                would revert what was registered (OD-7).
         """
         fiber = self._fiber
         refusal = _refusal(fiber)
-        if refusal is not None:
+        if refusal is None:
+            return fiber.dispose
+        late = landing(fiber.dispose)
+        if late is None:
             raise refusal
-        return arm(fiber.dispose, callback, self._host.spawn, self._failed, label=label, eager=True)
+        return late
 
     def _failed(self, raised: BaseException, /) -> None:
         """`arm`'s `on_raise`: §4.4's Failure route, taken at the raise and not at disposal.
@@ -617,9 +643,7 @@ class Context:
         eager = plan_insert(spec.provide, self._realms_for_all(spec.provide), self._claims())
         if eager is not None:
             raise self._with_fibers(eager, None)
-        refusal = _refusal(self._fiber)
-        if refusal is not None:
-            raise refusal
+        sink = self._sink()  # OD-7's refusal, ahead of the construction half
         fiber = self._host.instantiate(self, spec)
 
         def callback() -> Effect:
@@ -666,11 +690,12 @@ class Context:
         # commutes with every other inverse on this accumulator, and Theorem 43 covers the
         # order Theorem 16 would otherwise have to. OD-7's refusal was taken above.
         fiber.enrolment = arm(
-            self._fiber.dispose,
+            sink,
             callback,
             self._host.spawn,
             self._failed,
             label=f"use({component.name})",
+            episode=self._fiber.dispose,
         )
         return fiber
 

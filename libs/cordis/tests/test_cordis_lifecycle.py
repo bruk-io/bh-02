@@ -29,6 +29,7 @@ Three mechanisms this file uses repeatedly, each explained once:
 """
 
 import asyncio
+import contextlib
 import gc
 import weakref
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
@@ -59,6 +60,7 @@ from cordis import (
     FiberLike,
     FiberState,
     Impl,
+    Inspection,
     Instantiation,
     Inverse,
     Key,
@@ -66,6 +68,7 @@ from cordis import (
     Realm,
     RecoveryFailed,
     Runtime,
+    StrayCancellation,
     Target,
     UndeclaredAccess,
     component,
@@ -1714,6 +1717,346 @@ async def test_recovery_failure_does_not_withhold_re_entry(runtime: Runtime, log
     assert tag(reader) is FiberState.ACTIVE
     assert log.count("reader:apply") == 2
     assert tag(source) is FiberState.ACTIVE
+
+
+@written(inject=(DB,), name="second_raiser")
+async def _second_raiser(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """A consumer with a bad inverse whose second load raises."""
+    config.log.append(f"{config.name}:apply")
+
+    def release() -> None:
+        raise RuntimeError(f"{config.name}'s inverse refused to release")
+
+    yield release
+    if 1 < config.log.count(f"{config.name}:apply") < 20:
+        raise ValueError(f"{config.name} cannot load twice")
+
+
+async def test_a_raise_after_a_recovery_failure_still_withholds_re_entry(
+    runtime: Runtime, log: list[str]
+) -> None:
+    """§4.4: "L-Begin is read as requiring an error-free fiber". An earlier inverse's failure is
+    carried as the outcome already, and the raise of a later load must still be recorded as an
+    iteration's, or the fiber loads and raises for ever at an unchanged target."""
+    source_probe = Probe(name="source", log=log)
+    row(runtime.root.use(_db_source, source_probe))
+    reader = row(runtime.root.use(_second_raiser, Probe(name="reader", log=log)))
+    await quiesce(runtime)
+
+    await source_probe.cells["handle"]()
+    await quiesce(runtime)
+    assert reader.origin == "recovery"
+    source_probe.cells["ctx"].set(DB, "db-again")
+    await quiesce(runtime)
+
+    assert log.count("reader:apply") == 2
+    assert tag(reader) is FiberState.INACTIVE
+    assert isinstance(reader.outcome, ValueError)
+    assert Inspection(runtime).fibers()[-1].label == "FAILED (iteration)"
+    assert is_quiet(runtime)
+
+
+@written(inject=(DB,), name="cancelled_future")
+async def _cancelled_future(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """A load that awaits a future somebody else cancelled."""
+    config.log.append(f"{config.name}:apply")
+    yield lambda: config.log.append(f"{config.name}:release")
+    if config.log.count(f"{config.name}:apply") < 20:
+        abandoned = asyncio.get_running_loop().create_future()
+        abandoned.cancel()
+        await abandoned
+
+
+@written(inject=(DB,), name="cancelled_child")
+async def _cancelled_child(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """A load that cancels a task of its own and awaits it."""
+    config.log.append(f"{config.name}:apply")
+    yield lambda: config.log.append(f"{config.name}:release")
+    if config.log.count(f"{config.name}:apply") < 20:
+        task = asyncio.create_task(asyncio.sleep(PATIENCE))
+        task.cancel()
+        await task
+
+
+@written(inject=(DB,), name="cancelled_step")
+async def _cancelled_step(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """A component whose armed effect awaits a future somebody else cancelled."""
+    config.log.append(f"{config.name}:apply")
+
+    async def connect() -> Inverse | None:
+        assert config.gate is not None
+        await config.gate.wait()
+        abandoned = asyncio.get_running_loop().create_future()
+        abandoned.cancel()
+        await abandoned
+        return None
+
+    ctx.effect(connect)
+    yield lambda: config.log.append(f"{config.name}:release")
+
+
+@pytest.mark.parametrize("stray", [_cancelled_future, _cancelled_child, _cancelled_step])
+async def test_a_cancelled_error_of_the_components_own_is_a_failure(
+    runtime: Runtime, log: list[str], stray: Component[Probe]
+) -> None:
+    """§4.4: a raise is not retried against an unchanged environment. Nothing cancelled the
+    transition, so this `CancelledError` is the component's raise and not the host's."""
+    gate = asyncio.Event()
+    row(runtime.root.use(_db_source, Probe(name="source", log=log)))
+    fiber = row(runtime.root.use(stray, Probe(name="stray", log=log, gate=gate)))
+    async with asyncio.timeout(PATIENCE):
+        while "stray:apply" not in log:
+            await asyncio.sleep(0)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    gate.set()
+    with contextlib.suppress(StrayCancellation):
+        await quiesce(runtime)  # `idle()` re-raises what an armed step raised, as it does any
+    await quiesce(runtime)
+
+    assert log.count("stray:apply") == 1
+    assert log.count("stray:release") == 1
+    assert tag(fiber) is FiberState.INACTIVE
+    assert fiber.origin == "iteration"
+    assert isinstance(fiber.outcome, StrayCancellation)
+    assert isinstance(fiber.outcome.__cause__, asyncio.CancelledError)
+    assert is_quiet(runtime)
+
+
+@written(inject=(DB,), name="watching")
+async def _watching(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """An armed effect that waits on a task which a newer inverse of the same fiber cancels."""
+    config.log.append(f"{config.name}:apply")
+    task = asyncio.create_task(asyncio.sleep(PATIENCE))
+
+    async def watch() -> Inverse | None:
+        await task
+        return None
+
+    def stop() -> None:
+        task.cancel()
+
+    ctx.effect(watch)
+    yield stop
+
+
+async def test_an_effect_step_ended_by_the_teardown_is_not_a_failure(
+    runtime: Runtime, log: list[str]
+) -> None:
+    """The fiber's own inverse cancels what the step waits on: that is the teardown, so the
+    fiber loads again when its dependency returns."""
+    source_probe = Probe(name="source", log=log)
+    row(runtime.root.use(_db_source, source_probe))
+    fiber = row(runtime.root.use(_watching, Probe(name="watching", log=log)))
+    async with asyncio.timeout(PATIENCE):
+        while tag(fiber) is not FiberState.ACTIVE:
+            await asyncio.sleep(0)
+
+    await source_probe.cells["handle"]()
+    async with asyncio.timeout(PATIENCE):
+        await runtime.settle()
+    await runtime.idle()  # nothing failed, so nothing is reported
+    source_probe.cells["ctx"].set(DB, "db-again")
+    async with asyncio.timeout(PATIENCE):
+        await runtime.settle()
+
+    assert fiber.outcome is None
+    assert tag(fiber) is FiberState.ACTIVE
+    assert log.count("watching:apply") == 2
+    async with asyncio.timeout(PATIENCE):
+        await runtime.shutdown()
+
+
+@written(inject=(DB,), name="early_raiser")
+async def _early_raiser(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """A load whose armed effect raises while the load itself still has a step to take."""
+
+    def explode() -> Inverse | None:
+        raise RuntimeError(f"{config.name}'s effect could not start")
+
+    config.log.append(f"{config.name}:apply")
+    ctx.effect(explode)
+    assert config.gate is not None
+    await config.gate.wait()
+    yield lambda: config.log.append(f"{config.name}:release")
+
+
+async def test_a_failed_load_stays_failed_when_its_target_returns(runtime: Runtime, log: list[str]) -> None:
+    """§4.4: the raise exits `Reloading` by way of `Unloading`, whatever the target view does
+    meanwhile. A load that went ACTIVE carrying an iteration's error could never be left."""
+    gate = asyncio.Event()
+    source_probe = Probe(name="source", log=log)
+    row(runtime.root.use(_db_source, source_probe))
+    fiber = row(runtime.root.use(_early_raiser, Probe(name="early", log=log, gate=gate)))
+    async with asyncio.timeout(PATIENCE):
+        while not fiber.failed:
+            await asyncio.sleep(0)
+    assert tag(fiber) is FiberState.LOADING
+
+    withdrawn = asyncio.ensure_future(source_probe.cells["handle"]())
+    await asyncio.sleep(0)
+    await withdrawn
+    source_probe.cells["ctx"].set(DB, "db-again")
+    gate.set()
+    await quiesce(runtime)
+
+    assert tag(fiber) is FiberState.INACTIVE
+    assert fiber.origin == "iteration"
+    assert log.count("early:apply") == 1
+    assert log.count("early:release") == 1
+    assert fiber.dispose.chain == ()
+    assert is_quiet(runtime)
+
+
+@written(name="step_child")
+def _step_child(ctx: Any, config: Probe) -> Inverse:
+    """What `_connector`'s step instantiates."""
+    return lambda: None
+
+
+@written(inject=(DB,), provide=(CACHE,), name="connector")
+async def _connector(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """A provider whose armed effect is still connecting when it registers what it got."""
+    config.log.append(f"{config.name}:apply")
+    episode = config.log.count(f"{config.name}:apply")
+
+    async def connect() -> AsyncIterator[Inverse | None]:
+        reached = ctx[DB]
+        config.log.append(f"connect:{episode}")
+        assert config.gate is not None
+        await config.gate.wait()
+        ctx.set(CACHE, f"conn-{reached}")
+        ctx.effect(lambda: lambda: config.log.append(f"nested:{episode}"))
+        config.cells[f"child:{episode}"] = ctx.use(_step_child, config)
+        yield lambda: config.log.append(f"close:{episode}")
+
+    ctx.effect(connect)
+    yield None
+
+
+async def test_a_step_in_flight_at_teardown_may_still_register(runtime: Runtime, log: list[str]) -> None:
+    """Algorithm 1 Lines 13-16: dispose waits for the step in flight and reverts what it did. A
+    `ctx.set`, `ctx.effect` or `ctx.use` of that step is part of it, so an ordinary dependency
+    change must neither fail the fiber nor leave any of it standing."""
+    gate = asyncio.Event()
+    source_probe = Probe(name="source", log=log)
+    row(runtime.root.use(_db_source, source_probe))
+    cells_of_svc: dict[str, Any] = {}
+    fiber = row(runtime.root.use(_connector, Probe(name="svc", log=log, gate=gate, cells=cells_of_svc)))
+    cells: dict[str, Any] = {}
+
+    @written(inject=(CACHE,), name="cache_reader")
+    async def reader(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+        cells["read"] = ctx[CACHE]
+        yield None
+
+    dependent = row(runtime.root.use(reader, Probe(name="reader", log=log)))
+    async with asyncio.timeout(PATIENCE):
+        while "connect:1" not in log:
+            await asyncio.sleep(0)
+
+    withdrawn = asyncio.ensure_future(source_probe.cells["handle"]())
+    async with asyncio.timeout(PATIENCE):
+        while tag(fiber) is not FiberState.UNLOADING:
+            await asyncio.sleep(0)
+        gate.set()
+        await withdrawn
+    await quiesce(runtime)
+
+    assert fiber.outcome is None
+    assert tag(fiber) is FiberState.INACTIVE
+    assert log.index("nested:1") < log.index("close:1")
+    assert CACHE not in {impl.key for impl in runtime.store.values()}
+    first_child = cells_of_svc["child:1"]
+    assert first_child.retired or first_child not in runtime.rows()  # nothing of it is left
+
+    source_probe.cells["ctx"].set(DB, "db-again")
+    await quiesce(runtime)
+
+    assert fiber.outcome is None
+    assert tag(fiber) is FiberState.ACTIVE
+    assert tag(dependent) is FiberState.ACTIVE
+    assert cells["read"] == "conn-db-again"
+    live = [held for held in runtime.rows() if held.name == "step_child" and not held.retired]
+    assert len(live) == 1
+
+
+@written(name="cancel_and_await")
+async def _cancel_and_await(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """The ordinary asyncio slip: an inverse that cancels its task and awaits it, run ahead of
+    an older inverse that raises."""
+
+    def refuse() -> None:
+        config.log.append(f"{config.name}:refuse")
+        raise ValueError(f"{config.name}'s older inverse refused")
+
+    task = asyncio.create_task(asyncio.sleep(PATIENCE))
+
+    async def stop() -> None:
+        task.cancel()
+        await task
+
+    yield refuse
+    yield stop
+
+
+@written(name="cancel_and_await_effect")
+async def _cancel_and_await_effect(ctx: Any, config: Probe) -> AsyncIterator[Inverse | None]:
+    """`_cancel_and_await`'s two inverses behind a `ctx.effect` handle."""
+    config.cells["handle"] = ctx.effect(lambda: _cancel_and_await.apply(ctx, config=config))
+    yield None
+
+
+def _raised(failure: BaseException) -> list[type[BaseException]]:
+    """The types a recovery reported, through every nested group."""
+    if isinstance(failure, BaseExceptionGroup):
+        return [kind for inner in failure.exceptions for kind in _raised(inner)]
+    return [type(failure)]
+
+
+@pytest.mark.parametrize("unwinding", [_cancel_and_await, _cancel_and_await_effect])
+async def test_an_inverses_own_cancelled_error_hides_no_failure(
+    runtime: Runtime, log: list[str], unwinding: Component[Probe]
+) -> None:
+    """§4.4: the failure is carried as an outcome on the fiber. Nothing cancelled the teardown,
+    so the inverse's `CancelledError` is one more failure and not the host's cancellation."""
+    fiber = row(runtime.root.use(unwinding, Probe(name="slip", log=log)))
+    await quiesce(runtime)
+
+    fiber.retire()
+    await quiesce(runtime)
+
+    assert "slip:refuse" in log
+    assert tag(fiber) is FiberState.INACTIVE
+    assert fiber.origin == "recovery"
+    assert isinstance(fiber.outcome, RecoveryFailed)
+    assert _raised(fiber.outcome) == [StrayCancellation, ValueError]
+
+
+async def test_a_handle_reports_an_inverses_own_cancelled_error(runtime: Runtime, log: list[str]) -> None:
+    """The caller of a dispose handle is told of the failure, and is not cancelled by it."""
+    fiber = row(runtime.root.use(_db_source, Probe(name="source", log=log)))
+    await quiesce(runtime)
+    handle = fiber.ctx.effect(lambda: _cancel_and_await.apply(fiber.ctx, config=Probe(name="own", log=log)))
+
+    with pytest.raises(RecoveryFailed) as reported:
+        async with asyncio.timeout(PATIENCE):
+            await handle()
+
+    assert _raised(reported.value) == [StrayCancellation, ValueError]
+
+
+async def test_shutdown_reports_a_root_inverses_own_cancelled_error(runtime: Runtime, log: list[str]) -> None:
+    """The root's own inverses report to `idle()`, the same way a raising one does."""
+    runtime.root.effect(lambda: _cancel_and_await.apply(runtime.root, config=Probe(name="slip", log=log)))
+
+    async with asyncio.timeout(PATIENCE):
+        await runtime.shutdown()
+    with pytest.raises(RecoveryFailed) as reported:
+        async with asyncio.timeout(PATIENCE):
+            await runtime.idle()
+
+    assert _raised(reported.value) == [StrayCancellation, ValueError]
 
 
 async def test_sibling_survives_a_failure(runtime: Runtime, toy_config: ToyConfigFactory) -> None:

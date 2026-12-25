@@ -439,8 +439,8 @@ async def _cancelled(ctx: Any, config: Script) -> AsyncIterator[Inverse | None]:
 
 
 async def test_a_dependent_cancelled_in_apply_is_still_waited_for(runtime: Runtime) -> None:
-    """**Theorem 70(2)**: a `CancelledError` out of a dependent's `apply` ends its reload task
-    and chains its unload, so the provider must go on waiting through the chain."""
+    """**Theorem 70(2)**: a `CancelledError` of a dependent's own fails it and chains its
+    unload, so the provider must go on waiting through the chain."""
     log: list[str] = []
     gate, leave = asyncio.Event(), asyncio.Event()
     source = row(runtime.root.use(_source, Script(name="source", log=log)))
@@ -473,6 +473,45 @@ async def test_a_dependent_cancelled_in_apply_is_still_waited_for(runtime: Runti
     assert log.index("dependent:release:end") < log.index("source:release")
     assert tag(source) is FiberState.INACTIVE
     assert source.outcome is None  # the dependent's cancellation is not the provider's outcome
+
+
+async def test_a_dependent_whose_load_the_host_cancels_is_still_waited_for(runtime: Runtime) -> None:
+    """**Theorem 70(2)**: the host's cancellation ends the dependent's reload task with a
+    `CancelledError` and hands on to its unload, so the provider must wait through the chain."""
+    log: list[str] = []
+    gate, leave = asyncio.Event(), asyncio.Event()
+    source = row(runtime.root.use(_source, Script(name="source", log=log)))
+    await quiesce(runtime)
+    dependent = row(
+        runtime.root.use(_cancelled, Script(name="dependent", log=log, gate=gate, cells={"leave": leave}))
+    )
+    async with asyncio.timeout(PATIENCE):
+        while tag(dependent) is not FiberState.LOADING:
+            await asyncio.sleep(0)
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+
+    source.retire()
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+    loading = dependent.inertia
+    assert loading is not None
+    loading.cancel()
+    async with asyncio.timeout(PATIENCE):
+        while "dependent:release:begin" not in log:
+            await asyncio.sleep(0)
+    for _ in range(TURNS):
+        await asyncio.sleep(0)
+
+    assert loading.cancelled()
+    assert "source:release" not in log
+
+    leave.set()
+    async with asyncio.timeout(PATIENCE):
+        await runtime.settle()
+
+    assert log.index("dependent:release:end") < log.index("source:release")
+    assert dependent.outcome is None
 
 
 @written(inject=(DB,), name="two_step")

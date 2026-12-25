@@ -66,8 +66,8 @@ from cordis.decisions import (
     resolve,
     target_view,
 )
-from cordis.effects import lifo
-from cordis.engine import execute
+from cordis.effects import unwind
+from cordis.engine import attempt
 from cordis.errors import CordisError
 from cordis.fiber import Fiber
 from cordis.keys import Key, NoTarget, Realm, Uid
@@ -639,13 +639,17 @@ class Runtime:
                 restart = True
                 return
             fiber.committed = view  # Line 14 — committed BEFORE Line 15 runs, in one block
-            raised = await execute(  # Line 15; Line 16 is a no-op (the one accumulator cell)
+            raised = await attempt(  # Line 15; Line 16 is a no-op (the one accumulator cell)
                 fiber.apply,
-                lambda: fiber.target == target,
+                lambda: fiber.target == target and fiber.origin != "iteration",
                 fiber.dispose,
                 epoch=fiber.dispose.epoch,
             )
-            match decide_reload_exit(target=fiber.target, started_against=target, raised=raised is not None):
+            # An effect this episode armed may have raised while it loaded (`Context._failed`).
+            # §4.4: that raise leaves `Reloading` for `Unloading` too, whatever the target view
+            # has done since, and ACTIVE would be a failed fiber no rule could deactivate.
+            failed = raised is not None or fiber.origin == "iteration"
+            match decide_reload_exit(target=fiber.target, started_against=target, raised=failed):
                 case "active":
                     fiber.state = FiberState.ACTIVE  # Line 18
                     held = self._provided_realms(fiber)
@@ -657,7 +661,9 @@ class Runtime:
                     self.notify(fiber.ctx, frozenset(held), binding_test(held))
                     fiber.inertia = None  # Line 20 — AFTER the notify
                 case "chain_unload":
-                    if raised is not None and fiber.outcome is None:
+                    # The first iteration's raise stands. A recovery failure carried from an
+                    # earlier episode does not: left in place it would not withhold re-entry.
+                    if raised is not None and fiber.origin != "iteration":
                         fiber.outcome = raised  # §4.4 Failure: the error, beside the state (R-G)
                         fiber.origin = "iteration"
                     fiber.state = FiberState.UNLOADING  # Line 22
@@ -727,7 +733,7 @@ class Runtime:
         longer says who holds a binding, and there the printed line lets the provider revert
         under a dependent that still names it (Theorem 70): a binding its provider withdrew, one
         Algorithm 7 spliced or whose realm it rewrote first, and a dependent whose transition
-        ended (a `CancelledError` out of its `apply`) by handing on to the next one. Each
+        ended (the host cancelled its load) by handing on to the next one. Each
         relying row is refreshed, since the change that unseated it need not have notified it,
         and its transitions are waited for one at a time: `asyncio.wait` neither raises what a
         transition raised nor cancels it when the waiter is cancelled. A relying row with
@@ -740,7 +746,8 @@ class Runtime:
         UNLOADING and `inertia` set for ever, so `settle()` would never return.
 
         A cancellation of this task is the host's and is re-raised at the end (OD-6); a
-        dependent's is its own. Anything else is recorded as a `"recovery"` outcome, which
+        dependent's is its own, and an inverse's own `CancelledError` is that inverse's
+        failure (`effects.unwind`). Anything else is recorded as a `"recovery"` outcome, which
         `decide_unload_exit` admits back into reload where an iteration failure does not (paper
         line 2909).
 
@@ -784,7 +791,7 @@ class Runtime:
                 # Recorded and **fallen through to Line 26**, never jumped past it.
                 cancelled = cancelled if cancelled is not None else exc
             try:
-                await fiber.dispose.run()  # Line 26 — LIFO, sequential
+                await unwind(fiber.dispose.chain)  # Line 26 — LIFO, sequential
             except asyncio.CancelledError as exc:
                 cancelled = cancelled if cancelled is not None else exc
             except BaseException as exc:  # noqa: BLE001 - §2.9: a bad inverse is an outcome
@@ -823,7 +830,7 @@ class Runtime:
     ) -> asyncio.Task[T]:
         """The one task factory: generic in the result, adding to the owned set.
 
-        `engine.arm` spawns `execute`, whose result is `BaseException | None` and not `None`,
+        `engine.arm` spawns a task whose result is `BaseException | None` and not `None`,
         which is why this is generic. The owned set keeps a strong reference so no transition is
         garbage-collected mid-flight and gives `shutdown` and `idle` something to enumerate.
 
@@ -1030,7 +1037,7 @@ class Runtime:
             await self._settle_within(grace)
         # The root's own unload, counted as a transition: `settle()` waits for it and for what
         # it notifies, and its failure reaches `idle()`.
-        self.spawn_transition(lifo(self._marker.dispose.chain))
+        self.spawn_transition(unwind(self._marker.dispose.chain))
         try:
             await self._settle_within(grace)
         finally:
