@@ -37,6 +37,7 @@ from bh_02_keys import (
 )
 from cordis import Context, Fiber, FiberLike, Inverse, Key, Runtime, UndeclaredAccess, component
 from cordis_helpers import Composition, Row, format_layer, providing, read_layer
+from subagents_cordis_plugin import Hand
 
 type Json = Mapping[str, Any]
 
@@ -1553,6 +1554,15 @@ async def test_what_is_sent_to_a_child_about_to_answer_is_a_message_of_its_own()
     [_, second] = model.requests
     assert (second[-1]["role"], second[-1]["content"]) == ("user", f"{_FROM_PARENT}\n\none more thing")
     await _bounded(rt.shutdown())
+
+
+def test_a_child_s_mail_waits_for_a_call_and_is_not_taken_for_a_message() -> None:
+    """The loop asks `asides` about a message too, `name` "": what `agent_send` left stays for the
+    next call's result, as before."""
+    hand = Hand()
+    assert hand.send("look there")
+    assert hand.aside({"name": "", "input": {}, "result": "", "touched": ()}) == ""
+    assert hand.aside({"name": "python", "input": {}, "result": "", "touched": ()}).endswith("look there")
 
 
 async def test_agent_send_and_agent_stop_name_the_running_children_when_the_name_is_none() -> None:
