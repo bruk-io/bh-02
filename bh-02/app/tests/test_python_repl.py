@@ -826,7 +826,7 @@ async def test_on_linux_a_startup_file_s_functions_are_listed_by_signature_from_
         out = await process.run("show(run('ls'))")
     assert out == (
         f"({person} ran first: functions show(x). {person} findings: show D103, example, no-untyped-def. "
-        ".bh-02/startup.py ran next: functions run(cmd, *, quiet=True). "
+        ".bh-02/startup.py ran next: functions run(cmd, *, quiet=...). "
         ".bh-02/startup.py findings: run D103, example, no-untyped-def; "
         "elsewhere in the file: no-untyped-def)\n'<ls>'"
     ), out
@@ -897,8 +897,8 @@ async def test_on_linux_the_checks_run_in_the_jail_on_a_file_with_findings_and_o
             "show(1)"
         )
     assert out == (
-        f"({person} ran first: functions show(x: int) -> str. "
-        ".bh-02/startup.py ran next: functions run(cmd), go(x: int) -> str, fine() -> None. "
+        f"({person} ran first: functions show(x). "
+        ".bh-02/startup.py ran next: functions run(cmd), go(x), fine(). "
         ".bh-02/startup.py findings: run D415, example, no-untyped-def; go doctest, return-value; "
         "elsewhere in the file: import-not-found)\n"
         "(namespace: + os (module), subprocess (module), sys (module),"

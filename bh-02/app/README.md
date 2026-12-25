@@ -6,7 +6,7 @@ Python, through the tools rows register (the shipped one, `python`, runs in a ja
 process), inside a Textual TUI (`tui:ui`), with every part of the program a plugin that can be
 replaced while it runs. `bh_02` is the shell: `cli.py` (the `bh-02` command), `bootstrap.py`
 (`run()`: read every layer, boot, follow the chat row's `done`, unwind; its own `shell`, `host`
-and `session` rows), `sessions.py` (a session is `$XDG_STATE_HOME/bh-02/sessions/<id>/`, which holds `rows.jsonl`: the rows that
+and `session` rows), `graph.py` (the text of `bh-02 graph`), `sessions.py` (a session is `$XDG_STATE_HOME/bh-02/sessions/<id>/`, which holds `rows.jsonl`: the rows that
 reloaded or failed, which the shell hears and queues to a thread, after a line that marks the run's start),
 `watching.py` and `trajectory.py` with `viewing.py` (`bh-02 watch` and `bh-02 trajectory`, which read a session's files),
 the layer file (`bh-02.toml`) and `testing.py` (fake models). Every capability is a `*-cordis-plugin` workspace member
@@ -19,6 +19,7 @@ uv run bh-02                                       # a new session
 uv run bh-02 --resume [ID]                         # continue this directory's newest session (or ID: all of it, its start, or its last part)
 uv run bh-02 sessions                              # list them
 uv run bh-02 trajectory [ID] [--follow]             # a session laid out in time: replies, steps, calls, sub-agents
+uv run bh-02 [--patch mine.toml] [--no-jail] graph  # the rows, what each provides and injects, what a restart reloads; none started
 uv run bh-02 check-examples FILE...                # a startup file's docstring examples, with no session (exit 1 on a finding)
 uv run bh-02 --no-jail | --model NAME | --patch mine.toml | --trace trace.log
 uv run bh-02 run [--allow-all] [TASK]              # one task with nobody at the keyboard, then exit
@@ -44,6 +45,7 @@ doesn't have gets).
 | `tools` | `agent:tools` | |
 | `ui` | `tui:ui` | `history` (the session's `events.jsonl`) |
 | `chat` | `chat:converse` | |
+| `held-names` | `python:names` | |
 | `python` | `python:tool` | |
 | `runner` | `runner:confined` | `runner:unconfined` with `--no-jail` |
 | `approval` | `runner:approval` | |
