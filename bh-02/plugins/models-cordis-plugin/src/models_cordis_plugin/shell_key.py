@@ -8,10 +8,15 @@ openai provider keeps those for the key's `ttl_ms`, as Claude Code keeps its hel
 error about it names the command, never what it printed. Only the models file may name one (`named`:
 never a layer's `extra`), as only it may name a factory.
 
+The command runs in a session of its own, so it has no controlling terminal: bh-02's is the app's,
+and a command that opens `/dev/tty` is refused there rather than reading the person's typing,
+changing the terminal's modes, or being stopped for it (a stopped child also blocks the event loop on
+macOS, past every deadline). So one that must ask the person something at a terminal gives no key.
+
 A command whose key is not waited for any more (past its deadline, a reply stopped, the row
-leaving) is killed with what it started. It runs under a shell in a process group of its own
-(its session and terminal stay bh-02's), which ends that whole group when it is terminated; so a
-program the command left running after it had itself ended is not reached.
+leaving) is killed with what it started. Its shell leads the session's one process group and ends
+that whole group when it is terminated; so a program the command left running after it had itself
+ended is not reached.
 """
 
 import asyncio
@@ -47,7 +52,7 @@ async def command_key(name: str, command: str, *, deadline: float = _DEADLINE) -
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            process_group=0,
+            start_new_session=True,  # no controlling terminal, and a process group of its own
         )
     except OSError as error:
         raise ModelsError(

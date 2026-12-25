@@ -8,6 +8,10 @@ small shell line printing a stand-in: no real key is ever read.
 import asyncio
 import json
 import os
+import signal
+import subprocess
+import sys
+import textwrap
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -114,6 +118,65 @@ async def test_a_deadline_is_kept_when_the_command_left_a_program_holding_its_ou
     async with asyncio.timeout(4):
         with pytest.raises(ModelsError, match=r"printed no key within 0\.5 s"):
             await command_key("work", "sleep 5 & echo sk", deadline=0.5)
+
+
+# A process of its own with a terminal it controls, as bh-02 has: the session leader takes its stdin
+# as the controlling terminal, asks for one key, and says whether the terminal's modes are as before.
+_UNDER_A_TERMINAL = textwrap.dedent("""
+    import asyncio, fcntl, sys, termios
+    from models_cordis_plugin.shell_key import command_key
+
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    modes = termios.tcgetattr(0)
+    print(asyncio.run(command_key("work", sys.argv[1], deadline=5)))
+    print(termios.tcgetattr(0) == modes)
+""")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stty -echo < /dev/tty; echo sk-kept",  # changes the terminal's modes
+        "head -n 1 /dev/tty; echo sk-kept",  # waits for the person to type
+        "sh -c 'stty -echo < /dev/tty'; echo sk-kept",  # a program it starts does
+    ],
+)
+def test_a_command_that_reaches_for_the_terminal_neither_stops_nor_changes_it(command: str) -> None:
+    """The command has no controlling terminal. In a background group of bh-02's session it was
+    stopped as it touched the terminal (SIGTTIN, SIGTTOU), which no deadline ended: on macOS the
+    event loop then blocked for good waiting on the stopped child."""
+    master, slave = os.openpty()
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-c", _UNDER_A_TERMINAL, command],
+            stdin=slave,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        ) as host:
+            try:
+                printed, _ = host.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                host.kill()  # its session goes with it, and the stopped group is hung up and continued
+                raise
+        assert (host.returncode, printed.decode().split()) == (0, ["sk-kept", "True"])
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+async def test_a_command_with_a_stopped_program_is_killed_at_its_deadline(tmp_path: Path) -> None:
+    """A stopped program runs no handler, so the whole group is killed."""
+    noted = tmp_path / "pid"
+    command = f"sleep 30 & kill -STOP $!; echo $! > {noted}; wait"
+    try:
+        async with asyncio.timeout(4):
+            with pytest.raises(ModelsError, match=r"printed no key within 0\.5 s"):
+                await command_key("work", command, deadline=0.5)
+        await _gone(int(noted.read_text()))
+    finally:
+        if noted.exists() and _running(pid := int(noted.read_text())):
+            os.kill(pid, signal.SIGKILL)
 
 
 def _named(base_url: str, command: str, ttl_ms: int | None = None) -> Named:
