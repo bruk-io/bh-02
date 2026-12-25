@@ -24,7 +24,7 @@ provider that caches in blocks and so reads a little less than all of it. The fi
 conversation cannot break, and neither can one whose previous step was left out (below). A break is
 then sorted by the gap from the previous step's end (its `at` plus `took`) to this step's `at`:
 
-- an expiry, when the gap is longer than `--ttl`: the cache had lapsed;
+- an expiry, when the gap is longer than the cache's lifetime (below): the cache had lapsed;
 - inside the lifetime otherwise: the prefix changed. Its cause is the nearest thing between the two
   steps that changes the prefix, searched back from the step: a `settings` change on the step (a
   model switch), a `tools` entry, a `system` entry (a prompt edit, or a whole new prompt), a /compact
@@ -34,12 +34,18 @@ then sorted by the gap from the previous step's end (its `at` plus `took`) to th
 
 A conversation is one transcript file; `/compact` keeps the old one as `transcript.jsonl.bak` (then
 `.bak.2`, ...), ordered as `bh_02/trajectory.py` orders them (by first `at`, else modification time).
-The step after a /compact seed is compared with the last step before it, so the cost of compacting
-shows as a break caused by the seed. The first step of a file with no seed (after /clear) starts a new
-conversation. A step with no `usage`, or a `partial` one (its output count never arrived), is left out
-of every figure and counted as left out; the step after it cannot be judged.
+A /compact seed is two entries: what the conversation carries on from, then the summary step's record
+(with the same `at`), whose request read the old conversation. The step after the seed is compared
+with that summary step, so the cost of compacting shows as a break caused by the seed. The first step
+of a file with no seed (after /clear) starts a new conversation. A step with no `usage`, or a
+`partial` one (its output count never arrived), is left out of every figure and counted as left out;
+the step after it cannot be judged.
 
-The cache lifetime (`--ttl SECONDS`, default 3600). Claude Code's documentation
+The cache lifetime. A step whose usage says how many of its cache writes were 1-hour entries
+(`cache_creation_1h_input_tokens`, which the claude-code provider records when the API reports the
+split) settles it for the steps after it: an hour when at least half of what it wrote was 1-hour, else
+five minutes. A step that wrote nothing leaves the lifetime as it was. Until a step has said, and in
+transcripts with no split, it is `--ttl SECONDS` (default 3600). Claude Code's documentation
 (https://code.claude.com/docs/en/prompt-caching, "Which TTL each request gets", read 2026-12-24)
 says it depends on how the CLI is billed, for the main conversation and Agent SDK turns:
 - one hour on a Claude subscription within the plan's included usage: the default here, since that is
@@ -47,22 +53,22 @@ says it depends on how the CLI is billed, for the main conversation and Agent SD
 - five minutes with an API key (`auth = "api-key"`), with usage credits past the plan's limit, or with
   a cloud provider: judge those sessions with `--ttl 300`. A gateway endpoint (`base_url` with a `key`
   of `cmd` or `op`) gives the CLI an API key from a helper, so take `--ttl 300` there too.
-The transcripts don't record which of these a step was, so one value judges them all. bh-02's
-requests, a sub-agent's included, come from the Agent SDK; the documentation's five minutes for
+`--ttl` is one value for every step that records no split. bh-02's requests, a sub-agent's included, come from the Agent SDK; the documentation's five minutes for
 subagents is for those Claude Code spawns itself, which bh-02 gives no tool to do.
 - The provider (`claude_code/`) sets nothing that chooses a lifetime, and `detach.py` drops every
   `ANTHROPIC_*` and `CLAUDE_*` variable but the ones it keeps, so `CLAUDE_CODE_PROMPT_CACHE_TTL`
   never reaches the CLI. `ENABLE_PROMPT_CACHING_1H` and `FORCE_PROMPT_CACHING_5M` are neither, so
-  one set in bh-02's environment does reach it and changes the lifetime: pass the matching `--ttl`.
-- bh-02's `cost_usd` prices every cache write at 1.25x input, the five-minute price
-  (`claude_code/stream.py`), so on a one-hour cache the costs here are below the API's list price.
+  one set in bh-02's environment does reach it and changes the lifetime: for steps that record no
+  split, pass the matching `--ttl`.
+- `cost_usd` prices a 5-minute cache write at 1.25x input and a 1-hour one at 2x
+  (`claude_code/stream.py`); a step recorded without the split was priced at 1.25x throughout.
 - The OpenAI-compatible provider (`openai/wire.py`) fills only cache read and its lifetime is its
   server's choosing. A cache read refreshes the lifetime, so the gap is taken from the previous
   step's end.
 - One step can hold several API requests. The CLI closes a stream that stalled or dropped and
   streams it again (`claude_code/provider.py:29-31`, `claude_code/stream.py:13-17`), and one it
   could not stream is asked for again without streaming and arrives whole (`provider.py:25-27`,
-  `stream.py:154-159`, though `credential.py:51-52` turns that fallback off); the step's usage is
+  `stream.py:173-177`, though `credential.py:51-52` turns that fallback off); the step's usage is
   summed over its parts. A break between those requests is invisible here: the step shows one
   usage, and a retry's cache read may be above or below what the first request read.
 
@@ -86,6 +92,7 @@ type Message = Mapping[str, Any]
 TRANSCRIPT = "transcript.jsonl"
 _FILE = re.compile(re.escape(TRANSCRIPT) + r"(?:\.bak(?:\.([0-9]+))?)?")
 _NONE_FOUND = "none found (the provider?)"
+_SEED = "seed (/compact)"
 _UNKNOWN = "?"
 
 
@@ -99,6 +106,7 @@ class Step:
     input: int
     read: int
     written: int
+    written_1h: int | None  # of `written`, the 1-hour entries; None when the usage does not say
     output: int
     cost: float | None
 
@@ -116,6 +124,7 @@ class Break:
     cause: str | None  # for "inside" only
     read: int
     previous_input: int
+    ttl: float  # the cache lifetime the gap was judged against
 
 
 @dataclass(slots=True)
@@ -176,12 +185,21 @@ def _step(record: object, fallback: str) -> Step | None:
         input=total,
         read=read,
         written=written,
+        written_1h=None if _WRITTEN_1H not in usage else _count(usage, _WRITTEN_1H),
         output=output,
         cost=float(cost) if isinstance(cost, int | float) and not isinstance(cost, bool) else None,
     )
 
 
+_WRITTEN_1H = "cache_creation_1h_input_tokens"
 _KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+
+
+def _lifetime(step: Step, before: float) -> float:
+    """The lifetime of the cache once `step` has run: what its writes say, else `before`."""
+    if step.written_1h is None or not step.written:
+        return before
+    return 3600.0 if 2 * step.written_1h >= step.written else 300.0
 
 
 def _differs(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
@@ -219,9 +237,11 @@ def judged(
     previous: Step | None = None
     events: list[str] = []  # what changed the prefix since `previous`, oldest first
     last_settings: Mapping[str, Any] | None = None
+    lifetime = ttl
+    seeding: object = None  # the `at` of a /compact seed whose summary step comes next
     for number, entries in enumerate(files):
         if number and not any(e.get("role") == "user" and "seed" in e for e in entries):
-            previous, events, last_settings = None, [], None  # a new conversation (/clear)
+            previous, events, last_settings, lifetime = None, [], None, ttl  # a new conversation (/clear)
         for entry in entries:
             role = entry.get("role")
             if role == "system":
@@ -229,13 +249,19 @@ def judged(
             elif role == "tools":
                 events.append(_tools_event(entry))
             elif role == "user" and "seed" in entry:
-                events.append("seed (/compact)")
+                events.append(_SEED)
+                seeding = entry.get("at")
             elif role == "assistant":
                 record = entry.get("step")
+                # the seed's second entry, the summary step: the seed changes what follows it
+                summary = seeding is not None and isinstance(record, dict) and record.get("at") == seeding
+                seeding = None
+                if summary:
+                    events.remove(_SEED)
                 step = _step(record, _UNKNOWN)
                 if step is None:
                     unit.left_out.append(_model_of(record) if isinstance(record, dict) else _UNKNOWN)
-                    previous, events = None, []
+                    previous, events = None, [_SEED] if summary else []
                     continue
                 settings = record.get("settings") if isinstance(record, dict) else None
                 changed = None
@@ -244,9 +270,10 @@ def judged(
                         changed = f"settings changed ({_differs(last_settings, settings)})"
                     last_settings = settings
                 if previous is not None and previous.input > 0 and step.read < threshold * previous.input:
-                    unit.breaks.append(_break(unit, previous, step, changed, events, runs, ttl))
+                    unit.breaks.append(_break(unit, previous, step, changed, events, runs, lifetime))
                 unit.steps.append(step)
-                previous, events = step, []
+                lifetime = _lifetime(step, lifetime)
+                previous, events = step, [_SEED] if summary else []
 
 
 def _break(
@@ -264,7 +291,8 @@ def _break(
         if changed is not None:
             cause = changed
         elif events:
-            cause = events[-1]
+            # after a seed, the prompt and tools told are the new conversation's beginning
+            cause = _SEED if _SEED in events else events[-1]
         elif any(previous.at < run <= step.at for run in runs):
             cause = "resume (a run of bh-02 began between the steps)"
         else:
@@ -279,6 +307,7 @@ def _break(
         cause=cause,
         read=step.read,
         previous_input=previous.input,
+        ttl=ttl,
     )
 
 
@@ -410,6 +439,7 @@ def _break_json(b: Break) -> dict[str, Any]:
         "model": b.model,
         "gap_seconds": round(b.gap, 3),
         "kind": b.kind,
+        "ttl_seconds": b.ttl,
         "cause": b.cause,
         "cache_read_input_tokens": b.read,
         "previous_input_tokens": b.previous_input,
@@ -480,7 +510,7 @@ _HEADER = (
 
 def _text(data: Mapping[str, Any], examples: int) -> str:
     lines = [
-        f"cache lifetime {data['ttl_seconds']:g}s, a break is a cache read under "
+        f"cache lifetime {data['ttl_seconds']:g}s where a step records none, a break is a cache read under "
         f"{100 * data['threshold']:g}% of the previous step's input; 'out' is steps left out "
         "(no usage, or partial)",
         "",
