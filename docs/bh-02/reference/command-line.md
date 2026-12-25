@@ -1,8 +1,8 @@
 # Command line
 
-`bh-02` starts a session in the current directory. Its subcommands list sessions, print one laid out in
-time, follow a sub-agent's event log and check a startup file's docstrings. Each block below is the command's own
-`--help`.
+`bh-02` starts a session in the current directory. Its subcommands run one task with nobody at the
+keyboard, list sessions, print one laid out in time, follow a sub-agent's event log and check a
+startup file's docstrings. Each block below is the command's own `--help`.
 
 ## `bh-02`
 
@@ -34,6 +34,7 @@ Options:
 
 Commands:
   check-examples  Check the docstrings of the functions and classes...
+  run             Run TASK with nobody at the keyboard, and exit: TASK,...
   sessions        List this directory's sessions, newest first: each...
   trajectory      Print a session laid out in time, read-only: each...
   watch           Follow one sub-agent's event log, read-only: SESSION is...
@@ -57,6 +58,41 @@ When you leave, bh-02 prints the session's id and the command that continues it,
 The app owns the terminal while it runs, so nothing else writes there: `--trace` appends to a
 file, a layer file that could not be reloaded is reported after the app exits, and the Python
 process's and brig's children write their stderr to files.
+
+## `bh-02 run`
+
+```text
+Usage: bh-02 run [OPTIONS] [TASK]
+
+  Run TASK with nobody at the keyboard, and exit: TASK, or all of standard
+  input without it.
+
+  The model works until it answers. Standard output gets the answer and
+  nothing else; standard error gets the rest. Without --allow-all, whatever
+  bh-02 would have asked you about is refused, the model is told, and what was
+  refused is listed at the end. The exit status is 0 when the model answered.
+  It is a session like any other. The group's options come before `run`:
+  `bh-02 --no-jail run "..."`.
+
+Options:
+  --allow-all  Answer yes to everything bh-02 would ask about: each input and
+               tool call the jail does not cover, each extension to load, a
+               sub-agent's included. With --no-jail, the model's code then
+               runs with your own permissions and nothing is asked.
+  --help       Show this message and exit.
+```
+
+- The task is the argument, or else all of standard input, and goes to the model as written: a line
+  starting `/` or `!` runs no command. No argument with a terminal on standard input, an empty task
+  or bytes that are not UTF-8 are a usage error, said before a session is made.
+- Standard output gets the text of the step that answered and nothing else; a run with no answer
+  writes nothing there. Standard error gets a line for each call, notes, failures, what was refused
+  and the line that says how to resume the session.
+- It waits for every sub-agent to end before it exits, background ones included.
+- `bh-02 --resume run "..."` carries on this directory's newest session; `--allow-all` is not saved
+  with a session, so give it again.
+- **`--no-jail --allow-all` runs the model's code with your own permissions and nothing asked**
+  ([With nobody at the keyboard](../how-it-works/jail-and-approval.md#with-nobody-at-the-keyboard-bh-02-run)).
 
 ## `bh-02 sessions`
 
@@ -225,9 +261,10 @@ block that does not parse, or has no blank line before it).
 
 | Code | When |
 |---|---|
-| `0` | the session ended normally, or a subcommand did its job (`check-examples`: no finding) |
-| `1` | a layer file can't be read, names old rows or has a row with no `use`, the session `--resume` names is held by another bh-02, the composition could not start, or the session ended with an error. bh-02 says why in one line, starting `error:`. |
-| `2` | a usage error: an unknown option, a `--patch` file that doesn't exist, a `--resume` that matches no session or more than one. For `check-examples`, also a file it can't check (not readable, not Python): it exits `1` only for a finding. |
+| `0` | the session ended normally, or a subcommand did its job (`check-examples`: no finding; `run`: the model answered) |
+| `1` | a layer file can't be read, names old rows or has a row with no `use`, the session `--resume` names is held by another bh-02, the composition could not start, or the session ended with an error, which for `run` includes a reply that did not end in an answer. bh-02 says why in one line, starting `error:`. |
+| `2` | a usage error: an unknown option, a `--patch` file that doesn't exist, a `--resume` that matches no session or more than one. For `check-examples`, also a file it can't check (not readable, not Python): it exits `1` only for a finding. For `run`, also no task, an empty one or one that is not UTF-8. |
+| `130`, `143` | `run` only: Ctrl-C (`130`) or SIGTERM (`143`) ended it before it was done. The rows unwind as they do on any exit. |
 
 ## Environment
 

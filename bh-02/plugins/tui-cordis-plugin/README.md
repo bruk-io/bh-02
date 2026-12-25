@@ -20,6 +20,30 @@ the shapes are in `../../CONTRACTS.md`.
 - **`wiring.py`**: the rows. `tui:ui` depends on its config alone, so no reload elsewhere
   restarts the app and loses the chat view.
 
+## With nobody at the keyboard
+
+`bh-02 run` puts `tui:headless` where the `ui` row is, and `tui:headless_agents` in a row of its
+own. They are here, not in the app, because this package may already touch the terminal and owns
+the session's history file, so a resumed session draws the headless conversation.
+
+- **`tui:headless`** binds `input`, `output` and `frame` with no app. Its config is the `task`,
+  `allow` (a function: whether every question is answered yes) and `history`. `allow` must be
+  callable, which no TOML value is, so no layer or `--patch` file turns the allowance on, even one
+  naming this component in a row of its own.
+- **`input.read()`** gives the task once, after `loader.settle()`: sent at once, an extension's
+  tools are not yet registered and are missing from the whole run. Read again, the reply is over: it
+  waits for the sub-agents, lists what was refused, and returns None if the reply ended `answered`,
+  else raises a recoverable failure, which is the command's exit status.
+- **`output`** writes the text of the step that answered to standard output, and everything else
+  to standard error. `confirm()` is the one place a headless run's policy is: it returns what
+  `allow` says and keeps what it refused. The askers and the `approval` rule do not change.
+  **With `bh-02 --no-jail run --allow-all` it answers yes to everything, so the model's code runs
+  with the person's permissions and nothing asked.** The list of what was refused is written when
+  the run ends, however it ends short of the process being killed.
+- **`frame`** shows nothing; it holds the `roster` that `tui:headless_agents` hands it. That is a
+  row apart because the agents row depends on `output`, so the headless row can't depend on
+  `roster`.
+
 **The app owns the terminal.** A child process that inherits fd 2 paints over it, so every
 child's stderr goes to a file (the Python process's and brig's do) or is captured (`!COMMAND`'s,
 the commands plugin's), `--trace` takes a file, and anything the shell must say waits until the
