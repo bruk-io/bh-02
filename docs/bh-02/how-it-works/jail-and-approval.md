@@ -63,12 +63,41 @@ directory, the paths it imports from) or what could run code later; reads of eve
 credentials; no network; a scrubbed environment. [The jail](../using/jail.md) lists it as you meet
 it.
 
-brig's bubblewrap jail enforces it on Linux (by allowlist: the system, the interpreter, the project;
-nothing else exists). brig has no jail for macOS yet, so the confined runner refuses there.
+brig's bubblewrap jail enforces it on Linux (by allowlist: the system, bh-02's interpreter, the
+project and the Python its [`.venv`](#the-projects-venv) names; nothing else exists). brig has no jail for macOS yet, so the confined runner refuses there.
 
 brig grades every part of what it enforces (`enforced`, `best_effort`, `cooperative`,
 `unenforced`) by what the stack can deliver, and the status bar's `jail` field (the `grades`
 row) shows those grades. A jail that enforced less than asked would say so.
+
+## The project's `.venv`
+
+The REPL runs on the project's `.venv` when it can use it
+([The python tool](python-tool.md#which-python-it-runs-on)). The confined runner treats that
+directory alike for every program it starts:
+
+- **It is read-only.** Nothing inside `.venv` can be created, changed, renamed or removed, nor
+  `.venv` itself renamed, whatever the runner row's `write` and `allow` say. So an input cannot
+  plant code there that a later start would run.
+- **The Python it names is readable, and only that.** A program on the `.venv`'s interpreter reads
+  the `.venv` and the Python installation its `bin/python` leads to, by each name the way there
+  uses. An installation that is the home directory or holds it, or lies under a credential or
+  bh-02's state, is refused, and one under the project is made read-only. A link that sits directly in a directory an input may
+  write is not held.
+
+Where read-only does not hold:
+
+- **Without a jail** (`--no-jail`, `runner:unconfined`) nothing is read-only. The `.venv`'s
+  interpreter and `.pth` files run as the Python process starts, unasked, with your permissions.
+- **With no `.venv`, or one that is a link.** The jail holds no absent path (that would make a
+  `.venv` nobody asked for) and cannot hold a link in place. An input can then make a `.venv`, or put
+  one of its own where the link was, and a later start runs on it: jailed, with no more than an input
+  already has; under `--no-jail`, on your machine.
+
+A `uv sync` on the host that only installs or removes packages leaves a running jail as it is. One
+that rebuilds `.venv`, as for another Python version, replaces what the jail holds, so the jail
+[ends](#when-the-jail-ends); the next input starts a new one on the new `.venv`, without the earlier
+variables, and says why.
 
 ## The credential never gets in
 

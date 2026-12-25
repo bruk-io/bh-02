@@ -19,7 +19,6 @@ from runner_cordis_plugin.jail import (
 from runner_cordis_plugin.mounts import mountable, notice_for, released_for, tripwired
 from runner_cordis_plugin.policy import (
     BASELINE_ENV,
-    CREDENTIALS,
     SELF_MODIFYING,
     BrigConfig,
     Policy,
@@ -43,7 +42,6 @@ __all__ = [
     "EGRESS",
     "HOST_UNDO",
     "PLANNED",
-    "CREDENTIALS",
     "SELF_MODIFYING",
     "SYSTEM_READABLE",
     "UNENFORCED",

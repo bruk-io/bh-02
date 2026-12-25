@@ -19,6 +19,40 @@ The model is told to work in Python rather than through a shell, to capture a pr
 (output that isn't captured never reaches it), to give a program a timeout, and to reuse what
 the REPL holds before computing it again.
 
+## Which Python it runs on
+
+The process runs on the project's own Python when the project has a `.venv` at its root that bh-02
+can use: `sys.prefix` is that `.venv`, what is installed there imports, and the project's root is
+last on the import path, so the project's modules and packages import too and none shadows the
+standard library or an installed package. A `src/` layout imports when the project is installed in
+its `.venv` (`uv sync`). Otherwise the process runs on bh-02's own Python, with its import path,
+which holds nothing of the project's. The choice is made again at each start.
+
+bh-02 does not use a `.venv` whose Python is older than 3.12, whose interpreter leads to no file or
+to something that is no Python installation, that is itself a link, or whose installation is one a
+jail must not read (the home directory, a credential, bh-02's state) or the project itself. Only the
+root's `.venv` counts: not `VIRTUAL_ENV`, an activated environment, or one in a parent directory.
+When a worker will not start on a `.venv` that looked usable, one is started on bh-02's Python. bh-02
+never creates a `.venv` and never changes one.
+
+The first output of every start says which Python it is, by path and version, and why it is not the
+project's when it is not:
+
+```text
+(inputs run on the project's .venv, Python 3.12.11 at /work/app/.venv/bin/python; the person adds a dependency with `uv add` outside the jail, then `/restart python`)
+(there is no .venv at the project's root, so inputs run on bh-02's own Python 3.15.0 at /opt/bh-02/.venv/bin/python)
+```
+
+Dependencies are yours to add: run `uv add` outside bh-02's jail, then `/restart python`. An edit
+does not reload a module an input has imported. A program of the project's environment is run as
+`sys.executable -m NAME`, since bh-02 changes no environment variable and the `.venv`'s commands are
+not on `PATH`.
+
+**Without a jail** (`--no-jail`), a `.venv`'s interpreter, its `.pth` files and any `sitecustomize`
+run as the process starts, with your permissions, before you are asked about anything. A repository
+you cloned can ship a `.venv`: look before you run bh-02 in it unjailed. What the jail keeps of a
+`.venv` is under [The jail and approval](jail-and-approval.md#the-projects-venv).
+
 ## What comes back
 
 What comes back is what the input printed, and the value of its last expression (a large one is
@@ -181,13 +215,20 @@ sees the detail by running the tool in an input, which its prompt tells it how t
 findings are yours, since the model can't edit it. Ruff calls a name with a leading underscore
 private even when `__all__` names it, so there such a function misses `example` alone.
 
-**What mypy can import is what the REPL can.** The REPL is `python -I`, so it imports from bh-02's
-own environment and nothing in the project: not the working directory, not the startup file's
-directory. mypy runs as the same interpreter, with `-I`, over a copy of the file's text alone in a
-directory of its own (under the jail's scratch directory, removed after), with no `MYPY*` variable in
+**What mypy searches.** The checks are bh-02's: ruff and mypy run under bh-02's interpreter, which a
+`.venv` need not have either of. With no `.venv`, the REPL is `python -I` on that same interpreter,
+so it imports from bh-02's own environment and nothing in the project: not the working directory,
+not the startup file's directory. On a `.venv`, mypy is given `--python-executable` with the
+`.venv`'s interpreter, so what the project has installed is found. It does not search the project's
+root, which the REPL's path ends with: an import of a module there that is not installed in the
+`.venv` works and is still an `import-not-found`, as an editable install through an import hook may
+be. mypy runs with `-I` over a copy of the file's text alone in a directory of its own (under the jail's scratch directory, removed after), with no `MYPY*` variable in
 its environment (a startup file runs in the Python process and could set `MYPYPATH` or
-`MYPY_CACHE_DIR`). So a module beside the startup file or in the project is an `import-not-found`,
-as the REPL can't import it either, and a package bh-02 depends on is found. A `sys.path.insert` in
+`MYPY_CACHE_DIR`). So a module beside the startup file is an `import-not-found`, as the REPL can't
+import it either; and with no `.venv` a package bh-02 depends on is found. A startup file that
+imports what the Python it runs on lacks fails as any other, under the line that names that Python:
+bh-02 adds nothing of its own to a `.venv`'s path, so a file of yours that used one of bh-02's
+packages fails in a project whose `.venv` has not got it. A `sys.path.insert` in
 the file is invisible to mypy: mark such an import `# type: ignore[import-not-found]`. A package that
 is installed but ships no types is an `import-untyped`, which `--strict` counts.
 
@@ -281,7 +322,9 @@ program the input runs opens are not heard, since that happens in another proces
 
 ## The process itself
 
-The Python process is `worker.py`, run as `python -I worker.py SOCKET` inside the jail. It uses
+The Python process is `worker.py`, run as `python -I worker.py SOCKET` inside the jail, `python`
+being the project's `.venv`'s or bh-02's ([above](#which-python-it-runs-on)). It runs on Python 3.12
+or newer. It uses
 the standard library only, so nothing of bh-02's own crosses into the jail with it. Its one
 channel is a Unix socket that carries an input in and its output back. The `python` row
 (`python:tool`) is bh-02's end of it: it starts the process through the runner, sends each input,
