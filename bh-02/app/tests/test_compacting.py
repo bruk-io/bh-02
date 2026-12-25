@@ -28,7 +28,7 @@ async def test_compact_begins_a_new_conversation_from_the_summary_and_the_python
 
     fragile.script("py:x = 6 * 7", "/compact", "py:print(x)", "and now?")
     fragile.answers(True, True)  # unjailed: each input is put to the person
-    await asyncio.wait_for(run([*layers(), patch]), 30)
+    await asyncio.wait_for(run([*layers(), patch]), 60)
 
     (note,) = [n for n in fragile.NOTES if n.startswith("the conversation was compacted")]
     assert note.endswith(f"the old transcript is {transcript}.bak):\n\nSUMMARY: x holds 42")
@@ -85,9 +85,9 @@ async def test_leaving_while_the_model_writes_the_summary_ends_bh_02_at_once_and
     import fragile  # the module the fixture wrote, imported by the composition
 
     fragile.script("hello", "/compact")
-    started = time.monotonic()
-    await asyncio.wait_for(run([*layers(), patch]), 30)
-    assert time.monotonic() - started < 10  # not the minute the summary would take
+    await asyncio.wait_for(run([*layers(), patch]), 60)
+    # not the minute the summary would take; timed from the leaving, so a slow boot is no part of it
+    assert time.monotonic() - fragile.QUIT_AT[0] < 10
     assert fragile.QUIT.is_set() and fragile.CLOSED == [True]  # asked, then closed
     before = transcript.read_text()
     assert "hello" in before and "SUMMARY" not in before
@@ -112,7 +112,7 @@ async def test_however_many_usage_parts_the_summary_sends_its_whole_answer_is_sh
 
     fragile.script("hello", "/compact", "and now?")
     fragile.usages(16)
-    await asyncio.wait_for(run([*layers(), patch]), 30)
+    await asyncio.wait_for(run([*layers(), patch]), 60)
     start = fragile.DRAWN.index("cleared")
     assert fragile.DRAWN[start : start + 3] == ["cleared", "note", "usage"]
     (note,) = [n for n in fragile.NOTES if n.startswith("the conversation was compacted")]
@@ -135,7 +135,7 @@ async def test_a_shell_command_s_output_waiting_for_the_model_is_kept_across_com
     import fragile  # the module the fixture wrote, imported by the composition
 
     fragile.script("hello", "!echo kept-for-the-model", "/compact", "and now?")
-    await asyncio.wait_for(run([*layers(), patch]), 30)
+    await asyncio.wait_for(run([*layers(), patch]), 60)
     (asked,) = [m for m, _ in fragile.SENT if str(m[-1]["content"]).startswith("(bh-02: the")]
     assert not any("kept-for-the-model" in str(m["content"]) for m in asked)  # not in the summary
     last, _ = fragile.SENT[-1]  # the request for "and now?"

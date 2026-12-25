@@ -30,6 +30,7 @@ ONE_REPLY = (
 PLUGIN = '''
 import asyncio
 import threading
+import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -593,6 +594,8 @@ def compacting_model(ctx: Context, config: object) -> None:
 
 # Set once the slow summarising model is asked for a summary: the person leaves then.
 QUIT = asyncio.Event()
+# When they left, by time.monotonic().
+QUIT_AT: list[float] = []
 # Set when the slow summarising model's summary step is closed.
 CLOSED: list[bool] = []
 
@@ -603,6 +606,7 @@ class SlowSummary(Compacting):
 
     async def complete(self, messages: Any, tools: Any) -> AsyncIterator[dict[str, Any]]:
         if str(messages[-1]["content"]).startswith("(bh-02: the person asked to compact"):
+            QUIT_AT.append(time.monotonic())
             QUIT.set()
             try:
                 await asyncio.sleep(60)

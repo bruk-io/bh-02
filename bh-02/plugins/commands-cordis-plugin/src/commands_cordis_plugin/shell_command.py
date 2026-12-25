@@ -162,17 +162,30 @@ async def run_command(command: str, config: ShellCommandConfig, withheld: Collec
     """Run `command` as the person (the module's docstring says how) and wait for it to end, at
     most `config.timeout` seconds, without the variables in `withheld` (`environment`). Raises
     OSError when it can't start (no such shell or `cwd`)."""
-    process = await asyncio.create_subprocess_exec(
-        config.shell or os.environ.get("SHELL") or "/bin/sh",
-        "-c",
-        command,
-        cwd=config.cwd,
-        env=environment(os.environ, withheld),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
+    starting = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(
+            config.shell or os.environ.get("SHELL") or "/bin/sh",
+            "-c",
+            command,
+            cwd=config.cwd,
+            env=environment(os.environ, withheld),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
     )
+    try:
+        process = await asyncio.shield(starting)
+    except asyncio.CancelledError:
+        # cancelled before the start returned, when the command may already run: cancelling the
+        # start itself would kill the shell alone and leave what it has started
+        ending = asyncio.ensure_future(_end_once_started(starting))
+        while not ending.done():  # cancelled again: the start and the ending still run to their end
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({ending})
+        ending.result()
+        raise
     output = _Output()
     reading = asyncio.ensure_future(output.read(process.stdout))
     stopped = False
@@ -192,6 +205,12 @@ async def run_command(command: str, config: ShellCommandConfig, withheld: Collec
         reading.cancel()
         await asyncio.gather(reading, return_exceptions=True)
     return Ran(command, output.text(), None if stopped else process.returncode)
+
+
+async def _end_once_started(starting: asyncio.Future[asyncio.subprocess.Process]) -> None:
+    """End the command `starting` starts, once it has; one that can't start needs no ending."""
+    with contextlib.suppress(OSError):
+        await _end(await starting)
 
 
 async def _exited(process: asyncio.subprocess.Process) -> None:
