@@ -53,6 +53,13 @@ def test_a_file_opened_brings_its_memory_once(tmp_path: Path) -> None:
     assert "Use the pool." in told({"touched": (str(root / "src/db/models.py"),)})
 
 
+def test_it_says_nothing_of_the_person_s_message(tmp_path: Path) -> None:
+    """The loop asks every `asides` function about the person's message too, with nothing touched."""
+    told, root = _project(tmp_path)
+    _write(root / "src/db/CLAUDE.md", "Use the session.")
+    assert told({"name": "", "input": {}, "result": "", "touched": ()}) == ""
+
+
 def test_a_memory_file_the_model_opened_itself_is_not_told_after(tmp_path: Path) -> None:
     """Claude Code does not load a subdirectory's CLAUDE.md its own tools read: it is in the
     conversation already."""

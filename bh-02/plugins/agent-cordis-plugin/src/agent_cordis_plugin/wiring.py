@@ -183,9 +183,9 @@ def system(ctx: Context, config: object) -> None:
 def asides(ctx: Context, config: object) -> None:
     """Fills an `asides` row: `use = "agent:asides"`. A broker (CONTRACTS.md: asides): a row
     with something to tell the model beside a call's result yields `asides.add(fn)`, and the
-    loop calls each `fn({"name", "input", "result", "touched"}) -> str` after every call it runs,
-    on `executor`. Each adds an aside or says nothing ('' ); none changes the result, so they
-    compose in any order."""
+    loop calls each `fn({"name", "input", "result", "touched"}) -> str` on `executor`, after every
+    call it runs and before the model is asked about a message of the person's (`name` ""). Each
+    adds an aside or says nothing (''); none changes the result, so they compose in any order."""
     ctx.set(ASIDES, Hooks[Aside]())
 
 
