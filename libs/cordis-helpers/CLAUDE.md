@@ -9,6 +9,8 @@ is where things go and what the gate holds.
 - `src/cordis_helpers/jobs.py`: `held`, the inverse of a context manager a row holds;
   `while_up`, the inverse of a task a row keeps running; and `perform` and `Job`, a row's queue of
   its own work (bh-02's `jobs` row runs the restarts commands ask for through one).
+- `src/cordis_helpers/allowance.py`: `Allowance`, seconds of work that can be paused and held,
+  and the context they travel in: `under`, `paused`, `clear` and `without_allowances`.
 - `src/cordis_helpers/contracts.py`: `require` and `configured`, a component's checks of the
   value under a key and of its configuration, with the messages a person reads.
 - `src/cordis_helpers/layers.py`: TOML layers, patched by row id, composed into

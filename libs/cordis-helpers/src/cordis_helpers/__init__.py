@@ -1,5 +1,6 @@
 """Conveniences for cordis plugins. This module only re-exports."""
 
+from cordis_helpers.allowance import Allowance, clear, paused, under, without_allowances
 from cordis_helpers.contracts import configured, require
 from cordis_helpers.hosting import (
     Composition,
@@ -18,6 +19,7 @@ from cordis_helpers.registry import Hooks, Registry
 from cordis_helpers.rows import dismiss, mounted, providing, waiting_on
 
 __all__ = [
+    "Allowance",
     "Composition",
     "Hooks",
     "Job",
@@ -29,6 +31,7 @@ __all__ = [
     "Row",
     "Unresolved",
     "Watched",
+    "clear",
     "compose",
     "configured",
     "describe",
@@ -39,13 +42,16 @@ __all__ = [
     "lost",
     "mounted",
     "parse_layer",
+    "paused",
     "perform",
     "providing",
     "read_layer",
     "require",
     "resolve",
     "scan",
+    "under",
     "unsatisfiable",
     "waiting_on",
     "while_up",
+    "without_allowances",
 ]
