@@ -90,7 +90,13 @@ class Recoverable(Protocol):
 
 
 async def converse(
-    loop: Loop, input: Input, output: Output, commands: Commands | None = None, jobs: Jobs | None = None
+    loop: Loop,
+    input: Input,
+    output: Output,
+    commands: Commands | None = None,
+    jobs: Jobs | None = None,
+    *,
+    verbatim: bool = False,
 ) -> None:
     """Read a message, show the streamed reply, repeat until there is no more input.
 
@@ -102,6 +108,9 @@ async def converse(
     taken and put in front of the person's next message (`_told`), so the model reads it with
     that and never during a reply. The loop is given that one message to read, and apart from it
     what the person typed (`typed`, the line alone), which is what its `prefaces` are asked about.
+
+    With `verbatim`, every line is the model's: `commands.claims` is never asked, so a line
+    starting `/` or `!` runs nothing (a headless run's task, which may be text piped in).
 
     Before each read it waits until no restart a command queued is pending (`jobs.settled`): a
     restart of the loop (`/clear`, `/compact`, `/model NAME`, `/restart loop`) reloads this row,
@@ -118,7 +127,7 @@ async def converse(
             return
         if not message.strip():
             continue
-        if commands is not None and commands.claims(message):
+        if not verbatim and commands is not None and commands.claims(message):
             answer = await _unless_closed(commands.run(message), input)
             if answer is not None:
                 await output.show(_each(_answered(answer)))
