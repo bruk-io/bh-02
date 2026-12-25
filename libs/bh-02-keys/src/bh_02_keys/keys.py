@@ -35,6 +35,8 @@ __all__ = [
     "MODEL",
     "MODELS",
     "OUTPUT",
+    "PREFACES",
+    "RECALL_CHOOSER",
     "ROSTER",
     "RUNNER",
     "SESSION",
@@ -60,12 +62,14 @@ OUTPUT: Key[Any] = Key("output")
 DONE: Key[Any] = Key("done")
 JOBS: Key[Any] = Key("jobs")
 MEMORY: Key[Any] = Key("memory")
+RECALL_CHOOSER: Key[Any] = Key("recall-chooser")
 ASKER: Key[Any] = Key("asker")
 ROSTER: Key[Any] = Key("roster")
 
 TOOLS: Key[Any] = Key("tools", commutative=True)
 SYSTEM: Key[Any] = Key("system", commutative=True)
 ASIDES: Key[Any] = Key("asides", commutative=True)
+PREFACES: Key[Any] = Key("prefaces", commutative=True)
 CARRIED: Key[Any] = Key("carried", commutative=True)
 ACCESS: Key[Any] = Key("access", commutative=True)
 COMMANDS: Key[Any] = Key("commands", commutative=True)

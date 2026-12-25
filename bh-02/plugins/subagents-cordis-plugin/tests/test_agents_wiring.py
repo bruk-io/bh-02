@@ -232,7 +232,18 @@ def echo_tool(ctx: Context, config: object) -> Iterator[Inverse]:
 
 
 # the agents row's default rows, but python: a child's conversation
-_KEPT = ["loop", "tools", "transcript", "model", "system", "asides", "carried", "access", "executor"]
+_KEPT = [
+    "loop",
+    "tools",
+    "transcript",
+    "model",
+    "system",
+    "asides",
+    "prefaces",
+    "carried",
+    "access",
+    "executor",
+]
 
 
 def _call(id: str, name: str, **input: Any) -> Json:
@@ -253,6 +264,7 @@ def _rows(model: _Model, screen: _Screen, path: Path | None = None, /, **more: A
         "model": Row("model", f"{__name__}:fake_model", {"model": model}),
         "system": Row("system", "agent:system"),
         "asides": Row("asides", "agent:asides"),
+        "prefaces": Row("prefaces", "agent:prefaces"),
         "carried": Row("carried", "agent:carried"),
         "access": Row("access", "agent:access"),
         "executor": Row("executor", "agent:executor"),
@@ -903,6 +915,14 @@ def _guidance(project: Path, **more: Any) -> dict[str, Row]:
     }
 
 
+def _auto_memory() -> dict[str, Row]:
+    """The parent's auto memory: the `memory-auto` row, and the chooser its recall needs."""
+    return {
+        "memory-auto": Row("memory-auto", "memory:auto"),
+        "recall-chooser": Row("recall-chooser", "memory:chooser"),
+    }
+
+
 def _project(where: Path) -> Path:
     """A project with guidance of its own at its root and one in `sub/`, a file under `sub/` to open."""
     project = where / "project"
@@ -986,11 +1006,12 @@ async def test_no_child_composition_includes_auto_memory_though_the_parent_has_i
     directory by N children would race the parent. The `memory` tool is that row's, so the parent
     has it and the child's own tools never do."""
     model = _Model(parent=[[_call("1", "agent", prompt="p", type="general")]], child=[_HANG])
-    auto = {"memory-auto": Row("memory-auto", "memory:auto")}
     memory = tmp_path / "memory"
     memory.mkdir()
     host = Row("host", f"{__name__}:trusted_host", {"memory": str(memory)})
-    booted = await _booted(_rows(model, _Screen(), host=host, **_guidance(_project(tmp_path), **auto)))
+    booted = await _booted(
+        _rows(model, _Screen(), host=host, **_guidance(_project(tmp_path), **_auto_memory()))
+    )
     rt = booted.runtime
     assert any(row.entry.url == "memory:auto" for row in booted.loader.rows.values())  # the parent's
     assert _held(rt, TOOLS).get("memory") is not None
@@ -1008,6 +1029,36 @@ async def test_no_child_composition_includes_auto_memory_though_the_parent_has_i
     await _bounded(rt.shutdown())
 
 
+async def test_a_child_is_told_no_recalled_memory_for_its_prompt_though_the_parent_is_for_the_same_words(
+    tmp_path: Path,
+) -> None:
+    """Recall is `memory:auto`'s, which a child never has: the words that bring a memory to the
+    parent's message bring none to the child's prompt."""
+    words = "look at how we deploy to staging"
+    model = _Model(
+        parent=[[_call("1", "agent", prompt=words, type="general")], _text("ok")], child=[_text("c")]
+    )
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    (memory / "deploy-steps.md").write_text("---\ndescription: How we deploy to staging\n---\nRun it.\n")
+    host = Row("host", f"{__name__}:trusted_host", {"memory": str(memory)})
+    booted = await _booted(
+        _rows(model, _Screen(), host=host, **_guidance(_project(tmp_path), **_auto_memory()))
+    )
+    rt = booted.runtime
+
+    async def reply() -> None:
+        async for _ in _held(rt, LOOP).reply(words, typed=words):
+            pass
+
+    await _bounded(reply())
+    [asked] = [m for m in model.requests[0] if m.get("role") == "user"]
+    assert "Recalled from memory: deploy-steps" in str(asked["content"])  # the parent's
+    [child] = _child_requests(model)
+    assert words in str(child) and "Recalled from memory" not in str(child)
+    await _bounded(rt.shutdown())
+
+
 async def test_a_layer_naming_the_auto_memory_row_among_the_child_s_rows_fails_the_call_and_mounts_no_child(
     tmp_path: Path,
 ) -> None:
@@ -1019,7 +1070,7 @@ async def test_a_layer_naming_the_auto_memory_row_among_the_child_s_rows_fails_t
         model,
         _Screen(),
         agents=Row("agents", "subagents:parent", {"rows": named}),
-        **_guidance(_project(tmp_path), **{"memory-auto": Row("memory-auto", "memory:auto")}),
+        **_guidance(_project(tmp_path), **_auto_memory()),
     )
     booted = await _booted(rows)
     rt = booted.runtime

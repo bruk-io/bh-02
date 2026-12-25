@@ -149,6 +149,7 @@ class _Entry(TypedDict, total=False):
     tool_calls: list[_ToolCall]
     call_id: str
     today: str
+    prefaces: list[str]
     feedback: str
     at: str
     seed: _SeedRecord
@@ -496,10 +497,16 @@ def _ordered(files: Sequence[_File]) -> list[_File]:
 
 
 def _message(entry: _Entry) -> str:
-    """The person's words on a `user` entry: its content less the date the loop put before it."""
+    """The person's words on a `user` entry: its content less the date the loop put before it and
+    each preface it told with the message (`prefaces`), with the blank line after each."""
     content = _text(entry.get("content")) or ""
     today = _text(entry.get("today"))
-    return content.removeprefix(_DATED.format(today)).lstrip() if today else content
+    content = content.removeprefix(_DATED.format(today)).lstrip() if today else content
+    prefaces: object = entry.get("prefaces")
+    for preface in prefaces if isinstance(prefaces, list) else ():
+        if isinstance(preface, str) and preface:
+            content = content.replace(f"{preface}\n\n", "", 1)
+    return content
 
 
 def _feedback(entry: _Entry) -> str | None:

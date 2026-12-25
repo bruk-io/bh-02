@@ -285,6 +285,14 @@ def test_two_saves_started_at_once_from_two_processes_both_keep_their_line(
             assert f"({name}.md)" in index, f"round {round_}: {name!r}'s line is missing: {index!r}"
 
 
+def test_a_save_keeps_the_memory_s_paths_and_one_refused_for_them_writes_nothing(memory: Path) -> None:
+    said = _save(memory, paths=["src/**", ""])
+    assert said.startswith("error: ") and "`paths`" in said and os.listdir(memory) == []
+    assert _save(memory, paths=["src/**/*.{ts,tsx}"]).startswith("saved the memory")
+    front, _ = frontmatter((memory / "prefers-tabs.md").read_text())
+    assert front["paths"] == ["src/**/*.{ts,tsx}"]
+
+
 def _body_for(lines: int = 1, size: int = 0) -> str:
     """A body that makes the saved topic file `lines` lines past its frontmatter and blank line,
     or `size` bytes long in all."""

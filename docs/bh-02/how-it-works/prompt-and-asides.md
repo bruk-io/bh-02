@@ -82,6 +82,20 @@ covers, that file arrives whole as an aside, as Claude Code's do when its own to
 asides for one result are capped at 20,000 characters; a file that didn't fit comes with a later
 input that opens a file it covers.
 
+The other is memory's recall (`memory:auto`): an auto memory whose `paths` match a file the call
+opened arrives with its result ([Memory](../using/memory.md#recall)).
+
+## Prefaces with your message
+
+Some of what the model needs is known as soon as you send a message. The loop asks `prefaces`
+(`agent:prefaces`, another broker) what to tell the model with it: each function a row has added
+there gets what you typed, and may return text. The model reads it before your words, on the same
+message, and you see a note saying so; the transcript keeps it on your message's entry apart from
+them (`prefaces`). Only what you typed is asked about: not a sub-agent's prompt or mail.
+
+The shipped one is memory's recall: an auto memory that matches the words of your message goes
+with it ([Memory](../using/memory.md#recall)).
+
 ## Asked before a file is written
 
 An aside arrives after the call, so an input that reads a file and writes it in one go would write
@@ -104,11 +118,12 @@ What it doesn't do:
 - **Reads aren't refused** by anything bh-02 ships; a row of yours can ask about them, at the cost
   of a question for each file an input reads.
 
-Only rows in a layer add to `asides`, since its functions run in bh-02's own process.
+Only rows in a layer add to `asides` or `prefaces`, since their functions run in bh-02's own
+process.
 
 ## Off the app's event loop
 
-Reading the prompt can mean reading many files, and so can making an aside. Both run on the
+Reading the prompt can mean reading many files, and so can making an aside or a preface. All run on the
 `executor` row, in a thread, never on the event loop the app shares, so a slow section never
 freezes the app; a section or an asides function must not need the event loop. One reading runs at a time, and nothing stops one
 part-way: if you stop a reply while one runs, the next waits for it rather than starting another

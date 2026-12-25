@@ -48,6 +48,11 @@ use = "agent:executor"
 id = "asides"
 use = "agent:asides"
 
+# The broker of what the model is told with the person's message; only rows in a layer add to it.
+[[plugin]]
+id = "prefaces"
+use = "agent:prefaces"
+
 # The broker of what rows keep across `/compact`, told after it (the python row: its names); it
 # depends on nothing.
 [[plugin]]
@@ -69,9 +74,15 @@ use = "memory:files"
 id = "on-touch"
 use = "memory:on_touch"
 
-# Auto memory, the memories the model keeps for itself, and the `memory` tool that saves, reads and
-# deletes them (it runs in bh-02's own process, outside the jail, and is never asked); `disabled = true`
-# turns both off.
+# Which memories a message, or the files a call opened, need; a row of your own here chooses otherwise.
+[[plugin]]
+id = "recall-chooser"
+use = "memory:chooser"
+
+# Auto memory, the memories the model keeps for itself, the `memory` tool that saves, reads and
+# deletes them (it runs in bh-02's own process, outside the jail, and is never asked), and their
+# recall, with your message or a call's result; `disabled = true` turns all of it off, and so does
+# disabling the `memory` row.
 [[plugin]]
 id = "memory-auto"
 use = "memory:auto"

@@ -115,7 +115,10 @@ async def _booted(
     model: _Model, screen: _Screen, grades: Mapping[str, str], memory: Path | None, *, auto: bool = True
 ) -> Booted:
     """The composition; `memory` is the host's `auto_memory` (None: it names none), and `auto` is
-    whether the `memory-auto` row is in it."""
+    whether the `memory-auto` row is in it. The memory files it reads are the test's own: a project,
+    a home and a managed policy that hold none."""
+    nothing = memory.parent / "nothing" if memory else Path("/nonexistent")
+    files = {"root": str(nothing), "home": str(nothing), "managed": str(nothing / "none.md")}
     rows = [
         Entry("loop", "agent:loop"),
         Entry("tools", "agent:tools"),
@@ -123,6 +126,7 @@ async def _booted(
         Entry("model", f"{__name__}:fake_model", config={"model": model}),
         Entry("system", "agent:system", config={"root": "."}),
         Entry("asides", "agent:asides"),
+        Entry("prefaces", "agent:prefaces"),
         Entry("access", "agent:access"),
         Entry("executor", "agent:executor"),
         Entry("output", f"{__name__}:fake_output", config={"screen": screen}),
@@ -130,6 +134,9 @@ async def _booted(
         Entry("approval", "runner:approval"),
         Entry("host", f"{__name__}:fake_host", config={"auto_memory": str(memory) if memory else ""}),
         Entry("elsewhere", f"{__name__}:host_tool"),
+        Entry("commands", "commands:registry"),
+        Entry("memory", "memory:files", config=files),
+        Entry("recall-chooser", "memory:chooser"),
         *([Entry("memory-auto", "memory:auto")] if auto else []),
     ]
     async with asyncio.timeout(30):

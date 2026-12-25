@@ -13,7 +13,7 @@ own, and yields the undo of each. It names the keys it needs in `inject` and tho
 `provide`.
 
 For example, the `loop` row is filled by `agent:loop`. It needs `model`, `tools`, `transcript`,
-`system`, `approval`, `output`, `asides` and `executor`, and binds `loop`. The `chat` row
+`system`, `approval`, `output`, `asides`, `prefaces` and `executor`, and binds `loop`. The `chat` row
 (`chat:converse`) needs `loop`, and reads your messages and shows the replies.
 
 A consumer states what it needs of a key as a Protocol of its own, and checks the bound value
@@ -60,12 +60,16 @@ alone:
   Nothing stops a reading of the prompt part-way, so however often the loop reloads, Ctrl-C
   after Ctrl-C leaves at most one reading running, and the next waits for it.
 - **`asides`**, **`access`** and **`system`** are brokers that depend on nothing (`system` on its
-  config alone). The row that adds to `asides` and `access`, memory's on-touch row, depends on
+  config alone). So is **`prefaces`**, what the model is told with your message. The row that adds to
+  `asides` and `access`, memory's on-touch row, depends on
   `transcript`, so a new conversation (`/clear`) is told afresh and a resumed one is not told
   again what its transcript holds. It has no config of its own: it asks the `memory` row, whose
   `root`, `home`, `instruction_files` and `excludes` hold for both.
 - **`memory-auto`** is a row of its own over `transcript`, so a new conversation reads the
-  MEMORY.md index afresh, and `disabled = true` on it turns auto memory off. It also registers the
+  MEMORY.md index afresh and has told no memory, and `disabled = true` on it turns auto memory off.
+  It adds recall to `prefaces` and `asides`, choosing with the `recall-chooser` row (`memory:chooser`,
+  which depends on nothing), and takes the project's root from the `memory` row, so disabling that
+  row turns auto memory off too. It also registers the
   `memory` tool in `tools` (a row that depends on nothing, so the tool coming or going reloads no
   other row), which is why a sub-agent, which never gets this row, never has the tool.
 - **`status`** depends on the loader, `models`, `session` and `frame`; **`grades`** on the runner,
@@ -88,7 +92,8 @@ Each row's own README has its config: [The app](../reference/app.md#the-plugins)
 
 Some keys hold a collection that many rows add to: the slash commands (`commands`), the app's
 status bar and palette (`frame`), the sections of the system prompt (`system`), the model's tools
-(`tools`), what the model is told beside each call's result (`asides`) and what is asked before a file is
+(`tools`), what the model is told beside each call's result (`asides`) or with your message
+(`prefaces`) and what is asked before a file is
 opened (`access`). One row binds the collection. Each contributor registers an entry and yields
 the remover the registration returns, which is called when the contributor's row goes. So adding or retiring a command reloads nothing else. This is the paper's service
 broker (section 6.2).

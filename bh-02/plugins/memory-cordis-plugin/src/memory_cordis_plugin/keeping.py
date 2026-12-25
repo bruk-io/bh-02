@@ -1,10 +1,11 @@
 """The `memory` tool, as pure functions: what a call asks (`understood`), how a memory is written
 (`topic_text`, `index_line`) and how MEMORY.md's lines for it are kept (`with_line`).
 
-A memory is a topic file `NAME.md` opening with `name`, `description` and `type` frontmatter, and
+A memory is a topic file `NAME.md` opening with `name`, `description` and `type` frontmatter (and
+`paths`, the globs from the project's root for the files it is about, when it was given any), and
 one line for it in MEMORY.md, the index. A call is refused, with what to fix, when its `name` is
-not a slug, its `type` is not one of the four kinds, its `description` is not one line or its
-`body` is empty. `directory.py` does the writing.
+not a slug, its `type` is not one of the four kinds, its `description` is not one line, its `body`
+is empty or its `paths` are not a list of one-line globs. `directory.py` does the writing.
 
 A memory over Claude Code's recall cap, 200 lines or 4 KB, is not refused: it is saved whole, and
 the answer to the save warns of it (`over_cap`), so the model can split or shorten it.
@@ -69,6 +70,14 @@ MEMORY: Json = {
                 ),
             },
             "body": {"type": "string", "description": "save: the memory itself."},
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "save: the files the memory is about, as globs from the project's root "
+                    "('src/api/**/*.ts', '*.tsx'); leave it out when it is about no files in particular."
+                ),
+            },
         },
         "required": ["action", "name"],
     },
@@ -78,12 +87,13 @@ MEMORY: Json = {
 @dataclass(frozen=True, slots=True)
 class Save:
     """A memory to write: its `name`, its `kind` (the frontmatter's `type`), its one-line
-    `description` and its `body`."""
+    `description`, its `body` and the `paths` it is about, globs from the project's root."""
 
     name: str
     kind: str
     description: str
     body: str
+    paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +111,12 @@ class Delete:
 
 
 type Action = Save | Read | Delete
+
+
+def is_name(name: str) -> bool:
+    """Whether `name` is one a memory can have: a slug of 64 characters at most, and not the
+    index's own name."""
+    return bool(_SLUG.fullmatch(name)) and len(name) <= _LONGEST and name != _TAKEN
 
 
 def understood(input: Json) -> Action | str:
@@ -146,7 +162,28 @@ def _saved(input: Json, name: str) -> Save | str:
     body = input.get("body")
     if not isinstance(body, str) or not body.strip():
         return "error: save needs a `body`: the memory itself"
-    return Save(name, kind, description.strip(), body.strip())
+    paths = _paths(input.get("paths"))
+    if isinstance(paths, str):
+        return paths
+    return Save(name, kind, description.strip(), body.strip(), paths)
+
+
+def _paths(given: object) -> tuple[str, ...] | str:
+    """The globs a save was given (none when it was given no `paths`), each without the space
+    around it, or why they are refused."""
+    wanted = "`paths` is a list of globs from the project's root (['src/**/*.py'])"
+    if given is None:
+        return ()
+    if not isinstance(given, list):
+        return f"error: {wanted}; got {given!r}"
+    patterns: list[str] = []
+    for each in given:
+        if not isinstance(each, str) or not each.strip():
+            return f"error: {wanted}, none of them empty; got {each!r}"
+        if len(each.strip().splitlines()) != 1:
+            return f"error: {wanted}, each one line, one glob to an item; got {each!r}"
+        patterns.append(each.strip())
+    return tuple(patterns)
 
 
 def topic_file(name: str) -> str:
@@ -155,8 +192,12 @@ def topic_file(name: str) -> str:
 
 
 def topic_text(save: Save) -> str:
-    """The topic file of `save`: the frontmatter, then the body."""
-    return f"---\nname: {save.name}\ndescription: {save.description}\ntype: {save.kind}\n---\n\n{save.body}\n"
+    """The topic file of `save`: the frontmatter, its `paths` only when there are any, then the
+    body."""
+    globs = "".join(f'  - "{pattern}"\n' for pattern in save.paths)
+    paths = f"paths:\n{globs}" if globs else ""
+    front = f"name: {save.name}\ndescription: {save.description}\ntype: {save.kind}\n{paths}"
+    return f"---\n{front}---\n\n{save.body}\n"
 
 
 def over_cap(text: str) -> str | None:
