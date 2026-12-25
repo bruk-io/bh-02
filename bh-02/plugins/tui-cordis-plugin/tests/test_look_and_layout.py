@@ -10,6 +10,7 @@ from textual.css.stylesheet import Stylesheet
 
 from tui_cordis_plugin import BhApp, bh01_theme, frame, render, theme, widgets
 from tui_cordis_plugin.messages import Asked
+from tui_cordis_plugin.testing import until
 from tui_cordis_plugin.widgets import ApprovalScreen, Composer, StatusBar
 from tui_cordis_plugin.widgets.status_bar import fit
 
@@ -185,10 +186,10 @@ async def test_the_status_bar_refits_when_the_screen_narrows() -> None:
     async with app.run_test(size=(140, 30)) as pilot:
         app.frame.status("jail", *_JAIL_FORMS)
         app.frame.status("session", "20260922-143015-a1b2 (resumed)", "a1b2 ↻")
-        await pilot.pause()
         bar = app.query_one(StatusBar)
+        await until(pilot, lambda: "(resumed)" in str(bar.content))
         assert "(resumed)" in str(bar.content)
         await pilot.resize_terminal(80, 30)
-        await pilot.pause()
+        await until(pilot, lambda: f"jail: {_JAIL}" in str(bar.content) and "a1b2 ↻" in str(bar.content))
         assert f"jail: {_JAIL}" in str(bar.content) and "a1b2 ↻" in str(bar.content)
         assert cell_len(str(bar.content)) <= bar.content_size.width

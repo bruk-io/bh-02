@@ -42,8 +42,8 @@ async def command_key(name: str, command: str, *, deadline: float = _DEADLINE) -
     Raises:
         ModelsError: the command can't be started, runs past `deadline`, fails, or prints nothing.
     """
-    try:
-        process = await asyncio.create_subprocess_exec(
+    starting = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(
             "/bin/sh",
             "-c",
             _UNDER,
@@ -54,6 +54,18 @@ async def command_key(name: str, command: str, *, deadline: float = _DEADLINE) -
             stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True,  # no controlling terminal, and a process group of its own
         )
+    )
+    try:
+        process = await asyncio.shield(starting)
+    except asyncio.CancelledError:
+        # cancelled before the start returned, when the command may already run: cancelling the
+        # start itself would kill the shell alone, past its trap, and leave what it has started
+        ending = asyncio.ensure_future(_end_once_started(starting))
+        while not ending.done():  # cancelled again: the start and the ending still run to their end
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({ending})
+        ending.result()
+        raise
     except OSError as error:
         raise ModelsError(
             "authentication_failed", _failed(name, command, f"can't start ({error.strerror})")
@@ -77,6 +89,12 @@ async def command_key(name: str, command: str, *, deadline: float = _DEADLINE) -
     if not printed.strip():
         raise ModelsError("authentication_failed", _failed(name, command, "printed nothing"))
     return printed.decode("utf-8", errors="replace").strip()
+
+
+async def _end_once_started(starting: asyncio.Future[asyncio.subprocess.Process]) -> None:
+    """End the command `starting` starts, once it has; one that can't start needs no ending."""
+    with contextlib.suppress(OSError):
+        await _end(await starting)
 
 
 async def _end(process: asyncio.subprocess.Process) -> None:

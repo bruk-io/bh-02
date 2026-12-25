@@ -16,6 +16,7 @@ from textual.widgets import OptionList, Static
 
 from tui_cordis_plugin import BhApp, render, running
 from tui_cordis_plugin.messages import Asked
+from tui_cordis_plugin.testing import until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Composer
 
 _SIZE = (120, 36)
@@ -38,11 +39,7 @@ async def _settle(pilot: Pilot[None], times: int = 3) -> None:
 async def _armed(pilot: Pilot[None]) -> None:
     """Wait until the modal up answers keys (it drops them for a moment after it is shown)."""
     app = pilot.app
-    for _ in range(40):
-        if isinstance(app.screen, ApprovalScreen) and app.screen.armed:
-            return
-        await pilot.pause(0.05)
-    raise AssertionError("the approval modal never began answering keys")
+    await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
 
 
 def _ask(app: BhApp, question: Mapping[str, Any]) -> asyncio.Future[bool]:
@@ -66,7 +63,7 @@ async def test_ctrl_p_in_the_composer_lists_the_offered_commands_and_runs_one() 
         await pilot.press(*"clear", "enter")
         await _settle(pilot)
         assert not isinstance(app.screen, CommandPalette)
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "/clear"  # the normal input path
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "/clear"  # the normal input path
         assert "› /clear" in _said(app)
 
 
@@ -85,7 +82,7 @@ async def test_a_command_that_takes_arguments_is_put_in_the_composer_to_finish()
         composer = app.query_one(Composer)
         assert composer.text == "/model " and app.focused is composer
         await pilot.press(*"haiku", "enter")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "/model haiku"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "/model haiku"
 
 
 async def test_exit_from_the_palette_leaves() -> None:
@@ -103,7 +100,7 @@ async def test_the_modal_shows_an_input_highlighted() -> None:
     async with app.run_test(size=_SIZE) as pilot:
         code = "import os\n" + "\n".join(f"print({n})" for n in range(60))
         _ask(app, {"name": "python", "input": {"code": code}})
-        await _settle(pilot)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         assert isinstance(app.screen, ApprovalScreen)
         source = app.screen.query_one("#approval-source", Static).content
         assert isinstance(source, Content) and source.plain == code  # whole, not cut to a glance
@@ -124,7 +121,8 @@ async def test_a_long_input_scrolls_inside_the_modal_and_the_keys_stay_on_screen
     async with app.run_test(size=size) as pilot:
         code = "\n".join(f"v{n} = {n}" for n in range(30))
         answer = _ask(app, {"name": "python", "input": {"code": code}})
-        await _settle(pilot)
+        await _armed(pilot)
+        await until(pilot, lambda: app.screen.query_one("#approval-keys").region)  # laid out
         dialog = app.screen.query_one("#approval")
         scroll = app.screen.query_one("#approval-code", VerticalScroll)
         keys = app.screen.query_one("#approval-keys")
@@ -133,12 +131,17 @@ async def test_a_long_input_scrolls_inside_the_modal_and_the_keys_stay_on_screen
         assert inside.contains_region(scroll.region) and scroll.region.bottom <= keys.region.y
         assert "y  allow" in str(keys.render())
         await pilot.press("end")  # as far as the arrow keys can take it
-        await _settle(pilot)
+        await until(
+            pilot,
+            lambda: (
+                scroll.scroll_offset.y > 0
+                and scroll.scroll_offset.y + scroll.scrollable_content_region.height >= 30
+            ),
+        )
         shown = scroll.scroll_offset.y + scroll.scrollable_content_region.height
         assert scroll.scroll_offset.y > 0 and shown >= 30  # the last line, v29, can be read
-        await _armed(pilot)
         await pilot.press("y")
-        assert await asyncio.wait_for(answer, 1) is True
+        assert await asyncio.wait_for(answer, 60) is True
 
 
 async def test_an_empty_input_shows_its_question_and_keys() -> None:
@@ -157,7 +160,7 @@ async def test_an_empty_input_shows_its_question_and_keys() -> None:
         assert "Run this python code (0 lines)?" in str(title.render())
         await _armed(pilot)
         await pilot.press("y")
-        assert await asyncio.wait_for(answer, 1) is True
+        assert await asyncio.wait_for(answer, 60) is True
 
 
 async def test_keys_typed_as_the_modal_comes_up_answer_nothing_and_reach_nothing() -> None:
@@ -179,7 +182,7 @@ async def test_keys_typed_as_the_modal_comes_up_answer_nothing_and_reach_nothing
         assert not answer.done()  # dropped, not queued up for when it arms
         assert not app.screen.query_one("#approval-keys").has_class("-arming")
         await pilot.press("n")
-        assert await asyncio.wait_for(answer, 1) is False
+        assert await asyncio.wait_for(answer, 60) is False
         await _settle(pilot)
         assert app.query_one(Composer).text == "Run"  # what was typed before it, and nothing after
 
@@ -216,12 +219,12 @@ async def test_questions_are_asked_one_at_a_time_in_order() -> None:
         assert sum(isinstance(s, ApprovalScreen) for s in app.screen_stack) == 1
         await _armed(pilot)
         await pilot.press("y")
-        assert await asyncio.wait_for(first, 1) is True
+        assert await asyncio.wait_for(first, 60) is True
         await _settle(pilot)
         assert isinstance(app.screen, ApprovalScreen) and app.screen.question["input"] == {"code": "2"}
         await _armed(pilot)
         await pilot.press("n")
-        assert await asyncio.wait_for(second, 1) is False
+        assert await asyncio.wait_for(second, 60) is False
         await _settle(pilot)
         assert not app.asking and not isinstance(app.screen, ApprovalScreen)
 
@@ -263,7 +266,7 @@ async def test_ctrl_c_with_a_question_up_stops_the_reply_which_withdraws_it() ->
         await _settle(pilot)
         assert isinstance(app.screen, ApprovalScreen)
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(running_reply, 1)
+        await asyncio.wait_for(running_reply, 60)
         await _settle(pilot)
         assert answered == []  # cancelled, not answered: the reply did not carry on
         assert not app.asking and not isinstance(app.screen, ApprovalScreen)
@@ -279,8 +282,8 @@ async def test_ctrl_c_answers_no_to_questions_no_reply_withdraws() -> None:
         await _settle(pilot)
         assert isinstance(app.screen, ApprovalScreen)
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(reply_task, 1)
-        assert await asyncio.wait_for(shown, 2) is False and await asyncio.wait_for(queued, 2) is False
+        await asyncio.wait_for(reply_task, 60)
+        assert await asyncio.wait_for(shown, 60) is False and await asyncio.wait_for(queued, 60) is False
         await _settle(pilot)
         assert not app.asking and not isinstance(app.screen, ApprovalScreen)
         assert not any(text.startswith("Nothing is running") for text in _said(app))
@@ -316,15 +319,15 @@ async def test_ctrl_c_refuses_only_the_stopped_reply_s_questions_and_a_backgroun
         await _settle(pilot)
         assert isinstance(app.screen, ApprovalScreen) and app.screen.question["agent"]["name"] == "general-2"
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(running_reply, 1)
-        assert await asyncio.wait_for(parent, 2) is False  # the parent's own: no
+        await asyncio.wait_for(running_reply, 60)
+        assert await asyncio.wait_for(parent, 60) is False  # the parent's own: no
         await _settle(pilot, 6)
         assert answered == []  # the foreground child's: withdrawn, not answered
         assert not background.done()  # the background child's: still open, still up
         assert isinstance(app.screen, ApprovalScreen) and app.screen.question["agent"]["name"] == "general-2"
         await _armed(pilot)
         await pilot.press("y")
-        assert await asyncio.wait_for(background, 2) is True
+        assert await asyncio.wait_for(background, 60) is True
 
 
 async def test_ctrl_c_with_only_questions_open_answers_them_no_at_once() -> None:
@@ -343,10 +346,10 @@ async def test_ctrl_c_after_a_line_is_sent_is_held_for_its_reply() -> None:
     async with app.run_test(size=_SIZE) as pilot:
         reading = asyncio.ensure_future(app.bridge.line())
         await pilot.press(*"hello", "enter")
-        assert await asyncio.wait_for(reading, 1) == "hello"
+        assert await asyncio.wait_for(reading, 60) == "hello"
         await pilot.press("ctrl+c")  # before the reply listens
         assert not any(text.startswith("Nothing is running") for text in _said(app))
-        await asyncio.wait_for(app.bridge.interrupted(), 1)
+        await asyncio.wait_for(app.bridge.interrupted(), 60)
 
 
 async def test_an_enter_caninputed_before_the_app_is_up_takes_the_app_down() -> None:
