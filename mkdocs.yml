@@ -93,6 +93,7 @@ nav:
           - The prompt and asides: bh-02/how-it-works/prompt-and-asides.md
           - The jail and approval: bh-02/how-it-works/jail-and-approval.md
       - Extending it:
+          - Build your first plugin: bh-02/extending/first-plugin.md
           - Writing a plugin: bh-02/extending/plugins.md
           - The model's extensions: bh-02/extending/extensions.md
       - Reference:
