@@ -82,7 +82,8 @@ and [cordis-helpers](../libs/cordis-helpers/README.md) add (layers, `lifecycle`,
 - **tools** (in an input): the namespace's view of bh-02's other tools, each a function, `tools.NAME(arg=...)`, whose call leaves the REPL and is run by bh-02 as the model's own call would be, asked about when that would be: not a function of a startup file.
 - **nested call**: a call an input makes through `tools.NAME(...)`; the loop records it in the `nested` of the call that made it.
 - **input**: one `python` call: the code the model sent the Python process and what it printed (not a cell: there is no notebook; not the `input` key, below).
-- **Python process**: the process the runner starts to run inputs and keep the namespace for the run; to the model, a Python REPL of its own that persists.
+- **Python process**: the process the runner starts to run inputs and keep the namespace for the run; to the model, a Python REPL of its own that persists. It runs on the project's `.venv` when bh-02 can use it, else on bh-02's own Python.
+- **project's `.venv`**: the `.venv` at the project's root, never `VIRTUAL_ENV` or one higher up: the Python process runs on it when its Python is 3.12 or newer and it is a directory leading to a Python installation a jail may read; a jail never lets it be written. bh-02 creates and changes none.
 - **namespace**: what the inputs have defined in the Python process (variables, functions, imports): the model's working state for the run, and a cache, since the transcript is the record.
 - **namespace line**: the one line before an input's output, `(namespace: + hits (list, 42 items); ~ config (dict, 7 keys); - tmp)`, saying which names the input added (`+`), rebound or changed in size (`~`) and removed (`-`); capped, the rest counted.
 - **python** (row): `python:tool`, bh-02's handle on the Python process, which registers the `python` tool; its class is `PythonProcess` (its config `PythonProcessConfig`).
