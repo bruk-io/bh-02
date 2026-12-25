@@ -452,7 +452,9 @@ output tokens and cost include it, so a one-line answer can read as a couple of 
 out. The signed block is kept verbatim for replay.
 
 Cost is what the step would cost on the API, from a price table; the subscription itself bills
-nothing per token.
+nothing per token. A cache write is priced at 1.25x input for a 5-minute entry and 2x for a 1-hour
+one, by the split the API reports (all 5-minute when it reports none); the 1-hour count is in the
+usage as `cache_creation_1h_input_tokens`.
 
 ### What Claude Code holds, and rebuilds
 
@@ -553,8 +555,9 @@ credential file: a claude-code endpoint without a `base_url` says where the toke
 - **Without it** the row still binds, and each step answers `authentication_failed`, saying the
   endpoint has no `key`, or that its variable is not set in bh-02's environment, or that its
   command printed nothing, and to make a token with `claude setup-token` and write
-  `key = { env = "CLAUDE_CODE_OAUTH_TOKEN" }`. An `api-key` endpoint's missing, refused and billing
-  messages name the endpoint and speak of its API key, never of the subscription.
+  `key = { env = "CLAUDE_CODE_OAUTH_TOKEN" }`. An `api-key` endpoint's missing, refused, billing and
+  rate-limit messages name the endpoint and speak of its API key, never of the subscription; they point
+  to the Claude Console, or to the `base_url` when that is a server other than Anthropic's.
 
 ### Through a gateway
 

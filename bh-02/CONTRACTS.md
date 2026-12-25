@@ -218,7 +218,8 @@ nested record
 settings    {"model": str, "provider": str, "max_tokens"?: int, "temperature"?: float}
                         a closed TypedDict: the model's `settings` attribute (above), as recorded
 usage total {"input_tokens": int, "output_tokens": int, "cache_read_input_tokens": int,
-             "cache_creation_input_tokens": int, "cost_usd"?: float, "partial"?: true}
+             "cache_creation_input_tokens": int, "cache_creation_1h_input_tokens"?: int,
+             "cost_usd"?: float, "partial"?: true}
                         a closed TypedDict: a step's `usage` chunks added up by the one function
                         `/compact` sums its own with (`records.summed`); `partial` when its last part is
 system entry
@@ -246,12 +247,16 @@ event       a text, thinking, tool_call or usage chunk, or one of:
             {"type": "tool_result", "call_id": str, "content": str, "is_error": bool}
             {"type": "usage", "input_tokens": int, "output_tokens": int, "cost_usd"?: float,
              "cache_read_input_tokens"?: int, "cache_creation_input_tokens"?: int,
+             "cache_creation_1h_input_tokens"?: int,
              "partial"?: true, "model"?: str}
                         one step's usage, not a running total: a ui sums them (a provider that
                         reports running totals sends differences; one step may send several,
                         which a ui shows as one line). `input_tokens` is everything the model
                         read, cached or not; the cache fields say how much of it was read from,
-                        or written to, the provider's prompt cache. `partial`: a part sent before
+                        or written to, the provider's prompt cache.
+                        `cache_creation_1h_input_tokens`: how many of the written ones went to
+                        entries that live an hour (the rest: five minutes), only from a provider
+                        that is told the split. `partial`: a part sent before
                         the provider's output count, which a later part carries. `model`: the id
                         that answered, which the loop records on the step and a ui ignores
             {"type": "stop", "reason": str}              the loop's classification of a step (below)
