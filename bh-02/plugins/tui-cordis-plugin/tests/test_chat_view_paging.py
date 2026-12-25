@@ -13,6 +13,7 @@ from textual.pilot import Pilot
 
 from tui_cordis_plugin import BhApp
 from tui_cordis_plugin.messages import Asked, Shown
+from tui_cordis_plugin.testing import drawn, until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Completions, Composer
 
 _SIZE = (80, 15)
@@ -24,7 +25,7 @@ async def _fill(app: BhApp, pilot: Pilot[None], lines: int = 60) -> ChatView:
     """Draw `lines` lines, so the chat view is longer than its page and at its end."""
     for n in range(lines):
         app.post_message(Shown({"type": "text", "text": f"line {n}\n\n"}))
-    await pilot.pause()
+    await drawn(pilot)
     chat_view = app.query_one(ChatView)
     assert chat_view.max_scroll_y > 3 * chat_view.scrollable_content_region.height
     assert chat_view.scroll_y == chat_view.max_scroll_y  # following the end
@@ -37,13 +38,21 @@ def _wheel(chat_view: ChatView, *, up: bool) -> None:
     chat_view.post_message(event(chat_view, 5, 5, 0, -1 if up else 1, 0, False, False, False))
 
 
-async def _scroll(pilot: Pilot[None], chat_view: ChatView, how: str, *, up: bool) -> None:
-    """Scroll up or down by the key, or by the wheel enough notches to go the same way."""
+async def _notch(pilot: Pilot[None], chat_view: ChatView, how: str, *, up: bool) -> None:
+    """One press of the key or notch of the wheel, and the scroll it makes: none at the end it
+    goes toward. A scroll waits for a refresh, so the next one is not sent before it."""
+    before, limit = chat_view.scroll_y, 0 if up else chat_view.max_scroll_y
     if how == "key":
         await pilot.press("pageup" if up else "pagedown")
     else:
-        for _ in range(chat_view.scrollable_content_region.height):
-            _wheel(chat_view, up=up)
+        _wheel(chat_view, up=up)
+    await until(pilot, lambda: chat_view.scroll_y != before or before == limit)
+
+
+async def _scroll(pilot: Pilot[None], chat_view: ChatView, how: str, *, up: bool) -> None:
+    """Scroll up or down by the key, or by the wheel enough notches to go the same way."""
+    for _ in range(1 if how == "key" else chat_view.scrollable_content_region.height):
+        await _notch(pilot, chat_view, how, up=up)
     await pilot.pause()
 
 
@@ -53,17 +62,18 @@ async def test_page_up_and_page_down_scroll_the_chat_view_a_page_and_the_compose
         chat_view = await _fill(app, pilot)
         composer = app.query_one(Composer)
         await pilot.press(*"ab", "left")
+        await until(pilot, lambda: composer.text == "ab" and composer.cursor_location == (0, 1))
         cursor = composer.cursor_location
         page = chat_view.scrollable_content_region.height
         end = chat_view.scroll_y
         await pilot.press("pageup")
-        await pilot.pause()
+        await until(pilot, lambda: chat_view.scroll_y == end - page)
         assert chat_view.scroll_y == end - page
         await pilot.press("pageup")
-        await pilot.pause()
+        await until(pilot, lambda: chat_view.scroll_y == end - 2 * page)
         assert chat_view.scroll_y == end - 2 * page
         await pilot.press("pagedown")
-        await pilot.pause()
+        await until(pilot, lambda: chat_view.scroll_y == end - page)
         assert chat_view.scroll_y == end - page
         assert app.focused is composer  # the focus stays
         assert composer.text == "ab" and composer.cursor_location == cursor  # the cursor did not page
@@ -78,8 +88,10 @@ async def test_scrolled_up_it_stops_following_and_back_at_the_end_it_follows_aga
         await _scroll(pilot, chat_view, how, up=True)
         scrolled = chat_view.scroll_y
         assert scrolled < chat_view.max_scroll_y
+        longest = chat_view.max_scroll_y
         app.post_message(Shown({"type": "text", "text": "new output\n\n"}))
-        await pilot.pause()
+        await drawn(pilot)
+        await until(pilot, lambda: chat_view.max_scroll_y > longest)
         assert chat_view.scroll_y == scrolled  # not pulled to the end
         assert chat_view.max_scroll_y > scrolled
         for _ in range(3):  # back down, past the end
@@ -87,7 +99,10 @@ async def test_scrolled_up_it_stops_following_and_back_at_the_end_it_follows_aga
         assert chat_view.scroll_y == chat_view.max_scroll_y
         end = chat_view.max_scroll_y
         app.post_message(Shown({"type": "text", "text": "newer output\n\n"}))
-        await pilot.pause()
+        await drawn(pilot)
+        await until(
+            pilot, lambda: chat_view.max_scroll_y > end and chat_view.scroll_y == chat_view.max_scroll_y
+        )
         assert chat_view.max_scroll_y > end
         assert chat_view.scroll_y == chat_view.max_scroll_y  # following the end again
 
@@ -100,6 +115,7 @@ async def test_with_nothing_to_scroll_the_keys_leave_the_cursor_and_the_chat_vie
         chat_view = app.query_one(ChatView)
         composer = app.query_one(Composer)
         await pilot.press(*"ab", "left")
+        await until(pilot, lambda: composer.text == "ab" and composer.cursor_location == (0, 1))
         cursor, at = composer.cursor_location, chat_view.scroll_y
         await pilot.press("pageup", "pagedown")
         await pilot.pause()
@@ -114,13 +130,20 @@ async def test_with_the_slash_list_open_the_page_keys_scroll_the_chat_view_and_l
         app.frame.commands(lambda: _SPECS)
         chat_view = await _fill(app, pilot)
         await pilot.press(*"/m")
-        await pilot.pause()
         listed = app.query_one(Completions)
+        await until(  # open and laid out: the chat view has made room and is at its end again
+            pilot,
+            lambda: (
+                listed.display
+                and chat_view.region.bottom <= listed.region.y
+                and chat_view.scroll_y == chat_view.max_scroll_y
+            ),
+        )
         assert listed.display
         end = chat_view.scroll_y
         highlighted = listed.highlighted
         await pilot.press("pageup")
-        await pilot.pause()
+        await until(pilot, lambda: chat_view.scroll_y < end)
         assert chat_view.scroll_y < end  # the page key is not the list's: the conversation scrolls
         assert listed.display and listed.highlighted == highlighted
         assert app.query_one(Composer).text == "/m" and app.focused is app.query_one(Composer)
@@ -133,15 +156,15 @@ async def test_with_a_question_up_the_page_keys_are_the_modal_s_and_the_chat_vie
         answer = app.bridge.question()
         assert answer is not None
         app.post_message(Asked({"tool": "bash", "input": {"command": "ls"}}, answer))
-        await pilot.pause(0.2)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         assert isinstance(app.screen, ApprovalScreen)
         end = chat_view.scroll_y
         await pilot.press("pageup", "pagedown", "pageup")
         await pilot.pause()
         assert chat_view.scroll_y == end and not answer.done()
         await pilot.press("n")
-        await pilot.pause(0.1)
-        assert await asyncio.wait_for(answer, 1) is False
+        assert await asyncio.wait_for(answer, 60) is False
+        await until(pilot, lambda: isinstance(app.focused, Composer))
         await pilot.press("pageup")  # the composer has the key again
-        await pilot.pause()
+        await until(pilot, lambda: chat_view.scroll_y < end)
         assert chat_view.scroll_y < end

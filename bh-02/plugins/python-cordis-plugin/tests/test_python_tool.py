@@ -140,6 +140,13 @@ async def test_the_project_s_startup_file_runs_first_when_inputs_are_confined(tm
         assert "exec(open('.bh-02/startup.py').read())" in told and "broken" not in told
 
 
+async def _begun(marker: Path) -> None:
+    """Return once a startup file has written `marker`, as it began what a test means to stop."""
+    async with asyncio.timeout(60):
+        while not marker.exists():
+            await asyncio.sleep(0.01)
+
+
 def _person_s(text: str | bytes) -> Path:
     """The person's own startup file, `$XDG_CONFIG_HOME/bh-02/startup.py` (conftest gives each
     test a config directory of its own, outside its `tmp_path`), holding `text`."""
@@ -290,16 +297,16 @@ async def test_a_startup_file_stopped_part_way_keeps_what_the_opening_had_to_tel
     """The same when Ctrl-C stops the file: the input after, in the same REPL, is told why the
     REPL was started again as well as what was cut short."""
     person = _person_s("MARK = 1\n")
-    jail = Tripping()
+    jail, began = Tripping(), tmp_path / "began"
     async with _process(jail, PythonProcessConfig(root=str(tmp_path))) as k:
         await k.run("kept = MARK")
-        _person_s("import time\ntime.sleep(60)\n")
+        _person_s(f"import time\nopen({str(began)!r}, 'w').close()\ntime.sleep(60)\n")
         await jail.trip("the host undid the jail's hold on /w/private.txt")
         hanging = asyncio.create_task(k.run("kept"))
-        await asyncio.sleep(0.5)
+        await _begun(began)
         hanging.cancel()
         await asyncio.gather(hanging, return_exceptions=True)
-        told = await asyncio.wait_for(k.run("'kept' in globals()"), 5)
+        told = await asyncio.wait_for(k.run("'kept' in globals()"), 60)
     assert told == (
         "(the REPL was started again, because the host undid the jail's hold on /w/private.txt; what "
         "earlier inputs defined is gone. the earlier REPL's names are gone: MARK, kept. "
@@ -312,30 +319,31 @@ async def test_a_startup_file_stopped_part_way_is_not_run_again_in_that_repl(tmp
     """Ctrl-C as a startup file runs (it hangs, say) stops it; the next input runs in the same
     REPL without running the files again, and is told what was cut short. One that won't stop
     costs its REPL, and the next passes it over rather than hang again."""
-    person = _person_s("import time\nA = 1\ntime.sleep(60)\nB = 2\n")
+    first, second = tmp_path / "first", tmp_path / "second"
+    person = _person_s(f"import time\nA = 1\nopen({str(first)!r}, 'w').close()\ntime.sleep(60)\nB = 2\n")
     _project_s(tmp_path, "TOOLS = 2\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         hanging = asyncio.create_task(k.run("1"))
-        await asyncio.sleep(0.5)
+        await _begun(first)
         hanging.cancel()
         await asyncio.gather(hanging, return_exceptions=True)
-        told = await asyncio.wait_for(k.run("sorted(n for n in globals() if not n.startswith('_'))"), 5)
+        told = await asyncio.wait_for(k.run("sorted(n for n in globals() if not n.startswith('_'))"), 60)
     assert told == (
         f"({person} was stopped as it ran, so what it defines may be missing, and no startup file after "
         "it ran)\n['A', 'time']"
     ), told
     person.write_text(
-        "import time\nwhile True:\n    try:\n        time.sleep(60)\n"
-        "    except KeyboardInterrupt:\n        pass\n"
+        f"import time\nwhile True:\n    try:\n        open({str(second)!r}, 'w').close()\n"
+        "        time.sleep(60)\n    except KeyboardInterrupt:\n        pass\n"
     )
     async with _process(
         Confined(), PythonProcessConfig(root=str(tmp_path), grace=0.5)
     ) as k:  # one that won't stop
         hanging = asyncio.create_task(k.run("1"))
-        await asyncio.sleep(0.5)
+        await _begun(second)
         hanging.cancel()
         await asyncio.gather(hanging, return_exceptions=True)
-        told = await asyncio.wait_for(k.run("TOOLS"), 5)
+        told = await asyncio.wait_for(k.run("TOOLS"), 60)
     assert told == (
         f"(the REPL was started again; what earlier inputs defined is gone. {person} was not run: it would "
         "not stop at Ctrl-C when it last ran, so what it defines is missing (`/restart python` runs it "

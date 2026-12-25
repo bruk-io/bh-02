@@ -12,6 +12,7 @@ from textual.pilot import Pilot
 
 from tui_cordis_plugin import BhApp, frame
 from tui_cordis_plugin.messages import Asked, ReplyEnded, ReplyStarted, Shown
+from tui_cordis_plugin.testing import drawn, until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Completions, Composer
 from tui_cordis_plugin.widgets.completions import row
 
@@ -56,7 +57,7 @@ def _composer(app: BhApp) -> Composer:
 
 async def _line(app: BhApp) -> str:
     """The next line sent to the input, as the broker reads it (stripped)."""
-    return (await asyncio.wait_for(app.bridge.line(), 1)).strip()
+    return (await asyncio.wait_for(app.bridge.line(), 60)).strip()
 
 
 async def _no_line(app: BhApp) -> None:
@@ -126,12 +127,19 @@ async def test_eight_entries_on_a_short_terminal_leave_the_chat_view_its_newest_
         app.frame.commands(lambda: [{"name": f"cmd{n}", "help": "x", "usage": ""} for n in range(12)])
         for n in range(30):
             app.post_message(Shown({"type": "text", "text": f"line {n}\n\n"}))
-        await pilot.pause()
+        await drawn(pilot)
         await pilot.press("/")
-        await pilot.pause()
         listed = app.query_one(Completions)
-        assert listed.region.height == 8
         chat_view = app.query_one(ChatView)
+        await until(  # the list laid out, and the chat view made room for it
+            pilot,
+            lambda: (
+                listed.region.height == 8
+                and chat_view.region.bottom <= listed.region.y
+                and chat_view.max_scroll_y - chat_view.scroll_y <= 1
+            ),
+        )
+        assert listed.region.height == 8
         assert chat_view.region.height >= 1
         assert chat_view.max_scroll_y - chat_view.scroll_y <= 1  # the newest line stays in view
 
@@ -201,10 +209,15 @@ async def test_down_then_enter_takes_the_choice_and_up_moves_back() -> None:
     app = BhApp()
     async with app.run_test(size=_SIZE) as pilot:
         await _open(pilot)
-        await pilot.press(*"/model ", "down", "up", "down", "enter")
+        await pilot.press(*"/model ")
+        await until(pilot, lambda: _listed(app) == ["/model haiku", "/model opus"])
+        await pilot.press("down", "up", "down", "enter")
         assert await _line(app) == "/model opus"
-        await pilot.press(*"/model h", "down", "enter")  # moved: takes /model haiku? the list has it only
+        await pilot.press(*"/model h")
+        await until(pilot, lambda: _listed(app) == ["/model haiku"])
+        await pilot.press("down", "enter")  # moved: takes /model haiku? the list has it only
         assert await _line(app) == "/model haiku"
+        await drawn(pilot)  # the cleared composer's change is handled before the app leaves
 
 
 async def test_escape_closes_the_list_for_the_line_and_the_text_area_never_sees_it() -> None:
@@ -306,13 +319,13 @@ async def test_a_question_closes_the_list_and_none_opens_while_one_is_up() -> No
         answer = app.bridge.question()
         assert answer is not None
         app.post_message(Asked({"tool": "bash", "input": {"command": "ls"}}, answer))
-        await pilot.pause(0.1)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         assert isinstance(app.screen, ApprovalScreen) and not app.query_one(Completions).display
         _composer(app).text = "/mo"  # typed while a question is up
         await pilot.pause()
         assert not app.query_one(Completions).display
         await pilot.press("n")  # the answer: no
-        await pilot.pause(0.1)
+        await until(pilot, lambda: answer.done() and not app.asking and isinstance(app.focused, Composer))
         assert await answer is False and not app.asking
         assert not app.query_one(Completions).display  # not reopened until the text changes
         assert isinstance(app.focused, Composer)
@@ -328,10 +341,18 @@ async def test_the_palette_over_an_open_list_closes_it_and_its_choice_opens_the_
         await pilot.press("/")
         await pilot.pause()
         await pilot.press("ctrl+p")
-        await pilot.pause(0.1)
+        await until(pilot, lambda: isinstance(app.screen, CommandPalette))
         assert isinstance(app.screen, CommandPalette) and not app.query_one(Completions).display
         await pilot.press(*"model", "enter")  # `/model` takes arguments: it goes in the composer
-        await pilot.pause(0.2)
+        await until(
+            pilot,
+            lambda: (
+                not isinstance(app.screen, CommandPalette)
+                and _composer(app).text == "/model "
+                and isinstance(app.focused, Composer)
+                and _listed(app) == ["/model haiku", "/model opus"]
+            ),
+        )
         assert _composer(app).text == "/model " and isinstance(app.focused, Composer)
         assert _listed(app) == ["/model haiku", "/model opus"]
 
@@ -360,13 +381,15 @@ async def test_commands_changing_while_open_are_not_read_and_a_gone_one_is_sent_
         await _open(pilot)
         specs: list[Mapping[str, Any]] = []
         await pilot.press(*"/cl")
-        await pilot.pause()
+        await until(pilot, lambda: _listed(app) == ["/clear"])
         app.frame.commands(lambda: specs)  # every command gone since the list opened
         await pilot.press("e")
+        await until(pilot, lambda: _composer(app).text == "/cle")
         await pilot.pause()
         assert _listed(app) == ["/clear"]
         await pilot.press("enter")  # `/cle` is a strict prefix: it takes the stale entry
         assert await _line(app) == "/clear"  # the chat row answers it as an unknown command
+        await drawn(pilot)  # the cleared composer's change is handled before the app leaves
 
 
 async def test_enter_on_an_entry_while_a_reply_streams_is_drawn_after_the_reply() -> None:

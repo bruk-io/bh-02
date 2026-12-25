@@ -10,6 +10,7 @@ from textual.widgets import Collapsible, Static
 
 from tui_cordis_plugin import BhApp, History, frame, replayable
 from tui_cordis_plugin.messages import Noted, ReplyEnded, ReplyStarted, Shown
+from tui_cordis_plugin.testing import drawn, until
 from tui_cordis_plugin.widgets import ChatView, Stream
 
 _SIZE = (120, 36)
@@ -40,7 +41,7 @@ async def test_every_kind_of_event_gets_a_block_of_its_own_kind() -> None:
         ):
             app.post_message(Shown(event))
         app.post_message(ReplyEnded())
-        await pilot.pause()
+        await drawn(pilot)
         assert chat_view.blocks()[before:] == [
             ("thinking", "Let me check.\nThen answer."),
             ("text", "Here is the plan:\n• run it"),
@@ -70,7 +71,7 @@ async def test_a_model_step_s_usage_in_parts_is_one_line_after_what_it_said() ->
         ):
             app.post_message(Shown(event))
         app.post_message(ReplyEnded())
-        await pilot.pause()
+        await drawn(pilot)
         assert [b for b in chat_view.blocks() if b[0] != "note"] == [
             ("text", "Running it."),
             ("tool_call", "⏺ python\n1"),
@@ -90,20 +91,20 @@ async def test_a_line_typed_while_a_reply_streams_is_drawn_after_it() -> None:
         app.post_message(ReplyStarted())
         app.post_message(Shown({"type": "usage", "input_tokens": 900, "output_tokens": 0, "partial": True}))
         app.post_message(Shown({"type": "text", "text": "twenty-"}))
-        await pilot.pause()
+        await drawn(pilot)
         app.send("What is 3+4?")
-        await pilot.pause()
+        await drawn(pilot)
         app.post_message(Shown({"type": "text", "text": "eight"}))
         app.post_message(Shown({"type": "usage", "input_tokens": 0, "output_tokens": 118}))
         app.post_message(ReplyEnded())
-        await pilot.pause()
+        await drawn(pilot)
         assert [b for b in chat_view.blocks() if b[0] != "note"] == [
             ("text", "twenty-eight"),
             ("usage", "900 in · 118 out"),
             ("user", "› What is 3+4?"),
         ]
         app.send("and 5+5?")  # no reply streaming: drawn at once
-        await pilot.pause()
+        await drawn(pilot)
         assert chat_view.blocks()[-1] == ("user", "› and 5+5?")
 
 
@@ -111,11 +112,11 @@ async def test_thinking_folds_to_one_line_once_the_reply_moves_on() -> None:
     app = BhApp()
     async with app.run_test(size=_SIZE) as pilot:
         app.post_message(Shown({"type": "thinking", "text": "first\nsecond"}))
-        await pilot.pause()
+        await drawn(pilot)
         (thinking,) = app.query(Collapsible)
         assert not thinking.collapsed  # open while it streams
         app.post_message(Shown({"type": "text", "text": "Answer."}))
-        await pilot.pause()
+        await drawn(pilot)
         assert thinking.collapsed and thinking.title == "thinking · 2 lines"
         assert "second" not in _screen(app) and "thinking · 2 lines" in _screen(app)
 
@@ -135,6 +136,7 @@ async def test_a_long_reply_streams_without_slowing_down() -> None:
                     await pilot.pause()
             await pilot.pause()
             quarters.append(time.perf_counter() - started)
+        await drawn(pilot)
         stream = app.query_one(Stream)
         assert stream.text.count("\n") == 2000 and stream.text.startswith("Line 0 has")
         assert stream.pieces <= 2000 // 20  # a widget per couple of dozen lines, not per chunk
@@ -156,6 +158,7 @@ async def test_a_long_paragraph_with_no_newline_streams_without_slowing_down() -
                     await pilot.pause()
             await pilot.pause()
             quarters.append(time.perf_counter() - started)
+        await drawn(pilot)
         stream = app.query_one(Stream)
         assert "\n" not in stream.text and stream.text.count("word") == 3000
         assert stream.text.startswith("word00000 and **some** more word00001")
@@ -170,7 +173,7 @@ async def test_wrapped_lines_keep_their_gutter() -> None:
     async with app.run_test(size=(80, 40)) as pilot:
         app.post_message(Shown({"type": "tool_call", "id": "c", "name": "python", "input": {"code": long}}))
         app.post_message(Shown({"type": "tool_result", "call_id": "c", "content": long, "is_error": False}))
-        await pilot.pause()
+        await drawn(pilot)
         code = app.query_one(".tool_call .code", Static)
         body = app.query_one(".tool_result .body", Static)
         marker = app.query_one(".tool_result .marker", Static)
@@ -190,7 +193,7 @@ async def test_a_diff_result_and_an_unusual_stop_are_drawn() -> None:
         diff = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new"
         app.post_message(Shown({"type": "tool_result", "call_id": "c", "content": diff, "is_error": False}))
         app.post_message(Shown({"type": "stop", "reason": "max_tokens"}))
-        await pilot.pause()
+        await drawn(pilot)
         screen = _screen(app)
         assert "+new" in screen and "stopped: max_tokens" in screen
 
@@ -200,19 +203,20 @@ async def test_what_is_shown_is_kept_and_drawn_again_by_the_next_app(tmp_path: P
     first = BhApp(history=History(str(path)))
     async with first.run_test(size=_SIZE) as pilot:
         await pilot.press(*"hello", "enter")
+        await until(pilot, lambda: ("user", "› hello") in first.query_one(ChatView).blocks())
         for text in ("Hel", "lo ", "back"):
             first.post_message(Shown({"type": "text", "text": text}))
         first.post_message(Shown({"type": "tool_call", "id": "c", "name": "python", "input": {"code": "1"}}))
         first.post_message(ReplyEnded())
         first.post_message(Noted("error: slow down", "failure"))
-        await pilot.pause()
+        await drawn(pilot)
     kinds = [json.loads(line)["type"] for line in path.read_text().splitlines()]
     assert kinds == ["user", "text", "text", "text", "tool_call", "reply_end", "noted"]
 
     history = History(str(path))
     second = BhApp(history=history, replay=replayable(history.read(), 400))
     async with second.run_test(size=_SIZE) as pilot:
-        await pilot.pause()
+        await drawn(pilot)
         assert second.query_one(ChatView).blocks() == [
             ("user", "› hello"),
             ("text", "Hello back"),  # the streamed run, merged
@@ -225,7 +229,7 @@ async def test_what_is_shown_is_kept_and_drawn_again_by_the_next_app(tmp_path: P
             ),
         ]
         await pilot.press(*"again", "enter")
-        await pilot.pause()
+        await until(pilot, lambda: ("user", "› again") in second.query_one(ChatView).blocks())
     assert json.loads(path.read_text().splitlines()[-1]) == {"type": "user", "text": "again"}
 
 
@@ -240,7 +244,7 @@ async def test_a_reply_end_closes_its_reply_and_counts_its_usage_when_resumed(tm
         first.post_message(ReplyEnded())
         first.post_message(Shown({"type": "text", "text": "two"}, stopped))
         first.post_message(ReplyEnded())
-        await pilot.pause()
+        await drawn(pilot)
     history = History(str(path))
     entries = history.read()
     assert [entry["type"] for entry in entries] == ["text", "reply_end", "text", "usage", "reply_end"]
@@ -248,7 +252,7 @@ async def test_a_reply_end_closes_its_reply_and_counts_its_usage_when_resumed(tm
 
     second = BhApp(history=history, replay=replayable(entries, 400))
     async with second.run_test(size=_SIZE) as pilot:
-        await pilot.pause()
+        await drawn(pilot)
         blocks = second.query_one(ChatView).blocks()
         assert [text for kind, text in blocks if kind == "text"] == ["one", "two"]  # not "onetwo"
 
@@ -259,7 +263,7 @@ async def test_a_history_that_cannot_be_kept_is_said_once_and_the_app_goes_on(tm
     async with app.run_test(size=_SIZE) as pilot:
         await pilot.press(*"one", "enter")
         await pilot.press(*"two", "enter")
-        await pilot.pause()
+        await until(pilot, lambda: ("user", "› two") in app.query_one(ChatView).blocks())
         failures = [text for kind, text in app.query_one(ChatView).blocks() if kind == "failure"]
         assert len(failures) == 1 and failures[0].startswith("history is not being kept")
         assert app.return_code is None
@@ -276,18 +280,18 @@ async def test_cleared_drops_the_conversation_from_the_screen_and_a_resume_start
     first = BhApp(history=History(str(path)))
     async with first.run_test(size=_SIZE) as pilot:
         await pilot.press(*"hello", "enter")
-        assert await asyncio.wait_for(first.bridge.line(), 1) == "hello"  # the chat row reads it
+        assert await asyncio.wait_for(first.bridge.line(), 60) == "hello"  # the chat row reads it
         first.post_message(Shown({"type": "text", "text": "old reply"}, used))
         first.post_message(ReplyEnded())
-        await pilot.pause()
+        await drawn(pilot)
         assert ("text", "old reply") in first.query_one(ChatView).blocks()
         cleared = {"type": "note", "text": "the conversation was cleared"}
         first.post_message(Shown({"type": "cleared"}, cleared))
         first.post_message(ReplyEnded())
-        await pilot.pause()
+        await drawn(pilot)
         assert first.query_one(ChatView).blocks() == [("note", "the conversation was cleared")]
         await pilot.press(*"after", "enter")
-        await pilot.pause()
+        await until(pilot, lambda: ("user", "› after") in first.query_one(ChatView).blocks())
     kinds = [json.loads(line)["type"] for line in path.read_text().splitlines()]
     assert kinds == ["user", "text", "usage", "reply_end", "cleared", "note", "reply_end", "user"]
 
@@ -296,7 +300,7 @@ async def test_cleared_drops_the_conversation_from_the_screen_and_a_resume_start
     assert replay.skipped == 0  # cleared, not trimmed: nothing is said to be left out
     second = BhApp(history=history, replay=replay)
     async with second.run_test(size=_SIZE) as pilot:
-        await pilot.pause()
+        await drawn(pilot)
         blocks = second.query_one(ChatView).blocks()
         assert blocks[:2] == [("note", "the conversation was cleared"), ("user", "› after")]
         assert all("old reply" not in text and "hello" not in text for _, text in blocks)
