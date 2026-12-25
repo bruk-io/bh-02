@@ -8,7 +8,7 @@ foreground or, with `background`, to `agent_wait`. The design is decision-0002
 
 | Row | Binds | Consumes |
 |---|---|---|
-| `subagents:parent` | `asker`: `confirm(question)` over the parent's `output`, only for a question labelled with an agent; `roster`: how many children run and a way to hear it change (read-only); registers the `agent`, `agent_wait`, `agent_send` and `agent_stop` tools (`runs="harness"`), the command `/agents` (list, `stop [NAME]`, `watch NAME`) and a note for the stop notice and the `system` section `agents` (naming the types there are); config: `rows` (the parent's rows a child is made of, by id: `loop`, `tools`, `transcript`, `model`, `system`, `asides`, `carried`, `access`, `memory`, `on-touch`, `executor`, `python`; never auto memory), `tools` (those of `rows` a type may grant, `["python"]`; every other row each child has), `transcript_row` (`transcript`), `model_row` (`model`), `start` (seconds a child has to come up, 30), `max_running` (children at once, 4), `session_agents` (children started before each further start is asked, 16) | `tools` (`register`), `commands` (`register`, `on_stop`), `model` (its lifetime alone), `system` (`add`), `output` (`confirm`: behind `asker`, and a start it asks about; `show`: a note, one when a child's event log stopped being written among them, and each child's usage), `loader` (`rows`), `host` (`trusted`: where type files are read) |
+| `subagents:parent` | `asker`: `confirm(question)` over the parent's `output`, only for a question labelled with an agent; `roster`: how many children run and a way to hear it change (read-only); registers the `agent`, `agent_wait`, `agent_send` and `agent_stop` tools (`runs="harness"`), the command `/agents` (list, `stop [NAME]`, `watch NAME`) and a note for the stop notice and the `system` section `agents` (naming the types there are); config: `rows` (the parent's rows a child is made of, by id: `loop`, `tools`, `transcript`, `model`, `system`, `asides`, `carried`, `access`, `memory`, `on-touch`, `executor`, `python`; never auto memory), `tools` (those of `rows` a type may grant, `["python"]`; every other row each child has), `transcript_row` (`transcript`), `model_row` (`model`), `start` (seconds a child has to come up, 30), `max_running` (children at once, 4), `session_agents` (children started before each further start is asked, 16), `background_seconds` (how long a background child runs before the person is asked whether it goes on; 1800, 0 for no limit) | `tools` (`register`), `commands` (`register`, `on_stop`), `model` (its lifetime alone), `system` (`add`), `asides` (`add`: that a background child ended), `output` (`confirm`: behind `asker`, and a start it asks about; `show`: a note, one when a child's event log stopped being written among them, and each child's usage), `loader` (`rows`), `host` (`trusted`: where type files are read) |
 | `subagents:status` | the status bar's `agents` field: `agents: N running` while a sub-agent runs, absent at none; config: none | `roster` (`running`, `watch`), `frame` (`status`) |
 | `subagents:output` | a child's `output`, inside its realm: `confirm(question)` through `asker`, the question labelled `agent: {name, type}`; nothing else; config: `name`, `type` | `asker` |
 | `subagents:child` | nothing: a child's own row, inside its realm: its type's section of the prompt (`agent`) and its `loop` passed to the call that mounted it; config: `hand`, `section` | `loop`, `system`, `asides` (`add`: what `agent_send` left) |
@@ -125,12 +125,36 @@ In the foreground the call waits for the report. With `background=True` it answe
 name at once (`agent NAME (TYPE) started in the background; ...`) and the run goes on as a task
 of this row's; `agent_wait(names, timeout?)` (`tools.agent_wait(names=[...])` in an input)
 returns the reports of those agents in the order they finish, waiting until all have or
-`timeout` seconds pass (none: until all have), then says which still run and which names this
-row gave no background agent. A report is kept: waiting again returns it again. `background`
+`timeout` seconds pass (none: until all have), then says which still run, each with what it is
+doing, the model steps it has used of its type's limit, the seconds it has run and the last tool
+it called, and which names this row gave no background agent. A report is kept: waiting again returns it again. `background`
 is a boolean and `timeout` a number of seconds: the loop's schema check refuses anything else
 before the tool runs, and the tool answers it with text of its own when it is run bare
 (`background` such as `"true"` starts nothing; a `timeout` that is NaN or infinite is refused
 and nothing is waited for).
+
+## Limits, and telling the parent
+
+A child's reply ends at its type's `steps` with no question: the loop row it gets has
+`max_steps = 0`, so the main conversation's 50 steps do not apply. Its python inputs ask at the
+python row's `seconds` as the parent's do, labelled with the agent. A foreground child has no time
+limit of its own: it is within the call that waits for it, and its questions count against none of
+that call's time.
+
+A background child is timed by `background_seconds` (1800, 0 for none) from when its loop is up,
+with the time any question is open left out. At the limit the run holds it, so it starts no model
+step and no call (one already under way finishes), and puts a limit question to the person
+labelled with the agent (`time_question`). A yes gives as long again. A no, or nobody to answer,
+ends it: its report says its time limit ended it and holds what it had, and its python process
+ends with it. `agent_stop` and `/agents stop` take the question down. A patch replaces the row's
+whole `config`: `id = "agents"`, `config = { background_seconds = 3600 }`.
+
+When a background child ends, the parent's model is told once, as an aside: with the result of its
+next call of any tool, or on the person's next message, and nothing is started to tell it. The
+aside names the agent, its type and how it ended (it answered, its step limit or its time limit
+ended it, it was stopped, or it failed) and that `agent_wait` returns its report; it holds nothing
+the child wrote and no error's text. What `agent_wait` returned or `agent_stop` ended is not told
+again. A restart of the row (`/clear`, `/model`, `/restart agents`) drops what was not yet told.
 
 ## Questions, and nothing else of the parent's output
 

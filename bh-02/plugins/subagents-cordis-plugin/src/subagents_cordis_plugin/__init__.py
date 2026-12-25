@@ -20,6 +20,7 @@ from subagents_cordis_plugin.agents import (
 from subagents_cordis_plugin.child import (
     PREFIX,
     ChildRow,
+    Progress,
     Report,
     Steps,
     agents_dir,
@@ -75,6 +76,7 @@ __all__ = [
     "EventLog",
     "GENERAL",
     "PREFIX",
+    "Progress",
     "SHIPPED",
     "STEPS",
     "AgentType",

@@ -70,6 +70,22 @@ about 600 characters, the rest counted.
 
 `Ctrl+C` interrupts the running input, and the namespace survives it.
 
+## How long an input runs
+
+An input still running after 600 seconds (the `python` row's `seconds`, 0 for no limit) has bh-02
+ask you whether it keeps going, while it keeps running; if it ends first, the question goes away.
+A yes gives it 600 seconds more. A no, or nobody to answer, interrupts it as `Ctrl+C` does: what
+it printed is kept, the model is told it reached its time limit and to split the work, and the
+namespace survives. An input that does not end then has its process stopped, and the model is told
+its variables are gone. Time a question is open (an approval, a `tools.NAME(...)` call's) is not
+counted. A patch replaces the row's whole `config`:
+
+```toml
+[[plugin]]
+id = "python"
+config = { seconds = 1800 }
+```
+
 ## Startup files
 
 A new Python process can run setup code before the first input, when it is jailed:

@@ -1,5 +1,6 @@
 """A sub-agent as data: its name, its rows, its label and its report, as functions."""
 
+import asyncio
 import datetime
 import errno
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from cordis_helpers import Allowance, under
 from host_paths import Failure, Replaced
 from subagents_cordis_plugin import (
     GENERAL,
@@ -16,6 +18,7 @@ from subagents_cordis_plugin import (
     AgentType,
     Asker,
     Labelled,
+    Progress,
     Report,
     agents_dir,
     background_flag,
@@ -27,6 +30,7 @@ from subagents_cordis_plugin import (
     report_of,
     timeout_seconds,
     unknown_type,
+    waited,
 )
 
 
@@ -84,13 +88,21 @@ def test_a_child_s_rows_are_the_parent_s_kept_ones_prefixed_with_what_is_its_own
         ("agents/general-1/agent", "subagents:child"),
     ]
     by_id = {r.id: r.config for r in rows}
-    assert by_id["agents/general-1/loop"] == {"requires": ["python"]}
+    assert by_id["agents/general-1/loop"] == {"requires": ["python"], "max_steps": 0}
     assert by_id["agents/general-1/transcript"] == {"path": "/s/abc/agents/general-1/transcript.jsonl"}
     assert by_id["agents/general-1/model"] == {"state": "/s/abc/agents/general-1/claude", "default": "opus"}
     assert by_id["agents/general-1/output"] == {"name": "general-1", "type": "general"}
     assert by_id["agents/general-1/agent"]["hand"] == "the hand"
     assert "You are agent general-1, of type general" in by_id["agents/general-1/agent"]["section"]
     assert _PARENT[2].config["state"] == "/s/abc/claude"  # the parent's own config is untouched
+
+
+def test_a_child_s_loop_takes_no_step_limit_so_its_type_s_steps_alone_end_it() -> None:
+    """A type may allow more than the 50 steps a reply takes before the person is asked."""
+    rows = _rows(AgentType("long", "{name}", steps=200))
+    loop = next(r for r in rows if r.use == "agent:loop")
+    assert loop.config["max_steps"] == 0
+    assert "max_steps" not in _PARENT[0].config  # the parent's loop keeps its own
 
 
 def test_a_type_naming_a_model_sets_it_and_a_parent_in_memory_has_children_in_memory() -> None:
@@ -291,6 +303,21 @@ def test_a_timeout_that_is_no_number_is_refused_saying_what_to_give(value: objec
     assert "such as timeout=30" in said and "leave it out to wait until all" in said
 
 
+def test_agent_wait_words_each_agent_still_running_after_the_reports() -> None:
+    running = [
+        Progress("general-1", "calling python", steps=3, limit=30, seconds=12.4, tool="python"),
+        Progress("explore-1", "thinking", steps=0, limit=20, seconds=0.2),
+        Progress("general-2", "waiting to start"),
+    ]
+    assert waited([("general-3", "Report from agent general-3 (general)")], running, [], []) == (
+        "Report from agent general-3 (general)\n\n"
+        "Still running (agent_wait again for their reports):\n"
+        "- general-1: calling python; 3 of 30 model steps used; running 12 s; last tool python\n"
+        "- explore-1: thinking; 0 of 20 model steps used; running 0 s; last tool none yet\n"
+        "- general-2: waiting to start"
+    )
+
+
 _LOG = "/s/abc/agents/general-1/events.jsonl"
 
 
@@ -313,3 +340,35 @@ def test_the_time_a_log_failed_is_told_in_utc_and_an_error_with_no_text_of_its_o
     )
     said = log_stopped("explore-2", "explore", _LOG, gone)
     assert "(it failed at 2026-10-18T20:11:21.345Z): the file went;" in said
+
+
+def test_a_report_of_a_child_ended_by_its_time_limit_says_so_and_holds_what_it_had() -> None:
+    said = framed("general-1", "general", Report("half done", None), seconds=1800)
+    assert "half done" in said and "Its time limit, 1800 seconds, ended it" in said
+
+
+def test_a_background_agent_s_seconds_are_1800_and_a_bad_value_says_what_to_write() -> None:
+    assert AgentsConfig().background_seconds == 1800
+    assert AgentsConfig(background_seconds=0).background_seconds == 0
+    for bad in (-1, float("nan"), "1800", True, None):
+        with pytest.raises(ValueError, match="`background_seconds`"):
+            AgentsConfig(background_seconds=bad)  # type: ignore[arg-type]
+
+
+async def test_a_sub_agent_s_question_counts_against_no_time_limit_of_its_parent_call() -> None:
+    now = [0.0]
+
+    async def never(seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    class Slow(_Screen):
+        async def confirm(self, question: Mapping[str, Any]) -> bool:
+            now[0] += 100  # the person takes their time
+            return await super().confirm(question)
+
+    allowance = Allowance(10, lambda: now[0], never)
+    child = Labelled(Asker(Slow()), "general-1", "general")
+    with under(allowance):
+        assert await child.confirm({"name": "python", "input": {}})
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(allowance.spent(), 0.05)

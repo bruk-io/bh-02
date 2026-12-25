@@ -2,7 +2,7 @@
 registration among others, never something the loop knows of."""
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from typing import Any, cast
 
 import pytest
@@ -554,3 +554,17 @@ async def test_a_show_cannot_set_a_question_s_runs_agent_or_name_for_a_nested_ca
     assert approval.asked[1:] == [
         {"name": "echo", "input": {"text": "inside"}, "runs": "host", "title": "t", "lines": ["x"]}
     ]
+
+
+def test_a_tool_with_a_time_limit_says_how_a_call_of_it_is_ended() -> None:
+    async def run(input: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {"content": ""}
+
+    tools = ToolBroker()
+    for seconds, end in ((10, None), (-1, lambda: None)):
+        with pytest.raises(ValueError, match="`seconds`|`end`"):
+            tools.register({"name": "slow"}, run, seconds=seconds, end=end)
+    remove = tools.register({"name": "slow"}, run, seconds=10, end=lambda: None)
+    registered = tools.get("slow")
+    assert registered is not None and registered.seconds == 10 and registered.end is not None
+    remove()

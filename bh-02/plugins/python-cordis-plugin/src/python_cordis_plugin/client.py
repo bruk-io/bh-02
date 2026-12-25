@@ -13,6 +13,9 @@ comes back as the input's text, never as an exception. Interrupting an input (ca
 through the jail, which the worker turns into `KeyboardInterrupt` in the input, and waits for the
 input to say it ended: the namespace survives. A worker that dies is started again on the next
 input, and that input is told its earlier variables are gone, and why, when the jail ended it.
+An input can also be asked to end without being cancelled (`end_input`): the call it has out to one
+of bh-02's tools is cancelled, the same SIGINT is sent, and the input answers as it would have, with
+what it printed. One that does not end within `grace` has its process stopped, and is told so.
 After each input, `touched()` is the project's files it opened, read or written (the worker's
 audit hook): what an `asides` function is given to say what applies to them.
 
@@ -92,6 +95,12 @@ _CHECK_S = 120.0
 # so a `done` is under 500 KB. asyncio's default of 64 KiB would fail on 20,000 emoji.
 _LINE_LIMIT = 1 << 20
 _CONFIG_HOME = "$XDG_CONFIG_HOME/"  # a startup file in the person's config directory
+_ENDED_CALL = "error: this input was ended, so this call did not run or did not finish"
+_UNRUN = "this input did not run: it was asked to end while the REPL's startup files ran"
+_STOPPED = (
+    "the input did not end within {grace:g} seconds of being interrupted, so the REPL's process was "
+    "stopped: its variables are gone, and a new one starts with the next input"
+)
 _LEFT = (
     "error: the python row this call was made to has since left (restarted or removed), so this "
     "input did not run and no REPL was started for it; a call made now goes to the python row there "
@@ -183,14 +192,23 @@ class PythonProcessConfig:
     one file. `mypy_cache` is the directory (from `root`, or absolute) where mypy keeps its cache for
     the type check of those files at each start: in the project because that is where a jail can
     write that outlives it (mypy puts a `.gitignore` of `*` in it, so git ignores it), and a cache is
-    what makes the check take a fraction of a second, not seconds."""
+    what makes the check take a fraction of a second, not seconds. `seconds` is how long an input
+    runs before the person is asked whether it goes on, as long again for each yes; 0 for no
+    limit."""
 
     root: str = "."
     grace: float = 5.0
     startup: Sequence[str] = ("$XDG_CONFIG_HOME/bh-02/startup.py", ".bh-02/startup.py")
     mypy_cache: str = ".bh-02/mypy_cache"
+    seconds: float = 600
 
     def __post_init__(self) -> None:
+        seconds = self.seconds
+        if isinstance(seconds, bool) or not isinstance(seconds, int | float) or not seconds >= 0:
+            raise ValueError(
+                f"the python row's `seconds` is {seconds!r}; give it how long an input runs before the "
+                "person is asked whether it goes on, in seconds (600 when left out, 0 for no limit)"
+            )
         names = (self.startup,) if isinstance(self.startup, str) else self.startup
         if not isinstance(names, Sequence) or not all(isinstance(name, str) for name in names):
             raise TypeError(
@@ -647,6 +665,8 @@ class PythonProcess:
         self._starting = asyncio.Lock()  # held as a worker starts, which leaving waits for
         self._left = False  # left (`__aexit__`): no worker starts again
         self._process: Jailed | None = None
+        self._ending: asyncio.Event | None = None  # set to end the running input; None with none running
+        self._calling: asyncio.Future[dict[str, Any]] | None = None  # the tool call the input waits on
         # the last worker this python row started, kept once it has stopped: what its jail is (`reads`,
         # `notice`, `report`, `writes`) is this row's, never another program's of the same jail,
         # and stays what the model was told until a new worker starts
@@ -755,6 +775,14 @@ class PythonProcess:
         the end."""
         return self._touched
 
+    def end_input(self) -> None:
+        """Ask the running input to end, without cancelling its call: the tool call it waits on is
+        cancelled, the interrupt Ctrl-C sends is sent, and the call answers as usual, with what the
+        input printed. One that does not end within the config's `grace` has its process stopped. Asked
+        while a startup file runs, the input after it does not run. Nothing when no input runs."""
+        if self._ending is not None:
+            self._ending.set()
+
     async def stopped(self) -> str:
         """`/release` (the python row registers it with the runner): end the worker now, so the
         runner can let go of what its jail holds on the host, and say so ("" when none ran). The
@@ -771,64 +799,74 @@ class PythonProcess:
 
     async def _execute(self, code: str) -> _Output:
         async with self._lock:
-            if self._left:
-                return _Output("", _LEFT)
-            if self._reader is not None and (self._reader.at_eof() or self._ended()):
-                # the worker ended between inputs (its jail ended it): start it again for this one.
-                # The jail may say so before the socket's end has reached this event loop, and an
-                # input sent then would go to the worker that ended
-                self._why = self._ended()
-                await self._stop()
-            if self._writer is None:
-                try:
-                    await self._start()
-                except Exception as error:  # the jail would not start it: the input says so
-                    await self._stop()
-                    return _Output(
-                        "",
-                        f"error: the REPL could not be started again ({error}), so this input did "
-                        "not run; the next input tries again, and if it keeps failing, tell the "
-                        "person (`/restart python` starts the row afresh)",
-                    )
-                if self._left:  # none was started, or one `__aexit__` is waiting to stop
-                    return _Output("", _LEFT)
-                self._restarted = True
-            prefix, self._pending = (f"({self._pending})\n" if self._pending else ""), ""
+            self._ending = asyncio.Event()
             try:
-                if self._fresh:
-                    # never twice in one worker: an opening stopped part-way (Ctrl-C) is not rerun
-                    self._fresh = False
-                    prefix, self._restarted = prefix + await self._opening(), False
-                prefix += self._offered()
-                before, unlisted = self._names, self._unlisted
-                ran = await self._exchange(code)
-                if not unlisted and not self._unlisted:  # a listing cut short can't say what went
-                    prefix += _told([changed(before, self._names)] if before != self._names else [])
-            except ConnectionError as error:
-                why = self._ended()
-                await self._stop()
-                said = f" because {why}" if why else ""
-                if isinstance(error, _StartupEnded):
-                    return _Output(
-                        prefix + error.told,
-                        f"the REPL's process ended as {error.name} ran, before this input{said}, so this "
-                        f"input did not run; a new one starts with the next, without {error.name} "
-                        "(`/restart python` runs it again)",
-                    )
-                return _Output(
-                    prefix,
-                    f"the REPL's process ended during this input{said}; a new one starts with the next",
-                )
-            except ValueError as error:
-                # a line over the limit, or one that is not JSON: what follows can't be trusted
-                # to line up with an input, so the worker is replaced rather than read on
+                return await self._input(code)
+            finally:
+                self._ending = None
+
+    async def _input(self, code: str) -> _Output:
+        if self._left:
+            return _Output("", _LEFT)
+        if self._reader is not None and (self._reader.at_eof() or self._ended()):
+            # the worker ended between inputs (its jail ended it): start it again for this one.
+            # The jail may say so before the socket's end has reached this event loop, and an
+            # input sent then would go to the worker that ended
+            self._why = self._ended()
+            await self._stop()
+        if self._writer is None:
+            try:
+                await self._start()
+            except Exception as error:  # the jail would not start it: the input says so
                 await self._stop()
                 return _Output(
-                    prefix,
-                    f"error: the REPL's answer to this input could not be read ({error}); a new "
-                    "REPL starts with the next input, without the earlier variables",
+                    "",
+                    f"error: the REPL could not be started again ({error}), so this input did "
+                    "not run; the next input tries again, and if it keeps failing, tell the "
+                    "person (`/restart python` starts the row afresh)",
                 )
-            return _Output(prefix + ran.output, ran.error, ran.touched, ran.refused) if prefix else ran
+            if self._left:  # none was started, or one `__aexit__` is waiting to stop
+                return _Output("", _LEFT)
+            self._restarted = True
+        prefix, self._pending = (f"({self._pending})\n" if self._pending else ""), ""
+        try:
+            if self._fresh:
+                # never twice in one worker: an opening stopped part-way (Ctrl-C) is not rerun
+                self._fresh = False
+                prefix, self._restarted = prefix + await self._opening(), False
+            if self._end_asked():
+                gone = "" if self._writer is not None else f": {_STOPPED.format(grace=self._config.grace)}"
+                return _Output(prefix, _UNRUN + gone)
+            prefix += self._offered()
+            before, unlisted = self._names, self._unlisted
+            ran = await self._exchange(code)
+            if not unlisted and not self._unlisted:  # a listing cut short can't say what went
+                prefix += _told([changed(before, self._names)] if before != self._names else [])
+        except ConnectionError as error:
+            why = self._ended()
+            await self._stop()
+            said = f" because {why}" if why else ""
+            if isinstance(error, _StartupEnded):
+                return _Output(
+                    prefix + error.told,
+                    f"the REPL's process ended as {error.name} ran, before this input{said}, so this "
+                    f"input did not run; a new one starts with the next, without {error.name} "
+                    "(`/restart python` runs it again)",
+                )
+            return _Output(
+                prefix,
+                f"the REPL's process ended during this input{said}; a new one starts with the next",
+            )
+        except ValueError as error:
+            # a line over the limit, or one that is not JSON: what follows can't be trusted
+            # to line up with an input, so the worker is replaced rather than read on
+            await self._stop()
+            return _Output(
+                prefix,
+                f"error: the REPL's answer to this input could not be read ({error}); a new "
+                "REPL starts with the next input, without the earlier variables",
+            )
+        return _Output(prefix + ran.output, ran.error, ran.touched, ran.refused) if prefix else ran
 
     async def _opening(self) -> str:
         """What a new Python process's first input is told before its own output, when there is anything
@@ -863,6 +901,8 @@ class PythonProcess:
             )
         spare = _BUDGET  # of the signatures the model is told, what the files after this one may spend
         for index, startup in enumerate(ready if confined else ()):
+            if self._end_asked():
+                break
             if startup.name in self._passed:
                 asides.append(
                     f"{startup.name} was not run: {self._passed[startup.name]} when it last ran, so what "
@@ -891,6 +931,14 @@ class PythonProcess:
                         ]
                     )
                 raise
+            if self._end_asked():
+                if self._writer is None:  # it would not end: the next worker would only run it again
+                    self._passed[startup.name] = "it would not end when it was asked to"
+                asides.append(
+                    f"{startup.name} was ended as it ran, so what it defines may be missing, and no startup "
+                    "file after it ran"
+                )
+                break
             when = "first" if index == 0 else "next"
             if ran.error:
                 left = f" ({startup.why})" if startup.why else ""
@@ -917,7 +965,7 @@ class PythonProcess:
         there was nothing to check. Both are the file's, so one that ends the worker or is stopped
         ends this one's, and `_opening` answers either the same way."""
         ran = await self._exchange(_startup_input(startup.path, startup.source))
-        if ran.error or not _bound(_last(ran.output)):
+        if ran.error or not _bound(_last(ran.output)) or self._end_asked():
             return ran, None
         cache = str(Path(self._config.root).resolve() / self._config.mypy_cache)
         return ran, await self._exchange(_check_input(startup.path, cache, startup.source))
@@ -965,6 +1013,10 @@ class PythonProcess:
                 ready.append(_Ready(startup.name, str(startup.path), source))
         return ready
 
+    def _end_asked(self) -> bool:
+        """Whether the running input has been asked to end (`end_input`)."""
+        return self._ending is not None and self._ending.is_set()
+
     def _ended(self) -> str:
         """Why the jail ended the worker itself, or ""."""
         return self._process.ended() if self._process is not None else ""
@@ -972,11 +1024,38 @@ class PythonProcess:
     async def _exchange(self, code: str) -> _Output:
         asking = list(self._access.asking()) if self._access is not None else []
         self._send({"op": "exec", "code": code, "ask": asking, "tools": self._offered_specs()})
+        reading = asyncio.ensure_future(self._until_done())
+        ending = asyncio.ensure_future(self._asked_to_end())
         try:
-            return await self._until_done()
+            await asyncio.wait({reading, ending}, return_when=asyncio.FIRST_COMPLETED)
+            return await (reading if reading.done() else self._end(reading))
         except asyncio.CancelledError:
+            reading.cancel()  # the stream has one reader: this one, gone before `_interrupt` reads
+            await asyncio.gather(reading, return_exceptions=True)
             await self._interrupt()
             raise
+        finally:
+            ending.cancel()
+
+    async def _asked_to_end(self) -> None:
+        """Return once the running input is asked to end; never when no input was registered as
+        running, so nothing can ask."""
+        await (self._ending or asyncio.Event()).wait()
+
+    async def _end(self, reading: asyncio.Future[_Output]) -> _Output:
+        """End the input `reading` waits on, as asked (`end_input`): cancel the tool call it has out,
+        interrupt it, and read on until it says it ended; a worker that won't within `grace` is stopped."""
+        if self._calling is not None:
+            self._calling.cancel()
+        if self._process is not None:
+            self._process.interrupt()
+        done, _ = await asyncio.wait({reading}, timeout=self._config.grace)
+        if done:
+            return reading.result()
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions=True)
+        await self._stop()
+        return _Output("", _STOPPED.format(grace=self._config.grace))
 
     async def _until_done(self) -> _Output:
         """Read the worker until the input ends, answering what it asks on the way: whether the
@@ -988,7 +1067,7 @@ class PythonProcess:
                 refusal = await self._refusal(message)
                 self._send({"op": "answer", "id": message.get("id"), "refuse": refusal})
             elif message.get("op") == "call":
-                answer = await self._called(message)
+                answer = await self._answered(message)
                 self._send({"op": "answer", "id": message.get("id"), **answer})
             elif message.get("op") == "done":
                 touched, refused = message.get("touched"), message.get("refused")
@@ -999,6 +1078,23 @@ class PythonProcess:
                     tuple(str(p) for p in touched) if isinstance(touched, list) else (),
                     tuple(str(r) for r in refused) if isinstance(refused, list) else (),
                 )
+
+    async def _answered(self, question: Mapping[str, Any]) -> dict[str, Any]:
+        """What a `tools.NAME(...)` call is answered with: the call's (`_called`), run as a task of
+        its own so that ending the input cancels it, or, once the input is asked to end, that it did
+        not run or did not finish."""
+        unmade = {"content": _ENDED_CALL, "failed": True}
+        if self._end_asked():
+            return unmade
+        calling = self._calling = asyncio.ensure_future(self._called(question))
+        try:
+            await asyncio.wait({calling})
+        finally:
+            self._calling = None
+            if not calling.done():  # this wait was cancelled (Ctrl-C): the call goes with it
+                calling.cancel()
+                await asyncio.gather(calling, return_exceptions=True)
+        return unmade if calling.cancelled() else calling.result()
 
     async def _called(self, question: Mapping[str, Any]) -> dict[str, Any]:
         """A call the input made to one of bh-02's tools (`tools.NAME(...)`), run as the model's

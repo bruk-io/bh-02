@@ -22,6 +22,7 @@ import datetime
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import PurePath
 from typing import Any, Protocol
 
@@ -30,7 +31,9 @@ from subagents_cordis_plugin.kinds import AgentType
 
 __all__ = [
     "PREFIX",
+    "Progress",
     "ChildRow",
+    "Ended",
     "Entry",
     "Report",
     "Steps",
@@ -42,6 +45,7 @@ __all__ = [
     "denied",
     "doing",
     "ended",
+    "ended_notice",
     "ended_record",
     "no_such_agent",
     "field_forms",
@@ -97,6 +101,8 @@ _AGENTS_USE = "subagents:parent"
 _MEMORY_USE = "memory:files"
 _AUTO_USE = "memory:auto"
 _COMMANDS_USE = "commands:registry"
+# The loop: a child's takes no step limit of its own, since its type's `steps` end it.
+_LOOP_USE = "agent:loop"
 
 
 def _is_agents(entry: Entry | None) -> bool:
@@ -162,7 +168,8 @@ def child_rows(
     up (in `kept`'s order), but the tool rows a type may grant (`tools`) that its type does not,
     prefixed, with the child's own transcript (`place/transcript.jsonl`, in memory without a
     `place`), its model's Claude Code state beside it (when the parent's model row keeps one)
-    and its type's model (when the type names one); then, beside a memory row, a registry of
+    and its type's model (when the type names one); its loop with no step limit (`max_steps` 0),
+    since its type's `steps` end it; then, beside a memory row, a registry of
     commands of the child's own (a layer that already gave it one is not given a second), its
     `output` and the row that hands its `loop` to the agents row (`hand`) and tells it its type.
 
@@ -190,6 +197,8 @@ def child_rows(
         if (entry := mounted.get(rid)) is None or rid in withheld:
             continue
         config = dict(entry.config)
+        if entry.url == _LOOP_USE:  # a child's reply ends at its type's steps, and asks nothing
+            config["max_steps"] = 0
         if rid == transcript_row:
             config["path"] = str(place / "transcript.jsonl") if place is not None else None
         if rid == model_row:
@@ -245,6 +254,42 @@ def start_question(kind: AgentType, input: Mapping[str, Any], why: Sequence[str]
         "lines": str(input.get("prompt", "")).splitlines(),
         "language": "text",
     }
+
+
+def time_question(name: str, kind: str, seconds: float) -> dict[str, Any]:
+    """The limit question of a background child that has run for the `seconds` it was given
+    (CONTRACTS.md: question), labelled with the agent: a yes gives it as many again. It has no
+    `runs`, which every question about a call has."""
+    return {
+        "name": "limit",
+        "title": f"It has run in the background for {seconds:g} seconds, its limit. Keep going?",
+        "lines": [
+            f"It starts nothing new until you answer. A yes gives it {seconds:g} more seconds before "
+            "you are asked again; a no ends it, and its report holds what it had."
+        ],
+        "input": {"seconds": seconds},
+        "language": "text",
+        "agent": label(name, kind),
+    }
+
+
+class Ended(StrEnum):
+    """How a child's run ended, in bh-02's own words: what its parent is told, which holds nothing
+    the child wrote and no error's text."""
+
+    ANSWERED = "it answered"
+    STEP_LIMIT = "its step limit ended it"
+    TIME_LIMIT = "its time limit ended it"
+    STOPPED = "it was stopped"
+    FAILED = "it failed"
+
+
+def ended_notice(name: str, kind: str, how: Ended) -> str:
+    """What the parent's model is told, once, of a background child that has ended."""
+    return (
+        f"(bh-02: background sub-agent {name} ({kind}) has ended: {how}. "
+        f"agent_wait(names=[{name!r}]) returns its report.)"
+    )
 
 
 def denied(kind: str, why: Sequence[str]) -> str:
@@ -359,13 +404,20 @@ def _usage(report: Report) -> str:
     return f"({report.input_tokens} input tokens, {report.output_tokens} output tokens{cost})"
 
 
-def framed(name: str, kind: str, report: Report, limit: int | None = None) -> str:
+def framed(
+    name: str, kind: str, report: Report, limit: int | None = None, *, seconds: float | None = None
+) -> str:
     """The `agent` tool's result: the child's final answer, framed as its report and not as
     instructions to the model reading it, with how it ended when that was not an answer (its
-    step limit, `limit`, when that ended it), and its usage."""
+    step limit, `limit`, or its time limit, `seconds`, when that ended it), and its usage."""
     said = report.text or "(it said nothing)"
     if limit is not None:
         how = f"\n\n(Its step limit, {limit} model steps, ended it before it answered: this is what it had.)"
+    elif seconds is not None:
+        how = (
+            f"\n\n(Its time limit, {seconds:g} seconds, ended it before it answered: it was not allowed "
+            "to go on, and this is what it had.)"
+        )
     elif report.stop not in ("answered", None):
         how = f"\n\n(It ended with `{report.stop}`, not an answer.)"
     else:
@@ -383,14 +435,42 @@ def unknown_type(kind: str, known: Iterable[str]) -> str:
     return f"error: there is no agent type {kind!r}; the types are {', '.join(sorted(known))}"
 
 
+@dataclass(frozen=True, slots=True)
+class Progress:
+    """A sub-agent still running, as `agent_wait` says it: what it is `doing`, the model `steps` it
+    has used of its type's `limit`, the `seconds` since it got its slot (None: it has none yet, so
+    nothing else of it is counted) and the last `tool` it called (None: none yet)."""
+
+    name: str
+    doing: str
+    steps: int = 0
+    limit: int = 0
+    seconds: float | None = None
+    tool: str | None = None
+
+
+def _progress(agent: Progress) -> str:
+    """One line of `agent_wait`'s result about an agent still running."""
+    if agent.seconds is None:
+        return f"- {agent.name}: {agent.doing}"
+    return (
+        f"- {agent.name}: {agent.doing}; {agent.steps} of {agent.limit} model steps used; "
+        f"running {agent.seconds:.0f} s; last tool {agent.tool or 'none yet'}"
+    )
+
+
 def waited(
-    reports: Sequence[tuple[str, str]], running: Sequence[str], unknown: Sequence[str], known: Sequence[str]
+    reports: Sequence[tuple[str, str]],
+    running: Sequence[Progress],
+    unknown: Sequence[str],
+    known: Sequence[str],
 ) -> str:
     """`agent_wait`'s result: the reports of the agents that finished, in the order they did,
-    then those still running when it stopped waiting, and the names it has no agent of."""
+    then how far each still running has come, and the names it has no agent of."""
     parts = [report for _, report in reports]
     if running:
-        parts.append(f"Still running: {', '.join(running)}; agent_wait again for their reports.")
+        lines = "\n".join(_progress(agent) for agent in running)
+        parts.append(f"Still running (agent_wait again for their reports):\n{lines}")
     if unknown:
         names = ", ".join(known) or "none yet"
         parts.append(
