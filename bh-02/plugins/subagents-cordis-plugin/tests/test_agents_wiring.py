@@ -232,7 +232,18 @@ def echo_tool(ctx: Context, config: object) -> Iterator[Inverse]:
 
 
 # the agents row's default rows, but python: a child's conversation
-_KEPT = ["loop", "tools", "transcript", "model", "system", "asides", "carried", "access", "executor"]
+_KEPT = [
+    "loop",
+    "tools",
+    "transcript",
+    "model",
+    "system",
+    "asides",
+    "prefaces",
+    "carried",
+    "access",
+    "executor",
+]
 
 
 def _call(id: str, name: str, **input: Any) -> Json:
@@ -253,6 +264,7 @@ def _rows(model: _Model, screen: _Screen, path: Path | None = None, /, **more: A
         "model": Row("model", f"{__name__}:fake_model", {"model": model}),
         "system": Row("system", "agent:system"),
         "asides": Row("asides", "agent:asides"),
+        "prefaces": Row("prefaces", "agent:prefaces"),
         "carried": Row("carried", "agent:carried"),
         "access": Row("access", "agent:access"),
         "executor": Row("executor", "agent:executor"),

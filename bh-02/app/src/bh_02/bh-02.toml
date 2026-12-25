@@ -48,6 +48,11 @@ use = "agent:executor"
 id = "asides"
 use = "agent:asides"
 
+# The broker of what the model is told with the person's message; only rows in a layer add to it.
+[[plugin]]
+id = "prefaces"
+use = "agent:prefaces"
+
 # The broker of what rows keep across `/compact`, told after it (the python row: its names); it
 # depends on nothing.
 [[plugin]]
