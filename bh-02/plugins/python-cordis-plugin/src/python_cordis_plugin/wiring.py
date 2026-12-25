@@ -1,17 +1,27 @@
-"""The row: the python tool, a persistent Python process the runner starts and the `python(code)`
-tool that sends it inputs, registered with `tools`, with what the model is told about it added to
-`system`, and the process's stop registered for `/release`."""
+"""The rows: `held-names`, which keeps the names a python row held across its restart, and the
+python tool: a persistent Python process the runner starts and the `python(code)` tool that sends
+it inputs, registered with `tools`, with what the model is told about it added to `system`, and the
+process's stop registered for `/release`."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any, Protocol, runtime_checkable
 
-from bh_02_keys import ACCESS, APPROVAL, CARRIED, RUNNER, SYSTEM, TOOLS
+from bh_02_keys import ACCESS, APPROVAL, CARRIED, HELD_NAMES, RUNNER, SYSTEM, TOOLS, TRANSCRIPT
 from cordis import Context, Inverse, component
 from cordis_helpers import configured, held, require
-from python_cordis_plugin.client import Access, Calls, PythonProcess, PythonProcessConfig, Rule, Runner
+from python_cordis_plugin.client import (
+    Access,
+    Calls,
+    HeldNames,
+    Keeper,
+    PythonProcess,
+    PythonProcessConfig,
+    Rule,
+    Runner,
+)
 from python_cordis_plugin.python import PYTHON, shown_call
 
-__all__ = ["tool"]
+__all__ = ["names", "tool"]
 
 
 @runtime_checkable
@@ -58,6 +68,15 @@ class _Keeps(Protocol):
     def add(self, fn: Callable[[], str]) -> Callable[[], None]: ...
 
 
+@component(inject=(TRANSCRIPT,), provide=(HELD_NAMES,))
+def names(ctx: Context, config: object) -> None:
+    """Fills a `held-names` row: `use = "python:names"`. Binds `held-names`, where a python row
+    that leaves puts the names its namespace held and the next one takes them, so that after
+    `/restart python` the model is told which are gone. It depends on `transcript` so that a new
+    conversation (`/clear`), which has nothing to be told, starts with none."""
+    ctx.set(HELD_NAMES, HeldNames())
+
+
 @component(inject=(RUNNER, APPROVAL, TOOLS, SYSTEM, ACCESS, CARRIED))
 async def tool(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     """Fills a `python` row: `use = "python:tool"`. Starts a persistent Python process in the
@@ -74,6 +93,10 @@ async def tool(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     type and size, from the listing the last input brought), so the model is told it after the
     summary; /compact keeps this row, so the namespace stays.
 
+    Reads `held-names` (the `names` row) with `get`, not `inject`: a composition without that row,
+    a sub-agent's among them, runs the tool all the same, and a restart there says nothing of the
+    names the old row held.
+
     Depends on the runner, the rule and the four brokers, none of which reload, so swapping the
     model or the ui keeps the namespace, and so does a reload of the loop; swapping the runner
     starts a new process, which is the honest thing for a new runner to mean. A restart
@@ -86,7 +109,11 @@ async def tool(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     access = require(ctx[ACCESS], Access, "python: access")
     carried = require(ctx[CARRIED], _Keeps, "python: carried")
 
-    process = PythonProcess(runner, settings, access, rule=approval, tools=tools)
+    def keeper() -> Keeper | None:
+        found = ctx.get(HELD_NAMES)
+        return None if found is None else require(found, Keeper, "python: held-names")
+
+    process = PythonProcess(runner, settings, access, rule=approval, tools=tools, keeper=keeper)
     started, leave = await held(process)
     yield leave
     yield runner.on_release(started.stopped)

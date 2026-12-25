@@ -43,6 +43,7 @@ doesn't have gets).
 | `tools` | `agent:tools` | |
 | `ui` | `tui:ui` | `history` (the session's `events.jsonl`) |
 | `chat` | `chat:converse` | |
+| `held-names` | `python:names` | |
 | `python` | `python:tool` | |
 | `runner` | `runner:confined` | `runner:unconfined` with `--no-jail` |
 | `approval` | `runner:approval` | |
