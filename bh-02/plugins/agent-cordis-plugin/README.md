@@ -7,8 +7,8 @@ and asks `asides`, and `/compact`, which begins a new conversation from the mode
 
 | Row | Binds | Consumes |
 |---|---|---|
-| `agent:loop` | `loop`; config: `max_nudges` (default 2), `requires` (the tools a conversation can't begin without; the shipped layer: `["python"]`), `wait` (how long it waits for them, and for a tool restarting; 30 s) | `model` (`complete`, `tool_changes`, `settings`), `tools` (`specs`, `get`, `ready`, `serve`), `transcript` (`messages`, `append`; `flush`, if it has one), `system` (`text`), `approval` (`unasked`), `output` (`confirm`), `asides` (iterated), `executor` (`run`) |
-| `agent:tools` | `tools`: a `ToolBroker`, the tools rows register with `register(spec, run, *, runs, show)`, offered in name order | |
+| `agent:loop` | `loop`; config: `max_nudges` (default 2), `max_steps` (model steps a reply takes before the person is asked whether it goes on; 50, 0 for no limit), `requires` (the tools a conversation can't begin without; the shipped layer: `["python"]`), `wait` (how long it waits for them, and for a tool restarting; 30 s) | `model` (`complete`, `tool_changes`, `settings`), `tools` (`specs`, `get`, `ready`, `serve`), `transcript` (`messages`, `append`; `flush`, if it has one), `system` (`text`), `approval` (`unasked`), `output` (`confirm`), `asides` (iterated), `executor` (`run`) |
+| `agent:tools` | `tools`: a `ToolBroker`, the tools rows register with `register(spec, run, *, runs, show, seconds, end)`, offered in name order | |
 | `agent:transcript` | `transcript`; config: `path` (a JSON-lines file, made 0600 and written off the event loop), in memory when unset | |
 | `agent:system` | `system`: the system prompt (`text()`: who the model is, the working directory and branch (its `.git/HEAD`, read from the root through no link), then the sections rows add, sorted by name); a broker, `add(name, section)`; config: `root` (default `.`) | |
 | `agent:asides` | `asides`: a `Hooks` (cordis-helpers) of functions rows add with `add(fn)` | |
@@ -73,6 +73,10 @@ a no) or the tool failed. The transcript and the tools are rows of their own, so
 the namespace outlive the loop: replace `model` (or the ui) and the loop reloads while it
 carries on.
 
+The loop asks `asides` about the person's message too, with an empty `name`, `input`, `result`
+and `touched`, and puts what they say on that message: how a background sub-agent that ended
+reaches an idle parent.
+
 After each call that ran, the loop calls every function in `asides` with
 `{"name", "input", "result", "touched"}` (`touched`: the files the call opened, as its tool
 answered; the python tool's are its Python process's `touched()`) and puts what they return
@@ -86,6 +90,19 @@ row of its own, depending on nothing, so neither the loop nor a row adding to it
 other; a row that adds to it (`memory:on_touch`) depends on `transcript`, so `/clear` starts it
 afresh and it tells a new conversation again; it reads its `messages` too, so a resumed one is
 not told again an aside a `tool` entry's `asides` hold (CONTRACTS.md: transcript).
+
+**Limits.** A reply takes `max_steps` model steps (50; a fed-back one counts, and 0 is no limit).
+Before the next one the loop puts a limit question to `output.confirm` itself, never to
+`approval`: `{"name": "limit", ...}`, with no `runs`. A yes gives `max_steps` more; a no, or no
+`output`, ends the reply with an assistant entry that says so, a `note`, and a `stop` with reason
+`limit`, and the next message is answered as usual. A tool registered with `seconds` (the python
+tool, 600) has each call run in a task under an allowance (`cordis_helpers.Allowance`); when it is
+spent the question is put beside the running call, which takes it down if it ends first. A yes
+renews; a no calls the tool's `end()` and adds to the result that it reached its time limit and
+that the work should be split. A stopped reply cancels the call and the question and waits for
+both. No question the loop puts counts against a time limit, and before each model step and each
+call the loop waits while an allowance it runs under is held (`cordis_helpers.clear`), as a
+background sub-agent's is while the person is asked about it.
 
 Each model step is classified by `stops.classify` (pure; the table is in its docstring): only
 `act` runs calls, only `answered` ends the reply, and a

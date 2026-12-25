@@ -82,6 +82,11 @@ covers, that file arrives whole as an aside, as Claude Code's do when its own to
 asides for one result are capped at 20,000 characters; a file that didn't fit comes with a later
 input that opens a file it covers.
 
+A background sub-agent that ended is told this way too, once: its name, type, how it ended and that
+`agent_wait` returns its report, never anything it wrote. It comes with the result of the next
+call, or, if no call comes first, with your next message: the loop asks `asides` about your
+message as well, with no call to describe.
+
 ## Asked before a file is written
 
 An aside arrives after the call, so an input that reads a file and writes it in one go would write

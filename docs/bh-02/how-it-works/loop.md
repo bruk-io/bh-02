@@ -61,6 +61,26 @@ answers ends the reply. A step that was cut off, said nothing, or asked for a ca
 read doesn't count: the loop tells the model why (a nudge) and asks again, up to `max_nudges` times
 a reply (2 by default). So a cut-off step is never taken for the answer.
 
+## Limits
+
+A reply that goes on and on asks you before it does. After 50 model steps, and before the next,
+the loop asks whether it keeps going; a yes gives 50 more, and a no ends the reply, which says it
+stopped at its step limit. A `python` input still running after 600 seconds asks too, without
+being stopped while you decide; a no interrupts it, keeps what it printed and tells the model to
+split the work. A background sub-agent asks after 1800 seconds and starts nothing new until you
+answer.
+
+| Limit | Row and config | 0 |
+|---|---|---|
+| 50 model steps of a reply | `loop`, `max_steps` | no limit |
+| 600 seconds of a `python` input | `python`, `seconds` | no limit |
+| 1800 seconds of a background sub-agent | `agents`, `background_seconds` | no limit |
+
+Only you can say yes: the approval rule and `--no-jail` do not answer a limit question, and with
+nobody to answer the work ends. Time any question is open counts against none of the limits. A
+`--patch` layer changes one; it replaces the row's whole `config`, so a `loop` override keeps
+`requires = ["python"]`.
+
 ## Stopping a reply
 
 `Ctrl+C` stops the reply, and the loop closes the model step: the `claude-code` provider

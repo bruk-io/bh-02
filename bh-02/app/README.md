@@ -39,11 +39,11 @@ doesn't have gets).
 
 | Row | `bh-02.toml` | a session's layer |
 |---|---|---|
-| `loop` | `agent:loop` | |
+| `loop` | `agent:loop` (`max_steps`: 50) | |
 | `tools` | `agent:tools` | |
 | `ui` | `tui:ui` | `history` (the session's `events.jsonl`) |
 | `chat` | `chat:converse` | |
-| `python` | `python:tool` | |
+| `python` | `python:tool` (`seconds`: 600) | |
 | `runner` | `runner:confined` | `runner:unconfined` with `--no-jail` |
 | `approval` | `runner:approval` | |
 | `release` | `runner:release` | |
@@ -68,7 +68,7 @@ doesn't have gets).
 | `on-touch` | `memory:on_touch` | |
 | `memory-auto` | `memory:auto` | |
 | `extensions` | `extensions:process` | |
-| `agents` | `subagents:parent` (`rows`: the parent's rows a child is made of; `tools`: those a type may grant, `["python"]`; `start`: 30; `max_running`: 4; `session_agents`: 16) | |
+| `agents` | `subagents:parent` (`rows`: the parent's rows a child is made of; `tools`: those a type may grant, `["python"]`; `start`: 30; `max_running`: 4; `session_agents`: 16; `background_seconds`: 1800) | |
 | `agents-status` | `subagents:status` | |
 
 `run()` adds three rows of its own after every layer, pinned on (`disabled = false`) so no layer
@@ -145,7 +145,7 @@ tui:palette             pushes the palette's commands      depends on Commands, 
 chat:converse           runs the chat, binds Done          depends on Loop, Input, Output, Commands, Jobs
 extensions:process   loads the model's own plugins      depends on Runner, Commands, Frame, System, Tools, Approval, Output
 subagents:status        pushes the agents field            depends on Roster, Frame
-subagents:parent        binds Asker, Roster, registers agent tools depends on Tools, System, Output, Loader, Host, Commands, Model (each call mounts a child; /agents; a Model reload ends them; see below)
+subagents:parent        binds Asker, Roster, registers agent tools depends on Tools, System, Asides, Output, Loader, Host, Commands, Model (each call mounts a child; /agents; a Model reload ends them; see below)
 ```
 
 A sub-agent (`agent`, the agents row) is not a row of these layers: each call mounts one child
@@ -157,7 +157,7 @@ parent's loader mounted them, each under `agents/NAME/` (its transcript in the s
 `memory-auto`; of the tool rows a type may grant, only its type's. Its type is data: shipped (`explore`, `general`) or the person's, `agents/NAME.toml` in
 bh-02's config directory (`host.trusted`). From outside it reads only `runner`, `approval`,
 `host` and `asker`. It runs in the foreground, or in the background for `agent_wait`, at most
-`max_running` at once, until its type's step limit; past `session_agents`, or naming a model
+`max_running` at once, until its type's step limit (a background one is also asked about after `background_seconds`); past `session_agents`, or naming a model
 other than its type's, its start is asked first. It is retired when it answers, when the call is
 stopped (Ctrl-C; a background child is not), by `agent_stop` or `/agents stop`, or with the agents row (a `/clear`, a `/model` switch or a restart of it), and what it used joins
 the session's totals; the ui shows none of its rows' lifecycle, and `--trace` keeps them. Its events go to the session's `agents/NAME/events.jsonl` (0600, under `host.secrets`), which `bh-02 watch SESSION NAME` follows read-only and `/agents watch NAME` names the command for; the status bar's `agents: N running` field is the `subagents:status` row's ([subagents-cordis-plugin](../plugins/subagents-cordis-plugin/README.md)).
@@ -168,6 +168,43 @@ keeps the conversation (`transcript` is a row of its own) and reloads neither `/
 status bar (they depend on `models`, not `model`).
 [Rows and layers](../../docs/bh-02/how-it-works/rows-and-layers.md) says why each row is cut
 where it is.
+
+## Limits
+
+Three things ask you whether they go on, so nothing runs on unattended:
+
+| What | Limit | Row and config | At the limit |
+|---|---|---|---|
+| a reply | 50 model steps | `loop`, `max_steps` | it asks before the next step |
+| a `python` input | 600 seconds | `python`, `seconds` | it asks while the input keeps running |
+| a background sub-agent | 1800 seconds | `agents`, `background_seconds` | it asks, and the agent starts nothing new until you answer |
+
+0 is no limit. A yes gives as much again. A no, or nobody to answer, ends the work: the reply says
+it stopped at its limit, the input is interrupted (the namespace survives) and the model is told
+why, and the sub-agent's report says its time limit ended it and holds what it had. Time a
+question is open counts against none of them. Only you can say yes: neither the approval rule nor
+`--no-jail` answers. A sub-agent's reply has its type's step limit instead, and a foreground one
+has no time limit of its own.
+
+When a background sub-agent ends, the model is told once, with the result of its next call or
+with your next message.
+
+Change a limit with a `--patch` layer. A patch replaces a row's whole `config`, so keep what the
+shipped row sets: the `loop` row's `requires`.
+
+```toml
+[[plugin]]
+id = "loop"
+config = { requires = ["python"], max_steps = 100 }
+
+[[plugin]]
+id = "python"
+config = { seconds = 1800 }
+
+[[plugin]]
+id = "agents"
+config = { background_seconds = 0 }   # never ask about a background sub-agent
+```
 
 ## Reading a session: `bh-02 trajectory`
 

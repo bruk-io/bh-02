@@ -9,7 +9,7 @@ runner for `/release`. It binds no key. Whether an input runs unasked is the `ap
 
 | Row | Binds | Consumes |
 |---|---|---|
-| `python:tool` | nothing: registers `python` with `tools` (`PYTHON`, its call the `PythonProcess`'s `call(input) -> {"content", "touched"}`, shown as its code, `shown_call`), adds the `system` section `python` (`instructions()`), and registers `stopped()` with the runner (`/release`); config: `root` (default `.`), `grace` (seconds an interrupted input gets), `startup` (the files a new Python process runs first, in order: default the person's `$XDG_CONFIG_HOME/bh-02/startup.py`, then the project's `.bh-02/startup.py`), `mypy_cache` (where mypy keeps its cache for the type check of those files: default `.bh-02/mypy_cache`, from `root`) | `runner` (`start`, and of the process it starts `report()`, `notice()`, `reads()` and `writes()`, the last where the person's startup file is not read on the host; `report()` before any; `on_release`: its stop), `approval` (`confined`), `tools` (`register`: `python`), `system` (`add`: `python`), `access` (`asking`, `refusal`: before an input opens a project file), `carried` (`add`: `carried()`, what `/compact` says of the namespace) |
+| `python:tool` | nothing: registers `python` with `tools` (`PYTHON`, its call the `PythonProcess`'s `call(input) -> {"content", "touched"}`, shown as its code, `shown_call`), adds the `system` section `python` (`instructions()`), and registers `stopped()` with the runner (`/release`); config: `root` (default `.`), `grace` (seconds an interrupted input gets), `seconds` (how long an input runs before the person is asked whether it goes on; 600, 0 for no limit), `startup` (the files a new Python process runs first, in order: default the person's `$XDG_CONFIG_HOME/bh-02/startup.py`, then the project's `.bh-02/startup.py`), `mypy_cache` (where mypy keeps its cache for the type check of those files: default `.bh-02/mypy_cache`, from `root`) | `runner` (`start`, and of the process it starts `report()`, `notice()`, `reads()` and `writes()`, the last where the person's startup file is not read on the host; `report()` before any; `on_release`: its stop), `approval` (`confined`), `tools` (`register`: `python`), `system` (`add`: `python`), `access` (`asking`, `refusal`: before an input opens a project file), `carried` (`add`: `carried()`, what `/compact` says of the namespace) |
 
 `PythonProcess` (`client.py`) is the value the row enters (given `tools` too, the `Calls` it offers
 an input: `specs()`, `call(name, input)`): `call(input)`, `instructions()`, `run(code) -> str`, `confined` (the `approval` rule's), `report()`, `notice()` and `reads()` (its own start's:
@@ -83,6 +83,14 @@ and why when its jail ended it (`started.ended()`: a Linux `runner:confined` jai
 when the host undoes one of its mounts). A process that died between inputs is noticed before the next input
 is sent, so that input runs in the new one. After each input, `touched()` is the files under
 `root` it opened, which `call` answers with (what the loop gives `asides`' functions).
+
+**An input's time limit.** The row registers `python` with `seconds` (600 by default, 0 for none)
+and `end_input`. The loop counts the time and asks the person when it is spent, while the input
+keeps running (the agent plugin's README). On a no, or with nobody to answer, the loop calls
+`PythonProcess.end_input()`: the input gets the interrupt `Ctrl+C` sends, its output is kept and
+the namespace survives; one that does not end within `grace` has its process stopped, and the
+result says the variables are gone. Change it with a layer: `id = "python"`,
+`config = { seconds = 1800 }` (a patch replaces the row's whole `config`).
 
 **The namespace, told after `/compact`.** Every `done` carries the namespace as it stands: `names`,
 `[[name, description], ...]` in namespace order, and `unlisted`, how many names it left out. A
