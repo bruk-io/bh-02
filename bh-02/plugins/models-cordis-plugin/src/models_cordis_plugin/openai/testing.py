@@ -17,7 +17,8 @@ line, CONTRACTS.md: message):
   long enough to be stopped part-way);
 - anything else: `[<model id>] heard: <message>`, a few words at a time.
 
-`GET /v1/models` lists the ids it was given (`models`), after `delay` seconds when that is set, as
+`GET /v1/models` lists the ids it was given (`models`), after `delay` seconds when that is set and
+once `answer` is set when that is given (a test that answers on what it sees, not on a timer), as
 the API's JSON list (`{"object": "list", "data": [{"id": ..., "object": "model"}]}`), kept in
 `requests` like the rest (each has its `method`, `path` and `authorization`; a POST its `body`).
 
@@ -153,6 +154,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, f"no route {self.path}")
             return
         time.sleep(self.server.delay)
+        if self.server.answer is not None:
+            self.server.answer.wait(60)
         sent = self.headers.get("Authorization")
         if self.server.key is not None and sent != f"Bearer {self.server.key}":
             self._json(401, "Incorrect API key provided")
@@ -217,8 +220,16 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, key: str | None, strict: bool, models: Sequence[str], delay: float) -> None:
+    def __init__(
+        self,
+        key: str | None,
+        strict: bool,
+        models: Sequence[str],
+        delay: float,
+        answer: threading.Event | None,
+    ) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
+        self.answer = answer
         self.key = key
         self.strict = strict
         self.models = tuple(models)
@@ -237,8 +248,9 @@ class StubServer:
         strict: bool = False,
         models: Sequence[str] = (),
         delay: float = 0.0,
+        answer: threading.Event | None = None,
     ) -> None:
-        self._server = _Server(key, strict, models, delay)
+        self._server = _Server(key, strict, models, delay, answer)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     @property
