@@ -80,6 +80,41 @@ async def test_the_session_ends_when_the_input_runs_out() -> None:
     await rt.shutdown()
 
 
+@pytest.mark.parametrize(
+    ("config", "seen", "ran"),
+    [
+        (None, [], ["!touch x"]),
+        ({}, [], ["!touch x"]),
+        ({"verbatim": True}, ["!touch x"], []),
+    ],
+)
+async def test_the_row_s_verbatim_config_sends_every_line_to_the_model(
+    config: Mapping[str, Any] | None, seen: list[str], ran: list[str]
+) -> None:
+    echo, commands = Echo(), Noted()
+    rt = Runtime()
+    mounted(rt, model_row(echo))
+    mounted(rt, ui_row(Typed("!touch x", None), Screen()))
+    mounted(rt, commands_row(commands, Queued()))
+    rt.root.use(converse, config)
+    await ended(rt)
+    assert echo.seen == seen and commands.ran == ran
+    await rt.shutdown()
+
+
+async def test_a_verbatim_that_is_not_true_or_false_is_refused() -> None:
+    """`verbatim = ""` in a layer would read as false and run `!` lines as commands."""
+    rt = Runtime()
+    mounted(rt, model_row(Echo()))
+    mounted(rt, ui_row(Typed(None), Screen()))
+    mounted(rt, commands_row(Noted(), Queued()))
+    chat = rt.root.use(converse, {"verbatim": ""})
+    assert isinstance(chat, Fiber)
+    await rt.settle()
+    assert "write `verbatim = true`" in str(chat.outcome) and rt.root.get(DONE) is None
+    await rt.shutdown()
+
+
 async def test_replacing_the_ui_restarts_the_loop_and_keeps_the_conversation() -> None:
     echo = Echo()
     first, second = Screen(), Screen()
