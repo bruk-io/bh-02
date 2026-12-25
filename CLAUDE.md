@@ -31,6 +31,7 @@ layout. Then `uv sync --all-packages`.
 
 ```
 uv sync --all-packages
+uv python install 3.12                                    # once: a test runs the python plugin's worker on it, and fails without it
 scripts/check                                             # the one definition of green: format, lint, types, tests, gates, docs; the steps run at once (it takes as long as the tests)
 scripts/check bh-02/plugins/python-cordis-plugin          # the same for one member (the gates always see everything)
 uv run pytest -q                                          # every member

@@ -55,6 +55,11 @@ fix = true  # `ruff check` applies safe fixes by default; pass --no-fix to only 
 # first-party is whatever lives in a member's src/: found by the globs, never listed
 src = ["bh-02/app/src", "bh-02/plugins/*/src", "libs/*/src", "examples/*/app/src", "examples/*/plugins/*/src"]
 
+# The Python process's program runs on the interpreter of a project's `.venv`, 3.12 at the oldest, so
+# ruff holds that one file to it: the formatter must not rewrite it into newer syntax.
+[tool.ruff.per-file-target-version]
+"bh-02/plugins/python-cordis-plugin/src/python_cordis_plugin/worker.py" = "py312"
+
 [tool.ruff.lint]
 # Silences ruff's "3.15 support is under development" warning; explicit-preview-rules keeps
 # preview-only rules off unless selected by exact code, so the enabled set is unchanged.
