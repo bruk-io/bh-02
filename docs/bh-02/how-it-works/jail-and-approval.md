@@ -21,6 +21,28 @@ told and what happens agree. `approval` runs in bh-02's own process and depends 
 alone, not on the Python process or the app, so `/clear` leaves it up. Only a layer replaces it;
 an extension has no way to.
 
+### With nobody at the keyboard: `bh-02 run`
+
+`bh-02 run` runs one task with no app, so there is nobody to put a question to. The rule is the
+same one: a call it lets run unasked runs. What it would ask about gets the run's answer instead of
+yours.
+
+- **Without `--allow-all`** the answer is no. The call, the extension load or the sub-agent's start
+  is refused, the model is told that this run has nobody to ask, the run goes on, and standard
+  error lists what was refused when the run ends. Under `--no-jail` that is every input.
+- **With `--allow-all`** the answer is yes to every question, a sub-agent's included: each input
+  and tool call the jail does not cover, each extension to load, each start past the session
+  budget. Only the command line gives it. No file or environment variable does, and it is not saved
+  with the session.
+
+**`bh-02 --no-jail run --allow-all` runs the model's code with your own permissions, and nothing is
+asked.** No jail holds it and nobody sees an input before it runs. On a Mac, where the confined
+runner refuses to start, that pair of flags is what a run needs to run any input at all, so give it
+only a task, a directory and a machine you would let the model loose on.
+
+Without the jail the python tool still tells the model that each input is put to you. In a headless
+run nobody sees it: a refusal says so, and with `--allow-all` nothing does.
+
 ### The memory tool runs outside the jail
 
 One call is never asked, whether the runner confines or not: the `memory` tool of the memory

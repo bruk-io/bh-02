@@ -22,6 +22,7 @@ uv run bh-02 trajectory [ID] [--follow]             # a session laid out in time
 uv run bh-02 [--patch mine.toml] [--no-jail] graph  # the rows, what each provides and injects, what a restart reloads; none started
 uv run bh-02 check-examples FILE...                # a startup file's docstring examples, with no session (exit 1 on a finding)
 uv run bh-02 --no-jail | --model NAME | --patch mine.toml | --trace trace.log
+uv run bh-02 run [--allow-all] [TASK]              # one task with nobody at the keyboard, then exit
 uv tool install --editable ./bh-02/app --reinstall # an installed bh-02, after a pull that adds or renames a plugin
 ```
 
@@ -170,6 +171,45 @@ keeps the conversation (`transcript` is a row of its own) and reloads neither `/
 status bar (they depend on `models`, not `model`).
 [Rows and layers](../../docs/bh-02/how-it-works/rows-and-layers.md) says why each row is cut
 where it is.
+
+## Without the app: `bh-02 run`
+
+`bh-02 [options] run [--allow-all] [TASK]` runs one task with no app and no terminal, and exits
+when the model has answered and no sub-agent is still running. TASK is the argument, or else all of
+standard input, and it goes to the model as written: a line starting `/` or `!` runs no command.
+The options before `run` (`--model`, `--patch`, `--trace`, `--no-jail`, `--resume`) mean what
+they mean for the app, and the run is a session like any other.
+
+```
+bh-02 run "summarise what changed since the last tag"
+git diff | bh-02 --model claude/opus run
+bh-02 --no-jail run --allow-all "run the tests and fix what fails"     # nothing is asked: see below
+```
+
+- **Output.** Standard output gets the text of the step that answered and nothing else. Standard
+  error gets the rest: a line for each call, notes, failures, what was refused, and the line that
+  says how to resume the session.
+- **Exit status.** 0 when the model answered; 1 when it did not (no usable model or credential, a
+  composition that could not start, a model failure, a reply that ended any other way, such as cut
+  off); 2 for a usage error (no task, an empty one, not UTF-8); 130 after Ctrl-C and 143 after
+  SIGTERM. A run whose calls were all refused and that still answered exits 0.
+- **What is refused.** With nobody to ask, whatever the app would have asked you about is refused:
+  each call the approval rule does not let run unasked, each extension to load, and a sub-agent's
+  start past the session budget or on another model. The model is told the run has nobody to ask,
+  the run goes on, and standard error lists what was refused at the end.
+- **`--allow-all`** answers every one of those questions yes, a sub-agent's included. Only the
+  command line gives it: no layer, `--patch` file, session or environment variable does, and it is
+  not saved with the session.
+- **`--no-jail --allow-all` runs the model's code with your own permissions and nothing asked.** On
+  a Mac, where `runner:confined` refuses to start, `bh-02 run` needs `--no-jail`, and without
+  `--allow-all` every input is then refused.
+
+Nothing bounds how long a run takes; `timeout` ends one, and sends the SIGTERM above.
+
+It is the shipped composition with three rows put over every layer, held in memory (`cli.py`):
+`tui:headless` where `ui` is (it binds `input`, `output` and `frame` with no app), a
+`headless-agents` row (`tui:headless_agents`, which has it wait for sub-agents; off when the layers
+turn `agents` off) and `chat` with `verbatim`.
 
 ## Reading a session: `bh-02 trajectory`
 

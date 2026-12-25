@@ -43,6 +43,7 @@ from cordis_helpers import Row, format_layer, read_layer
 from host_paths import Link, config_home, passes, read_beneath, roots, state_home
 
 __all__ = [
+    "history_path",
     "ROWS",
     "Broken",
     "Held",
@@ -121,6 +122,11 @@ class Broken:
         return f"session record {self.dir / _META} can't be read ({self.why}); fix it or remove {self.dir}"
 
 
+def history_path(dir: Path) -> Path:
+    """Where the session in `dir` keeps what was shown, which a resume draws again."""
+    return dir / _EVENTS
+
+
 def session_layer(dir: Path, *, model: str | None, no_jail: bool) -> list[Row]:
     """The session's layer: where its conversation and screen history go, what this run chose, and
     what the switch row's /model acts on.
@@ -136,7 +142,7 @@ def session_layer(dir: Path, *, model: str | None, no_jail: bool) -> list[Row]:
     the last /clear on (the ui hears `cleared` and keeps its own file; /clear writes over only
     the conversation's file, the conversation row finding it from the transcript row's `path`).
     """
-    ui = {"history": str(dir / _EVENTS)}
+    ui = {"history": str(history_path(dir))}
     transcript = dir / TRANSCRIPT
     rows = [
         Row("ui", config=ui),

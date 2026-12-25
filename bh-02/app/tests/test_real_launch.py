@@ -1092,3 +1092,105 @@ def test_a_session_layer_row_with_no_use_is_the_same_layer_error_and_the_session
     _never_drawn(again)
     assert layer.is_file(), "the session's directory is kept"
     assert "to continue it" not in said, said
+
+
+class Piped:
+    """`bh-02 --no-jail [args]` with pipes on all three streams, as a script or a CI job runs it:
+    no terminal anywhere, its own project, state and config directories, and the fake models."""
+
+    def __init__(self, root: Path, args: list[str], *, models: bool = True) -> None:
+        work, config = root / "work", root / "config"
+        work.mkdir(exist_ok=True)
+        if models:
+            _models_file(config)
+        env = {**os.environ, "XDG_STATE_HOME": str(root / "state"), "XDG_CONFIG_HOME": str(config)}
+        self.process = subprocess.Popen(
+            [str(_SCRIPT), "--no-jail", *args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=work,
+            env=env,
+            text=True,
+            start_new_session=True,
+        )
+
+    def ended(self, sent: str = "") -> tuple[int, str, str]:
+        """Give it `sent` on standard input, wait for it to leave, and return its exit status,
+        standard output and standard error."""
+        out, err = self.process.communicate(sent, timeout=90)
+        return self.process.returncode, out, err
+
+    def said(self, token: str) -> str:
+        """Read standard error a line at a time until one holds `token`; return what was read."""
+        assert self.process.stderr is not None
+        read = ""
+        deadline = time.monotonic() + 90
+        while token not in read:
+            left = deadline - time.monotonic()
+            ready, _, _ = select.select([self.process.stderr], [], [], max(left, 0))
+            line = os.read(self.process.stderr.fileno(), 65536).decode() if ready else ""
+            assert line, f"{token!r} never came on standard error:\n{read}"
+            read += line
+        return read
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGKILL)
+            self.process.communicate()
+
+
+type Pipe = Callable[..., Piped]
+
+
+@pytest.fixture
+def pipe(tmp_path: Path) -> Iterator[Pipe]:
+    started: list[Piped] = []
+
+    def start(*args: str, models: bool = True) -> Piped:
+        app = Piped(tmp_path, list(args), models=models)
+        started.append(app)
+        return app
+
+    yield start
+    for app in started:
+        app.close()
+
+
+@pytest.mark.parametrize(("args", "sent"), [(["hi"], ""), ([], "hi")], ids=["argument", "stdin"])
+def test_a_headless_run_with_pipes_prints_the_reply_and_nothing_else_and_exits_0(
+    pipe: Pipe, args: list[str], sent: str
+) -> None:
+    status, out, err = pipe("--model", _MODELS["fake"], "run", *args).ended(sent)
+
+    assert status == 0, err
+    assert out == "[fake] echo: HI (message 1)\n"
+    assert "\x1b" not in out + err  # no terminal: nothing was drawn, and nothing is styled
+
+
+def test_a_headless_run_with_no_usable_model_prints_nothing_on_standard_output(pipe: Pipe) -> None:
+    status, out, err = pipe("run", "hi", models=False).ended()
+
+    assert status == 1, err
+    assert out == ""
+    assert "models.toml" in err
+
+
+@pytest.mark.parametrize(("sent", "expected"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_a_signal_during_an_input_ends_a_headless_run_and_its_python_process(
+    pipe: Pipe, sent: signal.Signals, expected: int
+) -> None:
+    running = pipe("--model", _MODELS["inputs"], "run", "--allow-all", "import time; time.sleep(120)")
+    running.said("python\n")  # the line for the call: the input is running
+    children = _children(running.process.pid)
+    assert children  # the Python process
+
+    running.process.send_signal(sent)
+    status, out, err = running.ended()
+
+    assert status == expected, err
+    assert out == ""
+    deadline = time.monotonic() + 10
+    while any(map(_alive, children)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not [pid for pid in children if _alive(pid)], "the Python process outlived bh-02"

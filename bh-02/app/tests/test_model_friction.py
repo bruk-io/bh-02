@@ -78,6 +78,29 @@ def _reuse_findings(sessions: Path, inputs: Sequence[tuple[str, str]], runs: Seq
     return [f["detail"] for f in found if f["signal"] == "reuse_miss"]
 
 
+def test_an_input_a_run_with_nobody_to_ask_refused_is_counted_as_declined(tmp_path: Path) -> None:
+    session = tmp_path / "session-1"
+    session.mkdir(parents=True)
+    refusals = [
+        "denied: the person said no to this call, so it did not run",
+        "denied: this run has nobody to ask and did not allow this call, so it did not run",
+    ]
+    lines = []
+    for n, result in enumerate(refusals):
+        call = {"id": f"c{n}", "name": "python", "input": {"code": f"x = {n}"}}
+        lines.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        lines.append({"role": "tool", "content": result, "call_id": f"c{n}", "asides": []})
+    (session / "transcript.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    ran = subprocess.run(
+        [sys.executable, str(_SCRIPT), "--sessions", str(tmp_path), "--json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    found = [json.loads(line) for line in ran.stdout.splitlines()]
+    assert [f["detail"] for f in found if f["signal"] == "declined"] == ["x = 0", "x = 1"]
+
+
 _SEARCH = "hits = [p for p in Path('.').rglob('*.py') if 'retries' in p.read_text()]"
 _PROGRAM = "files = subprocess.run(['git', 'ls-files'], capture_output=True, text=True).stdout"
 _READ = "text = Path('a.py').read_text()"

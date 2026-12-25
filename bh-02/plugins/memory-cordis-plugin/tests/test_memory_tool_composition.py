@@ -48,6 +48,9 @@ class _Screen:
         self.asked.append(question)
         return False
 
+    def why_no(self) -> str:
+        return ""
+
     async def show(self, events: AsyncIterator[Json]) -> None:
         async for _ in events:
             pass

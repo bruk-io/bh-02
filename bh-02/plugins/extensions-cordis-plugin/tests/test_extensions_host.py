@@ -100,6 +100,7 @@ class _Approval:
 
     confined: bool = True
     answer: bool = True
+    why: str = ""
     questions: list[Mapping[str, Any]] = field(default_factory=list)
     asked: list[Mapping[str, Any]] = field(default_factory=list)
 
@@ -110,6 +111,9 @@ class _Approval:
     async def confirm(self, question: Mapping[str, Any]) -> bool:
         self.asked.append(question)
         return self.answer
+
+    def why_no(self) -> str:
+        return self.why
 
 
 @dataclass
@@ -369,6 +373,21 @@ async def test_an_extension_can_t_claim_a_line_prefix_however_it_asks(tmp_path: 
             "prefix was not added: an extension adds a slash command, a status field, a prompt "
             "section or a tool, and nothing else"
         ]
+
+
+@pytest.mark.parametrize(
+    ("why", "said"),
+    [
+        ("", "the person declined to load it"),
+        ("this run has nobody to ask", "this run has nobody to ask and did not allow loading it"),
+    ],
+)
+async def test_a_refused_load_says_why_in_its_status(tmp_path: Path, why: str, said: str) -> None:
+    async with _running(tmp_path, confined=False, answer=False) as h:
+        h.approval.why = why
+        h.write("todo", _TODO)
+        await h.extensions.look()
+        assert h.status()["todo"]["error"] == said
 
 
 async def test_unjailed_each_extension_is_put_to_the_person_with_its_source(tmp_path: Path) -> None:
@@ -817,6 +836,9 @@ async def test_a_setup_that_does_not_finish_leaves_no_registration_and_no_worker
     class _SecondTime:
         def __init__(self) -> None:
             self.times = 0
+
+        def why_no(self) -> str:
+            return ""
 
         async def confirm(self, question: Mapping[str, Any]) -> bool:
             self.times += 1
