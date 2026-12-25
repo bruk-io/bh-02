@@ -298,9 +298,10 @@ def seeded(summary: str, keep: str, step: StepRecord, carried: Sequence[str] = (
 
 
 def _gathered(lines: Sequence[object]) -> list[str]:
-    """What rows gave of what they keep (`Kept`), as lines: each non-empty text, stripped; the
-    entries that raised are already gone (`_carried_by`), and anything but text is left out."""
-    return [each.strip() for each in lines if isinstance(each, str) and each.strip()]
+    """What rows gave of what they keep (`Kept`), as lines: each non-empty text, stripped and
+    sorted, so the order rows added their functions in means nothing; the entries that raised are
+    already gone (`_carried_by`), and anything but text is left out."""
+    return sorted(each.strip() for each in lines if isinstance(each, str) and each.strip())
 
 
 def _carried_by(entries: Iterator[Callable[[], str]]) -> list[object]:

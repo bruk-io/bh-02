@@ -47,7 +47,7 @@ in `coeffects` or `decisions` needs widening.
   the protocol instead of narrowing to `Context` — which had answered `frozendict()` for every
   foreign `ContextLike`, silently reading a double's isolation as "isolates nothing". It is on
   the protocol rather than private because `registry.notify` needs the same table for
-  Algorithm 3 Line 5's `realm_test` and `under-exposed-access` forbids it reaching `_realms`.
+  Algorithm 3 Line 5's realm test and `under-exposed-access` forbids it reaching `_realms`.
 - CLOSED: `engine.execute` discarded the inverse of a `"value"`-shape callback when the guard
   was already false, and both `set`'s callback and `use`'s are that shape (§2.2 and §2.4 print
   them as "return an inverse"). Line 2 ran ahead of the guard, and for a plain function Line 2
@@ -192,6 +192,11 @@ def _realms_of(fiber: FiberLike, keys: frozenset[Key[Any, Any]], /) -> Realms:
         # double's isolation invisible to `plan_insert`'s disjointness check — the one thing
         # promoting `realms` onto the protocol was meant to stop.
         return frozendict()
+
+
+def _claimed_by(rows: Iterable[FiberLike], /) -> tuple[Claim, ...]:
+    """Each row's provision at the realms its own context resolves."""
+    return tuple(Claim(uid=row.uid, provide=row.provide, realms=_realms_of(row, row.provide)) for row in rows)
 
 
 class Context:
@@ -419,6 +424,14 @@ class Context:
     def set[V](self, key: Key[V, Any], value: V, /) -> Dispose:
         """Algorithm 2 Lines 4-12 — **one `ctx.effect` call**, not a bare mutation (line 3118).
 
+        **The slot must not be another fiber's claim.** O-Insert keeps one claimant per
+        `(k, r)`, but reads the realm of the row's own context; a `set` through a derived
+        context could install at a pair some other row claims, and that row then failed with
+        `AlreadyProvided` when it came to provide. It is `ProvisionConflict` here, to the
+        caller that strayed. A row that also **declares** `k` holds no claim that counts: it
+        loads only once another fiber has bound `(k, r)`, so it is never the one to install
+        there.
+
         **Definition 20's preconditions are checked eagerly, synchronously, in `set` itself,
         before any effect is registered**: `coeffects.plan_set` either returns the resolved
         realm or returns `AlreadyProvided`/`UndeclaredProvision`, which `set` raises to its own
@@ -450,6 +463,10 @@ class Context:
         if isinstance(decided, AlreadyProvided):
             raise decided
         realm: Realm = decided
+        others = (row for row in self._host.rows() if row.uid != fiber.uid and key not in row.inject)
+        taken = plan_insert(frozenset({key}), frozendict({key: realm}), _claimed_by(others))
+        if taken is not None:
+            raise self._with_fibers(taken, fiber)
 
         def callback() -> Effect:
             store = self._host.store
@@ -847,16 +864,25 @@ class Context:
             seen.add(id(fiber))
             above = _parent_fiber(fiber)
             root = above is None or above is fiber
-            # An ancestor answers for `key` only at the realm this context resolves it to. The
-            # accessor's own frame is not asked: its view is what it was loaded with, and it
-            # reads it through its teardown even after a revision moves its realm (Theorem 70).
+            # An ancestor answers for `key` only at the realm this context resolves it to: the
+            # one it resolves `key` to now, or the one its committed binding sits at, which is
+            # still `key` here after a revision has moved the ancestor alone. The accessor's
+            # own frame is not asked: its view is what it was loaded with, and it reads it
+            # through its teardown even after a revision moves its realm (Theorem 70).
+            committed = fiber.committed
             same = (
-                fiber is self._fiber or _realms_of(fiber, frozenset({key})).get(key, key.own_realm) is realm
+                fiber is self._fiber
+                or _realms_of(fiber, frozenset({key})).get(key, key.own_realm) is realm
+                or (
+                    committed is not None
+                    and key in committed
+                    and installed_at(self._host.store, committed[key]) is realm
+                )
             )
             frames.append(
                 Frame(
                     uid=fiber.uid,
-                    committed=fiber.committed,
+                    committed=committed,
                     inject=fiber.inject,
                     is_root=root,
                     same_realm=same,
@@ -889,10 +915,7 @@ class Context:
         standing self-exemption against a registry that no longer holds the row, which is the
         one thing that could hide a genuine self-conflict if the order ever moved back.
         """
-        return tuple(
-            Claim(uid=row.uid, provide=row.provide, realms=_realms_of(row, row.provide))
-            for row in self._host.rows()
-        )
+        return _claimed_by(self._host.rows())
 
 
 def _parent_fiber(fiber: FiberLike, /) -> FiberLike | None:
