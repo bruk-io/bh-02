@@ -6,7 +6,8 @@ title: >-
 status: In Progress
 assignee:
   - '@bruk'
-created_date: '2026-11-09 18:17'
+created_date: 2026-11-09 18:17
+updated_date: '2026-12-25T03:30:00Z'
 labels:
   - cordis
   - size-3
@@ -34,4 +35,6 @@ The design question behind cordis's standalone launch, worked through docs-first
 
 <!-- SECTION:NOTES:BEGIN -->
 Decision accepted by @bruk, 2026-11-09, in conversation: decision-0013 (status accepted). No code changed; the implementation is the eight tasks the decision lists, not yet filed. AC 2 is open until they are.
+
+2026-12-24, @bruk: the paper port's surface (libs/cordis/DESIGN.md, arXiv:2608.25512) wins over decision-0013, now marked superseded. Do not file or implement its eight renaming tasks.
 <!-- SECTION:NOTES:END -->
