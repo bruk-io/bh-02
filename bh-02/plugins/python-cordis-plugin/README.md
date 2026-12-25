@@ -47,7 +47,8 @@ per input; a `done` carries `output` (stdout), `stderr` and `error`). The two st
 20,000 characters between them and the error 20,000 of its own, so a line stays under the
 host's 1 MiB read limit. A longer one keeps its start and its end (the first 3 tenths and the
 last 7 of its budget: 6,000 and 14,000 of the whole), since a test run's summary and an error's
-message come last, and is saved whole, as printed, to a file in the Python process's temporary
+message come last (the start gives way where the last line needs more than that, so a last line
+that fits its share is never cut: a startup file's listing is one), and is saved whole, as printed, to a file in the Python process's temporary
 directory, which the cut names). Each input is compiled as `<input N>`, its
 source registered with `linecache`, so a traceback shows each frame's line and the input it is
 in, a function defined three inputs back included. A `NameError` for a name the namespace has
@@ -231,7 +232,9 @@ where the objects are. Confined, a startup file's input prints, last and on a li
 line of JSON (`client._startup_input`): `{"told": [[name, signature], ...]}`, each name with
 its signature as the namespace listing words one (`worker._told_signature`: a default is `=...`
 and annotations are left out, so no value's `repr` runs; what `functools.cache` or `wraps` made
-is read by the function it wraps; null when it can't be read), at most 640 characters of it.
+is read by the function it wraps; null when it can't be read, and then it is told as
+`name(...)`, as an `Enum` class, an exception class with no `__init__` of its own and a
+`functools.partial` named in `__all__` are), at most 640 characters of it.
 `help(name)` still shows the annotations. A name is told when it has no leading
 underscore and its value is a function, method or class that is `callable`, was not an object the
 namespace held before the file ran, and has the namespace's `__name__` as its `__module__`: a def,

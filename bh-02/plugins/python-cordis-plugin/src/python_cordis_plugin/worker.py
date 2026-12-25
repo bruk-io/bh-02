@@ -770,7 +770,8 @@ class _Repl:
         """At most `room` characters of `text`, which is `printed` cleaned: the host reads one
         line per message, so neither what an input printed nor its traceback may be unbounded. A
         longer one keeps its start and its end (where a test run's summary and a traceback's error
-        are), says how much was cut, and `printed` is saved whole, as it was, to a file the next
+        are), its last line whole where `room` holds it (a startup file's listing is one), says how
+        much was cut, and `printed` is saved whole, as it was, to a file the next
         input can read."""
         if len(text) <= room:
             return text
@@ -784,6 +785,9 @@ class _Repl:
             where = ""
         cut = len(text) - room
         head = room * _HEAD // _MAX_OUTPUT
+        last = len(text) - (text.rfind("\n", 0, -1) + 1)
+        if last <= room:  # the start gives way, so that the end does not begin partway through it
+            head = min(head, room - last)
         return f"{text[:head]}\n... [{cut} characters cut here{where}] ...\n{text[-(room - head) :]}"
 
 

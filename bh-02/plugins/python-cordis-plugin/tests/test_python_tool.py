@@ -773,6 +773,38 @@ async def test_a_told_function_s_signature_is_cleaned_cut_or_dots_whatever_its_d
     ), first
 
 
+async def test_a_startup_listing_is_told_when_both_of_the_file_s_streams_are_long(tmp_path: Path) -> None:
+    """The listing is the last line the file's input prints: stderr's share of the cap must not
+    cut into it."""
+    wide = ", ".join(f"argument_number_{n}" for n in range(30))
+    _project_s(
+        tmp_path,
+        "import sys\n\n"
+        + "".join(f"def f{n:02}({wide}): pass\n" for n in range(18))
+        + "for n in range(3000):\n    print('out', n)\n    print('err', n, file=sys.stderr)\n",
+    )
+    async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
+        first = await k.run("1")
+    assert "ran first: functions f00(argument_number_0, " in first
+    assert "; by name only: " in first and "f17" in first
+
+
+async def test_a_listed_class_or_partial_with_no_signature_to_read_is_told_with_dots(tmp_path: Path) -> None:
+    """What the docs say: an Enum, an exception class with no `__init__` of its own and a
+    `functools.partial` are `name(...)`."""
+    _project_s(
+        tmp_path,
+        "import enum\nimport functools\n\n\n"
+        "class Colour(enum.Enum):\n    RED = 1\n\n\n"
+        "class Refused(Exception):\n    pass\n\n\n"
+        "say = functools.partial(print, 'hi')\n"
+        "__all__ = ['Colour', 'Refused', 'say']\n",
+    )
+    async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
+        first = await k.run("1")
+    assert "functions Colour(...), Refused(...), say(...)." in first, first
+
+
 async def test_help_and_getsource_give_a_told_function_s_docstring_and_source(tmp_path: Path) -> None:
     """The levels past the listing are pulled, from the live object and the file."""
     _project_s(tmp_path, _TOOLBOX)
