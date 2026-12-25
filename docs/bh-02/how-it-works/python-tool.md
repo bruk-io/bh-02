@@ -54,12 +54,13 @@ outside the Python process, is an extension's tool.
 
 The namespace lasts the run. A `/model` switch and `/compact` keep it. `/compact` also tells the
 model what the namespace holds, read from the Python process as it runs: each public name with its
-type and size, or a function's signature, never a value. The list goes under the summary request
+type and size, or a function's parameters (a default shows as `...`), never a value. The list goes under the summary request
 and into the new conversation's first message, worded as what was held when it was compacted
 (the startup files' functions are left out; they were told at startup). A new Python process starts
 empty: at launch and on a resume, after `/clear`, `/release` or `/restart python`, and when the
-last one died or its jail ended. The first input in a new one is told its variables are gone, and
-why when it knows, and which names the dead one held. The transcript is the record; the namespace is a cache.
+last one died or its jail ended. After one that was released, died or ended with its jail, the
+first input in the new one is told its variables are gone, and why when it knows, and which names
+the old one held. After `/clear`, `/restart python` or a resume it is not told. The transcript is the record; the namespace is a cache.
 
 Each input's output starts with one line saying what that input did to the namespace, when it did
 something: `(namespace: + hits (list, 42 items); ~ config (dict, 7 keys); - tmp)`, for names added,
