@@ -211,7 +211,7 @@ wording got wrong, and it is what Algorithm 7 rests on.
 
 | Name | Signature | Paper construct |
 |---|---|---|
-| `component` | `def component[C](*, inject: Iterable[Key[Any, Any]] \| Mapping[Key[Any, Any], Any] = (), provide: Iterable[Key[Any, Any]] = (), name: str \| None = None, update: Update[C] \| None = None) -> Callable[[Callable[[Context, C], Effect]], Component[C]]` | builds a `Component` (Definition 48) from a plain function or async generator; `update` is §1.5's optional `config` hook. An async generator function *is* an `ℑΓ` (line 777: "the structure mainstream languages expose through the `yield` operator … so the model maps directly onto the generators they already provide"). |
+| `component` | `def component[C](*, inject: Iterable[Key[Any, Any]] \| Mapping[Key[Any, Any], Any] = (), provide: Iterable[Key[Any, Any]] = (), name: str \| None = None, update: Update[C] \| None = None) -> Callable[[Callable[[Context, C], Effect]], Component[C]]` | builds a `Component` (Definition 48) from a plain function or async generator; `update` is §1.5's optional `config` hook. Two `@overload`s: without `update`, the factory returns a decorator that is itself generic in `C` (the `def` line above would have `C` solved to `Never` at the factory call, where nothing mentions it, and `use` would then accept no configuration but `None`). An async generator function *is* an `ℑΓ` (line 777: "the structure mainstream languages expose through the `yield` operator … so the model maps directly onto the generators they already provide"). |
 | `Deps` | `class Deps:` `def __init__(self, ctx: ContextLike, /) -> None`; subclassed per component, its class attributes being `Dependency` descriptors; `def __init_subclass__(cls)` collects them into `cls.keys: frozenset[Key[Any, Any]]` | §6.4's requirement, line 3819–3820: "a way to interpose on access transparently … e.g., via JavaScript's `Proxy` object or **Python's descriptor protocol (`__get__`)**". See OD-1. `cls.keys` is what `@component(inject=SomeDeps.keys)` reads, so the declaration is written once. **Spelled `.keys`, not the class** (settled at wave 2): `component`'s signature in this same section takes `Iterable[Key] | Mapping[Key, Any]`, the signature is what "every public name and signature matches §1" is checked against, and `frozenset[Key]` already satisfies it — so no widening to `type[Deps]` is owed and mypy rejects the class form on its own. An earlier draft of this row wrote `inject=SomeDeps`, which the signature beside it never admitted. |
 | `Dependency` | `class Dependency[V]:` `def __init__(self, key: Key[V, Any], /) -> None`; `def __get__(self, obj: Deps \| None, owner: type \| None = None, /) -> V` | one declared dependency. **Which chain it walks is fixed and is not a per-call choice:** `__get__` reads the `ContextLike` the `Deps` instance was constructed with and delegates to `ctx[self.key]`, so the walk starts at *that* context's fiber and runs Algorithm 6 exactly as `ctx[key]` does — there is no frame inspection, no `sys._getframe`, and a `Deps` built on one context never resolves against another. An author holding a `Deps` built on a context whose fiber has since unloaded gets `InactiveAccess`, the same as `ctx[key]`. `obj is None` (access on the class) returns the descriptor itself for introspection. `__get__` gives per-key static types (mypy sees `V`), which a `__getattr__` catch-all — what §6.4 calls the inferior "runtime reflection" fallback — cannot, and which a `Protocol`-typed context cannot either. |
 
@@ -2606,8 +2606,12 @@ quiescence count was never raised.
 
 **Ruling.** The task is created first and the three writes follow, in each branch; the `"record"`
 branch keeps writing `fiber.target` unconditionally, which is Line 4. The reordering is
-unobservable on the success path (the block is await-free and `create_task` does not run the
-coroutine until the next loop iteration). With nothing written on failure, a later
+unobservable on the success path (the block is await-free and `Runtime.spawn` creates its task
+with `eager_start=False`, so the coroutine does not run until the next loop iteration, whatever
+task factory the host loop has). That argument is not the loop's default to make: under
+`asyncio.eager_task_factory`, which Textual sets, a transition ran to its end inside
+`create_task` and the writes below then left its fiber LOADING with nothing in flight. With
+nothing written on failure, a later
 `notify`/`refresh` can still take the transition — `retired` is already ⊤ and the recorded
 target is still the stale non-⊥ one, so `decide_refresh` answers "unload" again — and that
 recovery property is the reason for the ordering. The same ordering is applied in `reload`'s
@@ -3558,3 +3562,45 @@ exactly where §11.2 bites, cites it, and repeats its narrow reading — the sys
 that state and `quiet` does not either — so a reader who finds the state finds the ruling instead
 of an assurance that it cannot happen. No behaviour changes, so there is no regression test to
 write; `calculus.quiet` remains the reading that recomputes and therefore the one that disagrees.
+
+### 11.12 A creator's next episode takes O-Remove for its last one's children (blocker)
+
+**The defect.** `ctx.use`'s inverse is O-Retire (Definition 52) and nothing took O-Remove for a
+row a component had instantiated: `Loader` and `hmr` remove the rows of their own entries, and
+no rule fires for the rest. O-Insert's `∀m. p ∩ p_m = ∅` ranges over every row, a retired one
+included (Lemma 62(2)), so a component that used a *providing* child failed with
+`ProvisionConflict` against its own dead child the first time a dependency was replaced, and,
+being failed, was never retried. Its retired rows also piled up, one per episode.
+
+**The ruling.** `Runtime.reload` takes O-Remove, ahead of Line 13's reading and Line 14's block,
+for the retired rows whose `π` is this fiber, children before parent. One that claims a key,
+itself or beneath it, is waited for, since its binding stands until its own unload ends; one
+that claims nothing is taken only if it is already INACTIVE. A target that moves during the wait
+is caught by the early return the method already has. With nothing to reclaim the step suspends
+on nothing, so no other schedule changes.
+
+**Why there and not in the inverse.** Removing inside `use`'s inverse makes the creator's
+*unload* wait on the child's and drops the row the moment the creator leaves, which changes what
+O-Retire means for every caller (and what `Inspection` can still show of a composition that
+failed). L-Begin is the one point where the retired row is in the way. The cost: a fiber that is
+retired and not coming back keeps its retired children in `F_γ`, for whoever orchestrates it to
+remove, children first; and a creator whose providing child never finishes its setup now waits
+where it used to fail.
+
+### 11.13 `await fiber` gives an armed O-Insert its turn (minor)
+
+`ctx.use` arms O-Insert as a task and returns the fiber, so `await ctx.use(c)` found no
+transition and returned at once with `c` not yet a row. `Fiber._wait_until_settled` now yields
+once when the fiber is INACTIVE, un-retired, has no transition and is not a row, which is
+§11.6's ruling for `settle()`. A row is read at once, so Line 25's drain is scheduled as before.
+
+
+### 11.14 A retraction awaits a subtree from the top and removes it from the bottom
+
+**The defect.** `Loader._drop_subtree` walked the rows beneath an entry children first,
+awaiting and removing as it went. A grandchild is retired by its parent's inverses, so at the
+moment the walk read it (before the parent had unloaded) it was still ACTIVE, `await` returned
+at once, it was passed over, and `Runtime.remove` then refused its parent. `Loader.revise` of
+any entry whose child used a child raised whenever the child was slow to leave.
+
+**The ruling.** Await every row of the subtree parents first, then remove children first.

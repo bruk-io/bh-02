@@ -117,9 +117,9 @@ class ProvisionConflict(CordisError):
         self.claimant = claimant
         super().__init__(
             f"fiber {_fiber(claimant)} cannot provide {_named(key)!r} in realm "
-            f"{_named(realm)}: fiber {_fiber(holder)} already claims it. Remove that fiber "
-            f"with runtime.remove once it is retired and inactive, or isolate this one's key "
-            f"into a realm of its own."
+            f"{_named(realm)}: fiber {_fiber(holder)} already claims it. Provide another key, "
+            f"or isolate this one into a realm of its own. A retired fiber keeps its claim until "
+            f"it is removed (runtime.remove, once it is inactive)."
         )
 
 

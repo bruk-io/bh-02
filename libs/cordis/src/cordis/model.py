@@ -133,7 +133,7 @@ class Candidate:
     **`tags` is the RESOLVED delimiter table, read through the context's parent chain, not the
     tags a context wrote itself** (settled at wave 2; §1.2b). The paper leaves `registry` no
     choice: eq. 64 holds *because* "a delimiter is written on a context and inherited by every
-    context derived from it" (paper lines 3436-3437), so `γ'[δ_k] = d₁ ⟺ γ' is derived from
+    context derived from it" (paper lines 3436-3437), so `γ'[δ_k] = d₁ ⟺ γ'` is derived from
     the entry's context. Algorithm 7 Line 6 writes the fresh tag on the **entry's** context
     alone, and `affected` then asks every candidate whether it inherits that write. Project
     only locally-written tags and every descendant dependent that wrote no tag of its own —

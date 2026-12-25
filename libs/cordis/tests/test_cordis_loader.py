@@ -56,6 +56,7 @@ from libs.cordis.tests.conftest import (
 
 from cordis import (
     Component,
+    Context,
     CordisError,
     Effect,
     Fiber,
@@ -2438,4 +2439,38 @@ async def test_disable_and_enable_cycles_release_the_rows_they_remove(
 
     gc.collect()
     assert [ref for ref in alive if ref() is not None] == []
+    assert bindings(runtime, (DB,)) == {("db", "db"): "value"}
+
+
+async def test_revising_an_entry_takes_the_rows_it_used_in_turn_however_slowly_they_leave() -> None:
+    """A row used by a row an entry used is retired only as its own parent unloads, which is
+    after the entry's fiber is down. O-Remove's `∀m. π_m ≠ n` wants it gone first, so the
+    retraction awaits the rows beneath an entry from the top and removes them from the bottom."""
+    gone: list[str] = []
+
+    @component(provide=(DB,))
+    def grandchild(ctx: Context, config: None) -> None:
+        ctx.set(DB, "value")
+
+    @component()
+    def child(ctx: Context, config: None) -> Inverse:
+        ctx.use(grandchild)
+
+        async def slow() -> None:  # runs before the use is undone: the grandchild leaves late
+            await asyncio.sleep(0.02)
+            gone.append("child")
+
+        return slow
+
+    @component()
+    def parent(ctx: Context, config: None) -> None:
+        ctx.use(child)
+
+    runtime, loader = await load(tree(Entry(id="p", url="toy:parent")), FakeResolver({"toy:parent": parent}))
+    before = {row.uid for row in runtime.rows()}
+    async with asyncio.timeout(PATIENCE):
+        await loader.revise(Entry(id="p", url="toy:parent"))
+    await quiesce(runtime)
+    assert gone == ["child"] and len(tuple(runtime.rows())) == 3
+    assert before.isdisjoint(row.uid for row in runtime.rows())
     assert bindings(runtime, (DB,)) == {("db", "db"): "value"}

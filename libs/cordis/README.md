@@ -64,12 +64,17 @@ work and re-raises the first failure, `shutdown(grace=…)` retires the root's c
 cancels what is still mid-step afterwards — except a disposal task, which is where inverses
 actually run.
 
-**Key** (`Key[V, M]`, Definition 19) — a name, equal to another by `name` alone, so a provider
-and a consumer agree by agreeing on a word and import nothing from each other. A key carries its
+**Key** (`Key[V, M]`, Definition 19) — a name, equal to another by `name` alone. A key carries its
 value type, its declared metadata type, an optional `≃_k` (`eq`, Definition 31: the equivalence
 up to which values at that key are compared) and a `commutative` flag (Definition 46's witness,
-*declared*, never checked). §6.6's key collision is real and the model does not prevent it: two
-unrelated components naming one word link.
+*declared*, never checked).
+
+**A provider and a consumer must share one `Key` object.** Each object draws its own diagonal
+realm (Definition 24), so two that each write `Key("db")` compare equal and never link, with no
+error: the consumer stays INACTIVE. A family of plugins that may not import each other keeps its
+keys in a library they all import, and `cordis.loader` refuses two objects of one name. §6.6's
+key collision is real and the model does not prevent it: two unrelated components sharing a key
+link.
 
 **Realm** (`Realm`, Definition 24) — what a key resolves *through*. `ρ` maps a key to a realm and
 a key outside `dom(ρ)` resolves to its own; `ctx.isolate(key, realm)` derives a context at which
@@ -284,5 +289,6 @@ rule out as a default.
 
 **There is no backwards compatibility** with the package this replaces: no name, shim,
 translation or test survives (R-F). The `Effect`/`bind`/`acquire`/`enter`/`background`/`observe`/
-`Row`/`State`/`Performer`/`drive` vocabulary is gone, and the rest of the workspace is expected
-not to import cleanly until the migration phase.
+`Row`/`State`/`Performer`/`drive` vocabulary is gone; what a program needs on top of the paper's
+API (layer files, plugins by name, lifecycle events) is
+[`cordis-helpers`](../cordis-helpers/README.md).

@@ -224,7 +224,17 @@ class Fiber:
         return self._wait_until_settled().__await__()
 
     async def _wait_until_settled(self) -> Fiber:
-        """`__await__`'s body: the chain-following, shielded wait."""
+        """`__await__`'s body: the chain-following, shielded wait.
+
+        **A fiber that is not yet a row is given one turn first.** `ctx.use` arms the O-Insert
+        as a task, so the fiber it has just returned is INACTIVE with no transition and is not in
+        `F_γ`: read as it stands, `await ctx.use(c)` returned at once with `c` never begun. One
+        turn runs the armed callback, which was scheduled ahead of this waiter. A row, and a
+        retired fiber, are read at once.
+        """
+        idle = self.inertia is None and self.state is FiberState.INACTIVE and not self.retired
+        if idle and all(row is not self for row in self.ctx.host.rows()):
+            await asyncio.sleep(0)
         while True:
             inertia = self.inertia
             if inertia is None and self.state in _SETTLED_STATES:

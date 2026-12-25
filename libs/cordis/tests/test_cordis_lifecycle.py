@@ -31,7 +31,7 @@ Three mechanisms this file uses repeatedly, each explained once:
 import asyncio
 import gc
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -2637,3 +2637,189 @@ async def test_shutdown_leaves_a_disposal_task_alone(runtime: Runtime, log: list
         await runtime.idle()
     assert "slow:effect:stop:end" in log  # the teardown finished rather than being abandoned
     assert tag(fiber) is FiberState.INACTIVE
+
+
+# --- a component that uses a providing child -----------------------------------------------
+
+
+async def test_a_parent_of_a_providing_child_reloads_when_its_dependency_is_replaced(
+    runtime: Runtime,
+) -> None:
+    """The child's row is retired with its creator's episode and dropped at the creator's next
+    L-Begin, so the new episode's O-Insert at the child's keys is admitted (Lemma 62(2))."""
+    source: Key[str] = Key("source")
+    made: Key[str] = Key("made")
+
+    @component(provide=(source,))
+    def first(ctx: Any, config: None) -> None:
+        ctx.set(source, "one")
+
+    @component(provide=(source,))
+    def second(ctx: Any, config: None) -> None:
+        ctx.set(source, "two")
+
+    @component(provide=(made,))
+    def child(ctx: Any, config: str) -> None:
+        ctx.set(made, config)
+
+    @component(inject=(source,))
+    def parent(ctx: Any, config: None) -> None:
+        ctx.use(child, ctx[source])
+
+    provider = runtime.root.use(first)
+    row = runtime.root.use(parent)
+    await quiesce(runtime)
+    for replacement, expected in ((second, "two"), (first, "one"), (second, "two")):
+        assert isinstance(provider, Fiber)
+        provider.retire()
+        await quiesce(runtime)
+        runtime.remove(provider)
+        provider = runtime.root.use(replacement)
+        await quiesce(runtime)
+        assert row.outcome is None
+        assert runtime.root.get(made) == expected
+    assert [r.name for r in runtime.rows()].count("child") == 1
+
+
+async def test_a_reload_waits_for_the_old_child_and_takes_its_grandchildren_first(
+    runtime: Runtime, log: list[str]
+) -> None:
+    """A child still reverting when its creator re-begins holds its binding, so the creator
+    waits; the grandchild goes first, O-Remove's `∀m. π_m ≠ n`."""
+    source: Key[int] = Key("source")
+    made: Key[int] = Key("made")
+    deeper: Key[int] = Key("deeper")
+    gate = asyncio.Event()
+
+    @component(provide=(deeper,))
+    def grandchild(ctx: Any, config: None) -> None:
+        ctx.set(deeper, 1)
+
+    @component(provide=(made,))
+    def child(ctx: Any, config: int) -> Iterator[Inverse]:
+        ctx.use(grandchild)
+
+        async def slowly() -> None:
+            await gate.wait()
+            log.append("child reverted")
+
+        yield slowly
+        ctx.set(made, config)
+
+    @component(inject=(source,))
+    def parent(ctx: Any, config: None) -> None:
+        log.append("parent began")
+        ctx.use(child, ctx[source])
+
+    @component(provide=(source,))
+    def first(ctx: Any, config: None) -> None:
+        ctx.set(source, 1)
+
+    @component(provide=(source,))
+    def second(ctx: Any, config: None) -> None:
+        ctx.set(source, 2)
+
+    provider = runtime.root.use(first)
+    row = runtime.root.use(parent)
+    await quiesce(runtime)
+    assert isinstance(provider, Fiber)
+    provider.retire()
+    await provider
+    runtime.remove(provider)
+    runtime.root.use(second)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert log == ["parent began"]  # the second episode is waiting on the first one's child
+    gate.set()
+    await quiesce(runtime)
+
+    assert log == ["parent began", "child reverted", "parent began"]
+    assert row.outcome is None
+    assert runtime.root.get(made) == 2
+    assert sorted(r.name for r in runtime.rows()) == ["child", "grandchild", "parent", "second"]
+
+
+async def test_a_retired_child_that_claims_nothing_and_never_starts_does_not_hold_up_a_reload(
+    runtime: Runtime,
+) -> None:
+    source: Key[int] = Key("source")
+    began: list[int] = []
+
+    @component()
+    async def stuck(ctx: Any, config: None) -> None:
+        await asyncio.Event().wait()
+
+    @component(inject=(source,))
+    def parent(ctx: Any, config: None) -> None:
+        began.append(ctx[source])
+        ctx.use(stuck)
+
+    @component(provide=(source,))
+    def first(ctx: Any, config: None) -> None:
+        ctx.set(source, 1)
+
+    @component(provide=(source,))
+    def second(ctx: Any, config: None) -> None:
+        ctx.set(source, 2)
+
+    provider = runtime.root.use(first)
+    runtime.root.use(parent)
+    async with asyncio.timeout(PATIENCE):
+        while not began:
+            await asyncio.sleep(0)
+        assert isinstance(provider, Fiber)
+        provider.retire()
+        await provider
+        runtime.remove(provider)
+        runtime.root.use(second)
+        while began != [1, 2]:
+            await asyncio.sleep(0)
+
+
+async def test_awaiting_a_use_waits_for_the_component_to_begin(runtime: Runtime) -> None:
+    """`use` arms the O-Insert as a task; the await gives it its turn."""
+    made: Key[int] = Key("made")
+
+    @component(provide=(made,))
+    async def slow(ctx: Any, config: None) -> None:
+        await asyncio.sleep(0)
+        ctx.set(made, 1)
+
+    async with asyncio.timeout(PATIENCE):
+        fiber = runtime.root.use(slow)
+        assert isinstance(fiber, Fiber)
+        await fiber
+
+    assert fiber.state is FiberState.ACTIVE
+    assert runtime.root.get(made) == 1
+
+
+async def test_a_composition_comes_up_on_a_loop_whose_task_factory_runs_tasks_eagerly() -> None:
+    """A host may set `asyncio.eager_task_factory` on its loop (Textual does). A transition that
+    ran inside `create_task` would finish before `divert` wrote LOADING over its result, leaving
+    the fiber LOADING for ever with nothing in flight."""
+    base, derived = Key[str]("base"), Key[str]("derived")
+
+    @component(provide=(base,))
+    def first(ctx: Any, config: object) -> None:
+        ctx.set(base, "a")
+
+    @component(inject=(base,), provide=(derived,))
+    def second(ctx: Any, config: object) -> None:
+        ctx.set(derived, ctx[base] + "b")
+
+    loop = asyncio.get_running_loop()
+    before = loop.get_task_factory()
+    loop.set_task_factory(asyncio.eager_task_factory)
+    try:
+        runtime = Runtime()
+        dependent, provider = runtime.root.use(second), runtime.root.use(first)
+        async with asyncio.timeout(PATIENCE):
+            await runtime.settle()
+            await runtime.idle()
+        assert (provider.state, dependent.state) == (FiberState.ACTIVE, FiberState.ACTIVE)
+        assert runtime.root.get(derived) == "ab"
+        await runtime.shutdown()
+        assert runtime.root.get(derived) is None
+    finally:
+        loop.set_task_factory(before)

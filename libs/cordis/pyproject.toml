@@ -114,6 +114,7 @@ exclude = [
                                               # its Context (registration is `insert`'s, which
                                               # is O-Insert's conclusion - see §1.10c)
     "cordis.registry:Runtime.remove",         # O-Remove: drops the row, clears the uid
+    "cordis.registry:Runtime._reclaim",       # O-Remove for the rows an earlier episode used
     "cordis.registry:Runtime.notify",
     "cordis.registry:Runtime.refresh", "cordis.registry:Runtime.divert",
     "cordis.registry:Runtime.reload", "cordis.registry:Runtime.unload",

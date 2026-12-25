@@ -1104,11 +1104,15 @@ class Loader:
         """O-Remove every retired row beneath `fiber`, children before parent, **and forget the
         entries they realized**.
 
-        Each child is awaited first: a child is retired by the inverse `ctx.use` installed
+        Each row is awaited first: a child is retired by the inverse `ctx.use` installed
         (Definition 52), its unload is a task of its own, and O-Remove's premises are
         `θ_n = Inactive` and `dom(σ_n) = ∅` — both of which that task is what establishes. A
         row still live is left alone, which is what makes this safe to call on a subtree whose
         parent is only being reloaded.
+
+        **They are awaited from the top and removed from the bottom.** A row's inverses are
+        what retire the rows it used, so a grandchild read before its parent has unloaded is
+        still live, is passed over, and then holds its parent in the registry (`∀m. π_m ≠ n`).
 
         Dropping the records is not bookkeeping tidiness but the thing that makes a group
         reloadable at all: a group's children *are* entries of this loader, the group's own
@@ -1116,8 +1120,9 @@ class Loader:
         that would otherwise still hold the id and refuse it.
         """
         subtree = _descendants(self._runtime, fiber)
-        for child in subtree:
+        for child in reversed(subtree):  # `subtree` is children first, so this is parents first
             await child
+        for child in subtree:
             if child.retired and child.state is FiberState.INACTIVE and self._registered(child):
                 self._runtime.remove(child)
         for entry_id, record in list(self._records.items()):

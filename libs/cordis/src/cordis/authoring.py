@@ -24,7 +24,7 @@ thing mypy solves `C` from, and what rejects a callable of the wrong arity at th
 """
 
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any, overload
+from typing import Any, Protocol, overload
 
 from cordis.component import Component, Update
 from cordis.effects import Effect
@@ -61,13 +61,44 @@ def _declared_name(fn: object, /) -> str:
     )
 
 
+class _Decorator(Protocol):
+    """`component(...)` without `update`, waiting for its function.
+
+    `C` belongs to the **application**, not to the factory call: with no `update` nothing at
+    `component(...)` mentions it, so a factory generic in `C` would have it solved there, to
+    `Never`, and every component would take no configuration but `None`.
+    """
+
+    def __call__[C](self, fn: Callable[[Any, C], Effect], /) -> Component[C]: ...
+
+
+@overload
+def component(
+    *,
+    inject: Iterable[Key[Any, Any]] | Mapping[Key[Any, Any], Any] = (),
+    provide: Iterable[Key[Any, Any]] = (),
+    name: str | None = None,
+    update: None = None,
+) -> _Decorator: ...
+
+
+@overload
 def component[C](
     *,
     inject: Iterable[Key[Any, Any]] | Mapping[Key[Any, Any], Any] = (),
     provide: Iterable[Key[Any, Any]] = (),
     name: str | None = None,
-    update: Update[C] | None = None,
-) -> Callable[[Callable[[Any, C], Effect]], Component[C]]:
+    update: Update[C],
+) -> Callable[[Callable[[Any, C], Effect]], Component[C]]: ...
+
+
+def component(
+    *,
+    inject: Iterable[Key[Any, Any]] | Mapping[Key[Any, Any], Any] = (),
+    provide: Iterable[Key[Any, Any]] = (),
+    name: str | None = None,
+    update: Update[Any] | None = None,
+) -> Callable[[Callable[[Any, Any], Effect]], Component[Any]]:
     """Build a `Component` (Definition 48) from a function or async generator function.
 
     The decorated callable is `(ctx: Context, config: C) -> Effect`, with `Any` standing in
@@ -79,7 +110,7 @@ def component[C](
     normalized_inject = _normalize_inject(inject)
     normalized_provide = frozenset(provide)
 
-    def decorator(fn: Callable[[Any, C], Effect]) -> Component[C]:
+    def decorator(fn: Callable[[Any, Any], Effect]) -> Component[Any]:
         return Component(
             apply=fn,
             inject=normalized_inject,

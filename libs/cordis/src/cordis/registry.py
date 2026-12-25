@@ -328,9 +328,7 @@ class Runtime:
                 "premise is `dom(σ_n) = ∅`. Its accumulator withdraws those bindings, so let "
                 "its unload finish before removing the row."
             )
-        children = tuple(
-            row for row in self._rows.values() if row.uid != fiber.uid and _parent_fiber(row) is fiber
-        )
+        children = self._children(fiber)
         if children:
             listed = ", ".join(f"#{row.uid} ({row.name!r})" for row in children)
             raise CordisError(
@@ -600,6 +598,10 @@ class Runtime:
         """
         restart = False
         try:
+            # Ahead of Line 13's reading and Line 14's block, so both see the store as it is
+            # once the old children are down; a target that moved while this waited is caught
+            # by the early return below. With nothing to reclaim this suspends on nothing.
+            await self._reclaim(fiber)
             declared = frozenset(fiber.inject)
             realms = _resolved_realms(fiber, declared)
             active = self._active()
@@ -653,6 +655,44 @@ class Runtime:
         finally:
             if restart:
                 self.refresh(fiber)
+
+    async def _reclaim(self, fiber: FiberLike, /) -> None:
+        """**O-Remove for the rows an earlier episode of `fiber` instantiated**, children first.
+
+        Those rows were retired by the inverses `ctx.use` installed (Definition 52), and O-Remove
+        is a rule of its own that nothing else would take for them. A new episode is an O-Insert
+        at the same keys, which `∀m. p ∩ p_m = ∅` refuses while a retired row stands (Lemma
+        62(2)): without this, a component that used a providing child could never reload. So it
+        is taken here, at the next L-Begin, and a fiber that is not coming back keeps its retired
+        children in `F_γ` for whoever orchestrates it to read and remove.
+
+        A retired child that claims a key, itself or beneath it, is waited for, since its binding
+        stands until its own unload ends; one that claims nothing is taken only if it is already
+        down, so a child whose setup never returns holds up nobody who does not need its keys. A
+        child whose transition was cancelled before it could finish stays, O-Remove's
+        `θ_n = Inactive` never holding for it.
+        """
+        for child in self._children(fiber):
+            if not child.retired:
+                continue
+            if self._claims_under(child):
+                while (inertia := child.inertia) is not None:
+                    await asyncio.wait((inertia,))  # raises nothing of the child's
+                    if child.inertia is inertia:
+                        break  # ended without handing on: nothing will move this fiber again
+            if child.state is not FiberState.INACTIVE:
+                continue
+            await self._reclaim(child)
+            if not self._children(child) and not provided(self._store, child.uid):
+                self.remove(child)
+
+    def _children(self, fiber: FiberLike, /) -> tuple[Fiber, ...]:
+        """The rows `fiber` instantiated: `π_m = n`."""
+        return tuple(row for row in self._rows.values() if _parent_fiber(row) is fiber and row is not fiber)
+
+    def _claims_under(self, fiber: Fiber, /) -> bool:
+        """Whether `fiber`, or a row beneath it, declares a provision."""
+        return bool(fiber.provide) or any(self._claims_under(row) for row in self._children(fiber))
 
     async def unload(self, fiber: FiberLike, /) -> None:
         """**Algorithm 5 Lines 24-34**, run as a transition task.
@@ -759,13 +799,19 @@ class Runtime:
         per effect being disposed, and that task is where the inverses actually run, so
         `shutdown` must not cancel it.
 
+        The task never starts inside this call (`eager_start=False`), whatever task factory the
+        host loop has: `divert` and `reload` write a fiber's state and `inertia` after spawning, and
+        a transition that had already run would be overwritten and leave its fiber LOADING with
+        nothing in flight. A host sets such a factory without asking cordis (Textual sets
+        `asyncio.eager_task_factory` on the loop it runs on).
+
         A coroutine no task took ownership of is closed before the refusal leaves: `divert`
         and `arm` build theirs at the call, so with no running loop (a `Fiber.retire()` or a
         `ctx.use` from synchronous code) it would otherwise be collected unawaited — a warning
         at an arbitrary later point, naming a frame whose caller is long gone.
         """
         try:
-            task = asyncio.get_running_loop().create_task(coro)
+            task = asyncio.get_running_loop().create_task(coro, eager_start=False)
         except RuntimeError:
             coro.close()
             raise

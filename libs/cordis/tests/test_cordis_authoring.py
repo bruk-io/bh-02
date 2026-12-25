@@ -192,6 +192,24 @@ def test_component_carries_its_update_hook() -> None:
     assert built.update is update
 
 
+def test_the_decorated_functions_config_annotation_is_the_components_config_type() -> None:
+    """The type `use` checks a configuration against. `assert_type` is read by mypy (part of
+    this package's green), which solved `C` to `Never` when the factory was generic in it, so
+    that no component could be `use`d with a configuration."""
+
+    @component()
+    def configured(ctx: Any, config: int) -> None:
+        return None
+
+    @component(provide=(DB,))
+    def unconfigured(ctx: Any, config: None) -> None:
+        return None
+
+    assert_type(configured, Component[int])
+    assert_type(unconfigured, Component[None])
+    assert configured.name == "configured"
+
+
 def test_a_component_is_frozen() -> None:
     """Lemma 59(5): `d_n, p_n, e_n` are never written again."""
 
