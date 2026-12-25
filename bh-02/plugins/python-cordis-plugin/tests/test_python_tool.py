@@ -6,6 +6,7 @@ import dataclasses
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import sys
@@ -28,6 +29,7 @@ from python_cordis_plugin import (
     instructions_for,
     names,
     shown_call,
+    startup_check,
     tool,
     worker_argv,
 )
@@ -1178,6 +1180,21 @@ def test_the_old_name_for_a_startup_function_is_nowhere_in_what_the_model_is_tol
     kinds = instructions_for(True, mine)
     assert "Your own: what an input defines" in kinds and "The startup files': what a startup file" in kinds
     assert "Tools: bh-02's own, `tools.NAME(arg=...)`" in kinds
+
+
+def test_on_a_venv_the_commands_name_bh_02_s_interpreter_and_the_check_by_its_path() -> None:
+    """A `.venv` need have neither ruff nor mypy, so `python` there is not what runs them; mypy is
+    pointed at the `.venv` for the file's imports."""
+    check = Path(startup_check.__file__)
+    run = f"{shlex.quote(sys.executable)} -I"
+    for confined in (True, False):
+        told = instructions_for(confined, venv="/a project/.venv/bin/python")
+        assert f"`{run} -m ruff check --isolated --no-fix --select D101,D103,D205,D415,D419 FILE`" in told
+        assert f"`{run} {shlex.quote(str(check))} FILE`" in told
+        assert (
+            f"`{run} -m mypy --strict --config-file= --python-executable='/a project/.venv/bin/python' FILE`"
+        ) in told
+        assert "`python` is `sys.executable`" not in told and "`python -m" not in told
 
 
 def test_the_model_is_told_who_adds_dependencies_and_how_the_project_s_programs_run() -> None:

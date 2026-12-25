@@ -331,6 +331,18 @@ not checked. A function with no docstring has no example, so it breaks `example`
 `D103`; ruff calls a name with a leading underscore private even when `__all__` names it (no `D103`),
 and reads a set or a string `__all__` as naming nothing public, so those miss `example` alone.
 
+On a project's `.venv` the checks stay bh-02's, since a `.venv` need have neither ruff nor mypy:
+the program is run with bh-02's interpreter by its path, and mypy is given
+`--python-executable` with the `.venv`'s, so what the project has installed is found (mypy runs that
+interpreter, in the jail, to ask it where its packages are). The commands the `system` section gives
+for a finding's detail then name bh-02's interpreter and `startup_check.py` by path. They are written
+for the interpreter the REPL is on when the section is read, and a conversation's section is not
+rewritten. mypy does not search the project's root, which the worker's path ends with: an import of
+a module there that is not installed in the `.venv` imports and is still `import-not-found`, as is an
+editable install that works through an import hook. A startup file importing what the `.venv` lacks
+fails like any other, under the line that names the interpreter: nothing of bh-02's is on the
+worker's path.
+
 **mypy** runs as `sys.executable -I -m mypy --strict --config-file= --output json
 --cache-dir=DIR` (`startup_check.MYPY_FLAGS`; bh-02's flags only: no configuration file, since a
 project's can name plugins mypy imports and the model writes it), in `_mypied`, over a copy of the

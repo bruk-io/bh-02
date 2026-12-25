@@ -627,17 +627,21 @@ def _startup_input(path: str, source: str | None = None) -> str:
     )
 
 
-def _check_input(path: str, cache: str, source: str | None = None) -> str:
+def _check_input(path: str, cache: str, source: str | None = None, venv: str = "") -> str:
     """The input that checks the startup file at `path` against the docstring convention and for types,
     and prints, last and on a line of its own, `startup_check.py`'s one line of JSON (`_missed` reads
-    it). It runs that program by path under the Python process's interpreter (`-I`), which runs ruff,
-    mypy (its cache the directory `cache`) and the example rule over the file's text: the text `source`
+    it). It runs that program by path under bh-02's own interpreter (`-I`), whichever the Python
+    process is on, since a project's `.venv` need have neither ruff nor mypy; it runs ruff, mypy
+    (its cache the directory `cache`; `venv`, the `.venv`'s interpreter when the process is on it,
+    is where mypy finds the file's imports) and the example rule over the file's text: the text `source`
     when the host read it (the person's own, which a jail that reads by allowlist can't see, handed over
     on stdin), else the file at `path`, which the program reads in the jail. Nothing of the file runs.
     A program that fails prints nothing, and one that outlives `_CHECK_S` is killed and fails the
     input. The input's own names are gone after it."""
     flags = f"'--ruff', '--mypy', {'--cache-dir=' + cache!r}, '--json'"
-    program = f"[_bh_sys.executable, '-I', {str(_CHECK)!r}, {flags}"
+    if venv:
+        flags += f", {'--python-executable=' + venv!r}"
+    program = f"[{executable!r}, '-I', {str(_CHECK)!r}, {flags}"
     call = (  # `--name=` and `--`: a file named `-x.py` is a file, not an option
         f"{program}, {'--name=' + path!r}, '--', '-'], input={source!r}"
         if source is not None
@@ -646,12 +650,12 @@ def _check_input(path: str, cache: str, source: str | None = None) -> str:
     return "\n".join(
         [
             "try:",
-            "    import subprocess as _bh_run, sys as _bh_sys",
+            "    import subprocess as _bh_run",
             f"    _bh_ran = _bh_run.run({call}, capture_output=True, encoding='utf-8', timeout={_CHECK_S})",
             "    if _bh_ran.returncode in (0, 1):",  # 1 is findings; 2, a file or ruff it could not check
             "        print('\\n' + _bh_ran.stdout)",
             "finally:",
-            "    for _bh_name in ('_bh_run', '_bh_sys', '_bh_ran', '_bh_name'):",
+            "    for _bh_name in ('_bh_run', '_bh_ran', '_bh_name'):",
             "        globals().pop(_bh_name, None)",
         ]
     )
@@ -848,6 +852,7 @@ class PythonProcess:
             self.reads(),
             theirs=tuple(s.name for s in placed if not s.project),
             elsewhere=tuple(w for w in writes if not Path(w).is_relative_to(root)),
+            venv=self._venv_python(),
         )
 
     def carried(self) -> str:
@@ -1080,7 +1085,12 @@ class PythonProcess:
         if ran.error or not _bound(_last(ran.output)):
             return ran, None
         cache = str(Path(self._config.root).resolve() / self._config.mypy_cache)
-        return ran, await self._exchange(_check_input(startup.path, cache, startup.source))
+        check = _check_input(startup.path, cache, startup.source, self._venv_python())
+        return ran, await self._exchange(check)
+
+    def _venv_python(self) -> str:
+        """The interpreter of the project's `.venv` when the last worker was started on it, else ""."""
+        return self._on.path if self._on is not None and self._on.venv else ""
 
     def _ready(self, read: bool) -> list[_Ready]:
         """The startup files that are there, in order, each once (at its first place), and how

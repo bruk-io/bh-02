@@ -3,19 +3,31 @@ and the fallback to bh-02's own with its reason. Real workers, unjailed here, an
 Linux (`scripts/linux-jail-check`)."""
 
 import os
+import re
+import shlex
 import sys
 import sysconfig
 import venv
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from host_paths import UsableVenv, project_venv
 from python_cordis_plugin import PythonProcess, PythonProcessConfig
-from runner_cordis_plugin import Approval, BrigConfig, BrigJail, Mechanism, Runner, Unjailed, planned
+from runner_cordis_plugin import (
+    UNENFORCED,
+    Approval,
+    BrigConfig,
+    BrigJail,
+    Mechanism,
+    Runner,
+    Unjailed,
+    planned,
+)
 
 _VERSION = f"{sys.version_info.major}.{sys.version_info.minor}"
 _NONE = "there is no .venv at the project's root, so inputs run on bh-02's own Python"
@@ -42,6 +54,44 @@ def mechanism(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytes
     return BrigJail(BrigConfig(), _Host())
 
 
+_GRADES: Mapping[str, str] = {**UNENFORCED, "fs_write": "enforced", "network": "enforced"}
+
+
+class _Graded:
+    """A program no jail holds, reporting a jail's grades."""
+
+    def __init__(self, started: Any) -> None:
+        self._started = started
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._started, name)
+
+    def report(self) -> Mapping[str, str]:
+        return _GRADES
+
+
+class _AsIfConfined(Unjailed):
+    """The unjailed process, graded as a jail grades its own, so the startup files run and are
+    checked on a platform with no jail to start."""
+
+    def report(self) -> Mapping[str, str]:
+        return _GRADES
+
+    async def start(self, argv_for: Callable[[str], Sequence[str]], *, cwd: str) -> Any:
+        return _Graded(await super().start(argv_for, cwd=cwd))
+
+
+@pytest.fixture(params=["as if confined", "confined"])
+def confined(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mechanism:
+    """A mechanism whose startup files run unasked, and so are checked."""
+    if request.param == "as if confined":
+        return _AsIfConfined()
+    if sys.platform != "linux" or not Path("/usr/bin/bwrap").exists():
+        pytest.skip("real jails are bubblewrap's: Linux with /usr/bin/bwrap only")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "records"))
+    return BrigJail(BrigConfig(), _Host())
+
+
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     made = tmp_path / "project"
@@ -50,9 +100,11 @@ def project(tmp_path: Path) -> Path:
 
 
 @asynccontextmanager
-async def _process(mechanism: Mechanism, root: Path) -> AsyncIterator[PythonProcess]:
+async def _process(
+    mechanism: Mechanism, root: Path, startup: tuple[str, ...] = ()
+) -> AsyncIterator[PythonProcess]:
     runner = Runner(mechanism)
-    config = PythonProcessConfig(root=str(root), startup=())
+    config = PythonProcessConfig(root=str(root), startup=startup)
     async with PythonProcess(runner, config, rule=Approval(runner)) as process:
         yield process
 
@@ -229,6 +281,82 @@ async def test_the_interpreter_is_chosen_again_at_each_start(project: Path) -> N
         await process.stopped()
         said = await process.run("import sys\nsys.prefix")
     assert str(project / ".venv") in said and _NONE not in said, said
+
+
+_USES_WHAT_IS_INSTALLED = '''\
+import only_there
+
+
+def installed() -> int:
+    """Give what the package gives.
+
+    ::
+
+        installed()
+    """
+    return only_there.one()
+'''
+_STARTUP = ".bh-02/startup.py"
+
+
+def _a_startup_file(project: Path, text: str) -> None:
+    (project / ".bh-02").mkdir()
+    (project / _STARTUP).write_text(text)
+
+
+def _a_package(site: Path) -> None:
+    (site / "only_there").mkdir()
+    (site / "only_there" / "__init__.py").write_text("def one() -> int:\n    return 1\n")
+    (site / "only_there" / "py.typed").write_text("")
+
+
+async def test_a_startup_file_is_checked_on_a_venv_with_neither_ruff_nor_mypy(
+    confined: Mechanism, project: Path
+) -> None:
+    """The checks are bh-02's ruff and mypy, and mypy finds the file's imports in the `.venv`: the
+    package only it has is found. The one finding, on a function with nothing, shows they ran."""
+    _a_package(_a_venv(project))
+    _a_startup_file(project, _USES_WHAT_IS_INSTALLED + "\n\ndef bare():\n    return 1\n")
+    async with _process(confined, project, (_STARTUP,)) as process:
+        said = await process.run("installed()")
+    assert f"{_STARTUP} ran first: functions installed(), bare()" in said and said.endswith(")\n1"), said
+    assert f"{_STARTUP} findings: bare " in said and "installed D" not in said, said
+    assert "import-not-found" not in said and "could not be checked" not in said, said
+
+
+async def test_the_commands_the_model_is_given_run_as_written_on_such_a_venv(
+    confined: Mechanism, project: Path
+) -> None:
+    _a_package(_a_venv(project))
+    _a_startup_file(project, _USES_WHAT_IS_INSTALLED)
+    async with _process(confined, project, (_STARTUP,)) as process:
+        await process.run("pass")
+        told = process.instructions()
+        commands = [each for each in re.findall(r"`([^`]+ FILE)`", told)]
+        assert len(commands) == 3, told
+        for command in commands:
+            argv = [_STARTUP if part == "FILE" else part for part in shlex.split(command)]
+            said = await process.run(
+                "import subprocess\n"
+                f"ran = subprocess.run({argv!r}, capture_output=True, text=True)\n"
+                "print(ran.returncode, ran.stdout[-500:], ran.stderr[-500:])"
+            )
+            assert said.splitlines()[-1] != "" and "\n0 " in f"\n{said}", (command, said)
+
+
+async def test_a_startup_file_importing_what_the_venv_lacks_is_reported_and_the_repl_stays(
+    confined: Mechanism, project: Path
+) -> None:
+    """`click` is bh-02's and not the `.venv`'s: nothing of bh-02's is on the worker's path, and the
+    output that reports the failure names the interpreter."""
+    _a_venv(project)
+    _a_startup_file(project, "import click\n")
+    async with _process(confined, project, (_STARTUP,)) as process:
+        said = await process.run("1 + 1")
+        after = await process.run("2 + 2")
+    assert "No module named 'click'" in said and f"{_STARTUP} ran first and failed" in said, said
+    assert f"at {project / '.venv' / 'bin' / 'python'};" in said, said
+    assert after == "4", after
 
 
 def test_nothing_of_a_venv_is_run_to_decide_about_it(project: Path, tmp_path: Path) -> None:

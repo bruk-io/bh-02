@@ -9,6 +9,8 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
+import venv
 from pathlib import Path
 
 import pytest
@@ -493,3 +495,25 @@ def test_a_code_outside_the_closed_set_makes_the_line_not_the_report() -> None:
         _said((ELSEWHERE, [saying])),
     ):
         assert startup_checked("PATH", ["a"], bad) == "PATH docstrings and types could not be checked"
+
+
+def test_with_another_interpreter_named_mypy_finds_the_file_s_imports_among_its_packages(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A project's `.venv` has its packages and no mypy: the check stays this interpreter's mypy,
+    told where the file's imports are. Untold, it does not find them."""
+    venv.EnvBuilder(symlinks=True).create(tmp_path / ".venv")
+    site = Path(sysconfig.get_path("purelib", "venv", {"base": str(tmp_path / ".venv")}))
+    (site / "only_there").mkdir()
+    (site / "only_there" / "__init__.py").write_text("def one() -> int:\n    return 1\n")
+    (site / "only_there" / "py.typed").write_text("")
+    startup = tmp_path / "startup.py"
+    startup.write_text(
+        'import only_there\n\n\ndef f() -> int:\n    """Give one.\n\n    ::\n\n        f()\n    """\n'
+        "    return only_there.one()\n"
+    )
+    assert main(["--mypy", "--json", str(startup)]) == 1
+    assert [ELSEWHERE, ["import-not-found"]] in json.loads(capsys.readouterr().out)["misses"]
+    assert (
+        main(["--mypy", "--python-executable", str(tmp_path / ".venv" / "bin" / "python"), str(startup)]) == 0
+    )
