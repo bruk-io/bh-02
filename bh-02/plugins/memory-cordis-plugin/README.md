@@ -231,9 +231,37 @@ the budget hold whatever it names. The shipped choosers answer at once, with no 
   project's root, as a rule's `paths` do, by name.
 
 So a description that uses the words you would use is what brings a memory back. A memory the
-model has just saved or read can be recalled all the same. What a reply stopped before the model
-got it is told again, but a memory told to a call an input made itself (`tools.NAME(...)`), in a
-reply stopped before that input ended, stays marked told until the conversation restarts.
+model has just saved or read can be recalled all the same. One chosen for a message whose reply was
+stopped before the model got it is told again. But one told to a call that an input made itself
+(`tools.NAME(...)`), in a reply stopped before that input ended, stays marked told until the
+conversation restarts, though the model never read it.
+
+### What the word chooser finds
+
+On a labelled set (`tests/recall_set.toml`: 12 invented memories and 37 invented messages, 13 of
+them needing none), `by_words` has **precision 0.86** and **recall 0.50**: what it brings back is
+mostly right, and it finds half of what a person would want. Most misses share one content word
+with the memory, or none: it matches whole words, so "deploy" and "deployed", or "log" and "logs",
+are different words, and it knows no synonym. There is no pass mark; the numbers are what a model
+chooser would be weighed against. `test_memory_recall_scores.py` holds this section to what the
+chooser does.
+
+| Message | Missed | Wrongly recalled |
+|---|---|---|
+| `push it to the pre-prod box` | deploy-staging |  |
+| `indent this file properly` | prefers-tabs |  |
+| `the integration tests fail to connect to the database` |  | real-database-in-tests |
+| `mock out the database in this integration test` |  | test-database |
+| `write a commit message for these changes` | commit-style |  |
+| `commit this` | commit-style |  |
+| `why did the pipeline go red overnight?` | build-dashboard |  |
+| `add an endpoint that answers with an error when the id is missing` | api-errors |  |
+| `add logging to the request handler` | log-format |  |
+| `make the logs easier to search` | log-format |  |
+| `can you review my pull request?` | review-tone |  |
+| `let's work on the billing download this week` | invoice-deadline |  |
+| `add a dark mode toggle to the settings page` | feature-flags |  |
+| `should this be on by default?` | feature-flags |  |
 
 ## Reading safely
 
