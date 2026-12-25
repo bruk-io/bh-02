@@ -1783,7 +1783,8 @@ async def test_the_row_starts_the_worker_registers_python_and_leaving_stops_it()
     assert row.outcome is None
     k = brokers.tools["python"][1].__self__  # the process the row entered: its call is registered
     spec, run, how = brokers.tools["python"]
-    assert spec is PYTHON and run == k.call and how == {"show": shown_call}
+    assert spec is PYTHON and run == k.call
+    assert how == {"show": shown_call, "seconds": 600.0, "end": k.end_input}  # an input's time limit
     assert brokers.sections["python"]() == k.instructions()
     assert carrying.added == [k.carried]  # what /compact says of the namespace
     pid = int((await run({"code": "import os; os.getpid()"}))["content"].rpartition("\n")[2])
@@ -2615,3 +2616,11 @@ async def test_an_end_during_a_startup_file_keeps_the_input_after_it_from_runnin
         assert ".bh-02/startup.py was ended as it ran" in said, said
         assert "this input did not run" in said and not (tmp_path / "ran").exists(), said
         assert await k.run("quick()") == "1"  # the file is not run again in this process
+
+
+def test_an_input_s_seconds_are_600_and_a_bad_value_says_what_to_write() -> None:
+    assert PythonProcessConfig().seconds == 600
+    assert PythonProcessConfig(seconds=0).seconds == 0
+    for bad in (-1, float("nan"), "600", True, None):
+        with pytest.raises(ValueError, match="`seconds`"):
+            PythonProcessConfig(seconds=bad)  # type: ignore[arg-type]

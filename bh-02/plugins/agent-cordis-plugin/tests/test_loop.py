@@ -1653,3 +1653,205 @@ class _Never:
 
     def unasked(self, question: Json) -> bool:
         return False
+
+
+class _Time:
+    """A clock that moves only when the test passes time, and the sleep that waits on it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self._moved = asyncio.Event()
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        until = self.now + seconds
+        while self.now < until:
+            await self._moved.wait()
+
+    async def passes(self, seconds: float) -> None:
+        await _turns()
+        self.now += seconds
+        self._moved.set()
+        self._moved = asyncio.Event()
+        await _turns()
+
+
+async def _turns() -> None:
+    """Let every task that can go on do so."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+class _Long:
+    """A tool whose call runs until the test finishes it or the loop ends it."""
+
+    def __init__(self) -> None:
+        self.done = asyncio.Event()
+        self.ended = 0
+        self.running = False
+
+    async def run(self, input: Json) -> Json:
+        self.running = True
+        try:
+            await self.done.wait()
+        finally:
+            self.running = False
+        return {"content": "printed so far" if self.ended else "finished", "touched": []}
+
+    def end(self) -> None:
+        self.ended += 1
+        self.done.set()
+
+
+class _Pending:
+    """A person who answers each question when the test says, and notes one taken down."""
+
+    def __init__(self) -> None:
+        self.asked: list[Json] = []
+        self.answers: list[asyncio.Future[bool]] = []
+        self.withdrawn = 0
+
+    async def confirm(self, question: Json) -> bool:
+        self.asked.append(question)
+        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self.answers.append(answer)
+        try:
+            return await answer
+        except asyncio.CancelledError:
+            self.withdrawn += 1
+            raise
+
+
+_OUT_OF_TIME = (
+    "(bh-02: this call reached its time limit of 10 seconds and was not allowed to go on. Split the "
+    "work into shorter steps; do not run it again as it was.)"
+)
+
+
+def _timed(
+    long: _Long, time: _Time, person: _Pending | None, *calls: str
+) -> tuple[LoopModel, MemoryTranscript]:
+    """A loop whose `python` takes 10 seconds before the person is asked, and runs unasked."""
+    tools = ToolBroker()
+    tools.register(PYTHON, long.run, seconds=10, end=long.end)
+    step = [call(id, "python", code="a") for id in calls or ("c1",)]
+    transcript = MemoryTranscript()
+    loop = LoopModel(
+        Scripted(step, [text("done")]),
+        tools,
+        transcript,
+        Confined(),
+        output=person,
+        clock=Clock(monotonic=time.monotonic),
+        sleep=time.sleep,
+    )
+    return loop, transcript
+
+
+def _results(transcript: MemoryTranscript) -> list[str]:
+    return [str(m["content"]) for m in transcript.messages if m["role"] == "tool"]
+
+
+async def test_a_call_past_its_seconds_asks_while_it_runs_and_ending_first_withdraws_the_question() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(9)
+    assert person.asked == []
+    await time.passes(1)
+    [question] = person.asked
+    assert long.running and not long.ended  # asked beside the call, which goes on
+    assert question["name"] == "limit" and question["input"] == {"seconds": 10, "tool": "python"}
+    assert "runs" not in question and "10 seconds" in question["title"] and question["lines"]
+    long.done.set()
+    assert await reply == "done"
+    assert person.withdrawn == 1 and _results(transcript) == ["finished"]
+
+
+async def test_a_yes_gives_a_call_as_many_seconds_again_from_the_answer() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    await time.passes(7)  # the person takes their time: the next question counts from the answer
+    person.answers[0].set_result(True)
+    await time.passes(9)
+    assert len(person.asked) == 1
+    await time.passes(1)
+    assert len(person.asked) == 2 and long.running
+    long.done.set()
+    assert await reply == "done"
+    assert _results(transcript) == ["finished"]
+
+
+async def test_a_call_not_allowed_to_go_on_is_ended_and_the_model_is_told_why_after_its_output() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    person.answers[0].set_result(False)
+    assert await reply == "done"
+    assert long.ended == 1
+    assert _results(transcript) == [f"printed so far\n\n{_OUT_OF_TIME}"]
+
+
+async def test_with_nobody_to_ask_a_call_past_its_seconds_is_ended() -> None:
+    long, time = _Long(), _Time()
+    loop, transcript = _timed(long, time, None)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    assert await reply == "done"
+    assert long.ended == 1 and _results(transcript) == [f"printed so far\n\n{_OUT_OF_TIME}"]
+
+
+async def test_a_reply_stopped_while_a_call_s_seconds_are_asked_about_leaves_every_call_answered() -> None:
+    long, time, person = _Long(), _Time(), _Pending()
+    loop, transcript = _timed(long, time, person, "c1", "c2")
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await time.passes(10)
+    reply.cancel()
+    await asyncio.gather(reply, return_exceptions=True)
+    assert person.withdrawn == 1 and not long.running and not long.ended
+    first, second = _results(transcript)
+    assert first.startswith("interrupted:") and second.startswith("not run:")
+
+
+async def test_a_question_a_call_itself_puts_is_not_counted_against_its_seconds() -> None:
+    """An input's `tools.NAME(...)` is put to the person as the model's calls are."""
+    time, person, tools = _Time(), _Pending(), ToolBroker()
+    finish = asyncio.Event()
+
+    async def outer(input: Json) -> Json:
+        said = await tools.call("echo", {})
+        await finish.wait()
+        return {"content": said["content"]}
+
+    async def echo(input: Json) -> Json:
+        return {"content": "echoed"}
+
+    tools.register(PYTHON, outer, seconds=10, end=finish.set)
+    tools.register({"name": "echo"}, echo, runs="host")
+    loop = LoopModel(
+        Scripted([call("c1", "python", code="a")], [text("done")]),
+        tools,
+        MemoryTranscript(),
+        Asked(_Never(), person),
+        output=person,
+        clock=Clock(monotonic=time.monotonic),
+        sleep=time.sleep,
+    )
+    tools.serve(loop.nested)
+    reply = asyncio.create_task(_collect(loop, "go"))
+    await _turns()
+    person.answers[0].set_result(True)  # the input
+    await _turns()
+    assert [question["name"] for question in person.asked] == ["python", "echo"]
+    await time.passes(100)  # the person thinks about the input's own call
+    assert len(person.asked) == 2
+    person.answers[1].set_result(True)
+    await time.passes(10)
+    assert [question["name"] for question in person.asked] == ["python", "echo", "limit"]
+    finish.set()
+    assert await reply == "done"

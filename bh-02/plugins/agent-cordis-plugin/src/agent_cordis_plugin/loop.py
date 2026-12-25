@@ -20,6 +20,12 @@ nothing that lets calls run unasked answers it. A yes gives as many steps again;
 to ask, ends the reply, saying so in the transcript. No question the loop puts is counted against
 a time limit (`cordis_helpers.paused`).
 
+A tool may give its calls a time limit (`seconds`, CONTRACTS.md: tools; the python tool's). Such a
+call runs in a task of its own under an allowance of that many seconds; when they are spent the
+limit question is put beside it, the call still running. A call that ends first takes the question
+down. A yes gives it as many seconds again; a no, or nobody to ask, has the tool end it (`end`),
+and the model reads what it had done and then why it was ended. A stop of the reply stops both.
+
 Every request begins with the system prompt the conversation began with, kept in its transcript,
 so a model server's cache of the conversation stays good. When the prompt reads differently (an
 extension loaded, the branch switched, CLAUDE.md edited), the new reading is kept after it, as
@@ -49,6 +55,7 @@ reply leaves at most one in flight, however often the loop reloads between them.
 
 import asyncio
 import contextlib
+import dataclasses
 import datetime
 import json
 from collections.abc import (
@@ -83,7 +90,7 @@ from agent_cordis_plugin.records import (
 )
 from agent_cordis_plugin.stops import ACT, ANSWERED, FEEDBACK, REFUSED, classify
 from agent_cordis_plugin.toolset import LISTED, begun, changed, listed, mode_of, removed, told
-from cordis_helpers import paused
+from cordis_helpers import Allowance, paused, under
 
 __all__ = [
     "DECLINED",
@@ -126,7 +133,8 @@ class Model(Protocol):
 @runtime_checkable
 class Tool(Protocol):
     """What the loop needs of one registered tool (CONTRACTS.md: tools): its spec, the function
-    that runs a call, where a call runs, and how one is put to the person (None: the loop's way)."""
+    that runs a call, where a call runs, how one is put to the person (None: the loop's way), the
+    seconds one runs before the person is asked (0: no limit) and what ends one that may not."""
 
     @property
     def spec(self) -> Json: ...
@@ -136,6 +144,10 @@ class Tool(Protocol):
     def runs(self) -> str: ...
     @property
     def show(self) -> Callable[[Json], Json] | None: ...
+    @property
+    def seconds(self) -> float: ...
+    @property
+    def end(self) -> Callable[[], None] | None: ...
 
 
 @runtime_checkable
@@ -265,6 +277,11 @@ FAILED = "[this reply failed here; the person saw the error]"
 # What a reply not allowed past its step limit ends with, in the transcript and to the person.
 _AT_LIMIT = "the reply stopped at its step limit of {} model steps: it was not allowed to go on"
 _ENDED_AT_LIMIT = "[this reply stopped at its step limit of {} model steps: it was not allowed to go on]"
+# What the model reads after the output of a call ended at its time limit.
+_OUT_OF_TIME = (
+    "(bh-02: this call reached its time limit of {:g} seconds and was not allowed to go on. Split the "
+    "work into shorter steps; do not run it again as it was.)"
+)
 # What the person is shown when the model is told, as an aside, that its instructions, or its
 # tools, changed.
 _TOLD = "told the model its instructions changed since the conversation began"
@@ -312,6 +329,22 @@ def _limit_question(taken: int, more: int) -> dict[str, Any]:
         "title": f"The reply has taken {taken} model steps, its limit. Keep going?",
         "lines": [f"A yes gives it {more} more model steps before you are asked again; a no ends it here."],
         "input": {"steps": taken},
+        "language": "text",
+    }
+
+
+def _time_question(name: str, seconds: float) -> dict[str, Any]:
+    """The limit question of a call of the tool `name` that is still running after the `seconds` it
+    was given: a yes gives it as many again. It has no `runs`, which every question about a call
+    has."""
+    return {
+        "name": "limit",
+        "title": f"The {name} call has run for {seconds:g} seconds, its limit. Keep going?",
+        "lines": [
+            f"It is still running. A yes gives it {seconds:g} more seconds before you are asked again; "
+            "a no ends it, keeping what it has done."
+        ],
+        "input": {"seconds": seconds, "tool": name},
         "language": "text",
     }
 
@@ -615,7 +648,9 @@ class LoopModel:
         clock: Clock | None = None,
         output: Confirm | None = None,
         max_steps: int = 50,
+        sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
     ) -> None:
+        self._sleep = sleep  # how a call's time limit is waited for, on the clock's monotonic
         self._output = output  # who a limit question is put to; None: nobody, so the answer is no
         self._max_steps = max_steps
         self._model = model
@@ -779,7 +814,7 @@ class LoopModel:
             return {"content": current, "failed": True}
         tool = current
         with call.running():
-            ran = await called(tool, name, input)
+            ran = await self._bounded(tool, name, input)
         call.child = ran.child
         done = {"name": name, "input": input, "result": ran.content, "touched": ran.touched}
         asides = await self._executor.run(partial(asides_for, tuple(self._asides or ()), done))
@@ -790,15 +825,57 @@ class LoopModel:
         """Keep a call an input made, once it has ended: its record, and the asides told of it."""
         self._nested.append(_Made(nested_record(name, call.record()), tuple(asides)))
 
-    async def _go_on(self, taken: int) -> bool:
-        """Whether a reply that has `taken` model steps may take `max_steps` more: the person's yes,
-        asked here and never of `approval`; no when there is nobody to ask. A reply stopped while
-        the question is open is answered as one stopped in a model step is."""
+    async def _bounded(self, tool: Tool, name: str, input: Json) -> Ran:
+        """`called`, within the tool's time limit, when it has one: the call runs in a task under an
+        allowance of its `seconds`, and each time they are spent the person is asked beside it
+        whether it goes on. The call ending first takes the question down. A no ends it (`end`) and
+        adds why to what it answers. Stopped, both tasks are cancelled and waited for, so the tool
+        has stopped its call by the time the call is answered."""
+        if not tool.seconds or (end := tool.end) is None:
+            return await called(tool, name, input)
+        allowance = Allowance(tool.seconds, self._clock.monotonic, self._sleep)
+        with under(allowance):  # the call's task, and what it makes, count against it
+            running = asyncio.create_task(called(tool, name, input))
+        beside: list[asyncio.Task[Any]] = []  # what waits beside the call: the count, a question
+        try:
+            while True:
+                spent = asyncio.create_task(allowance.spent())
+                beside.append(spent)
+                await asyncio.wait({running, spent}, return_when=asyncio.FIRST_COMPLETED)
+                if running.done():
+                    return running.result()
+                asked = asyncio.create_task(self._may_go_on(_time_question(name, tool.seconds)))
+                beside.append(asked)
+                await asyncio.wait({running, asked}, return_when=asyncio.FIRST_COMPLETED)
+                if running.done():
+                    return running.result()
+                if not asked.result():
+                    end()
+                    ran = await asyncio.shield(running)
+                    return dataclasses.replace(
+                        ran, content=f"{ran.content}\n\n{_OUT_OF_TIME.format(tool.seconds)}"
+                    )
+                allowance.renew()
+        finally:
+            unfinished = [task for task in (running, *beside) if not task.done()]
+            for task in unfinished:
+                task.cancel()
+            if unfinished:
+                await asyncio.wait(unfinished)
+
+    async def _may_go_on(self, question: Json) -> bool:
+        """A limit question's answer: the person's, asked here and never of `approval`; no when
+        there is nobody to ask. The time they take is not counted against any time limit."""
         if self._output is None:
             return False
+        with paused():
+            return await self._output.confirm(question)
+
+    async def _go_on(self, taken: int) -> bool:
+        """Whether a reply that has `taken` model steps may take `max_steps` more (`_may_go_on`). A
+        reply stopped while the question is open is answered as one stopped in a model step is."""
         try:
-            with paused():
-                return await self._output.confirm(_limit_question(taken, self._max_steps))
+            return await self._may_go_on(_limit_question(taken, self._max_steps))
         except asyncio.CancelledError:
             self._transcript.append({"role": "assistant", "content": STOPPED})
             raise
@@ -923,7 +1000,7 @@ class LoopModel:
                         else:
                             running, self._nested = True, []
                             with collected.running():
-                                ran = await called(tool, name, input)
+                                ran = await self._bounded(tool, name, input)
                             running = False
                             result, collected.child = ran.content, ran.child
                             done = {"name": name, "input": input, "result": result, "touched": ran.touched}

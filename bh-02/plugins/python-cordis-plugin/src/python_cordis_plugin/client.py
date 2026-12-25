@@ -192,14 +192,23 @@ class PythonProcessConfig:
     one file. `mypy_cache` is the directory (from `root`, or absolute) where mypy keeps its cache for
     the type check of those files at each start: in the project because that is where a jail can
     write that outlives it (mypy puts a `.gitignore` of `*` in it, so git ignores it), and a cache is
-    what makes the check take a fraction of a second, not seconds."""
+    what makes the check take a fraction of a second, not seconds. `seconds` is how long an input
+    runs before the person is asked whether it goes on, as long again for each yes; 0 for no
+    limit."""
 
     root: str = "."
     grace: float = 5.0
     startup: Sequence[str] = ("$XDG_CONFIG_HOME/bh-02/startup.py", ".bh-02/startup.py")
     mypy_cache: str = ".bh-02/mypy_cache"
+    seconds: float = 600
 
     def __post_init__(self) -> None:
+        seconds = self.seconds
+        if isinstance(seconds, bool) or not isinstance(seconds, int | float) or not seconds >= 0:
+            raise ValueError(
+                f"the python row's `seconds` is {seconds!r}; give it how long an input runs before the "
+                "person is asked whether it goes on, in seconds (600 when left out, 0 for no limit)"
+            )
         names = (self.startup,) if isinstance(self.startup, str) else self.startup
         if not isinstance(names, Sequence) or not all(isinstance(name, str) for name in names):
             raise TypeError(

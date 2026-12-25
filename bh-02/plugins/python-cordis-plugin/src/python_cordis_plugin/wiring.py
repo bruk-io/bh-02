@@ -39,6 +39,8 @@ class _Tools(Calls, Protocol):
         *,
         runs: str = ...,
         show: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = ...,
+        seconds: float = ...,
+        end: Callable[[], None] | None = ...,
     ) -> Callable[[], None]: ...
 
 
@@ -67,7 +69,9 @@ async def tool(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     prompt is. bh-02's other tools are functions in the namespace (`tools.NAME(...)`), each call
     one makes run as the model's own are (`tools.call`). Before an input's own Python opens a
     file in the project, the worker asks `access` about it, when a row is asking about that kind
-    of opening (read, write), and a refusal stops the open. On `/release` the row stops its own
+    of opening (read, write), and a refusal stops the open. An input that runs past the row's
+    `seconds` is asked about by the loop, and ended (`PythonProcess.end_input`) when it may not go
+    on. On `/release` the row stops its own
     process (`runner.on_release`); the next input starts it again.
 
     Adds to `carried` what /compact says of the namespace (`PythonProcess.carried`: its names, by
@@ -90,6 +94,8 @@ async def tool(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     started, leave = await held(process)
     yield leave
     yield runner.on_release(started.stopped)
-    yield tools.register(PYTHON, started.call, show=shown_call)
+    yield tools.register(
+        PYTHON, started.call, show=shown_call, seconds=settings.seconds, end=started.end_input
+    )
     yield system.add("python", started.instructions)
     yield carried.add(started.carried)
