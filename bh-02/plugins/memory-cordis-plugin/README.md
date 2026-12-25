@@ -128,11 +128,14 @@ The model keeps it with the `memory` tool, which this row registers with the sec
 the model of it (`keeping.py` and `directory.py`):
 
 - `save` takes a `name` (a slug), a `type` (`user`, `feedback`, `project` or `reference`), a
-  one-line `description` and a `body`. It writes the topic file `NAME.md`, opening with `name`,
-  `description` and `type` frontmatter, and the memory's line in `MEMORY.md`. A save under a name
-  that exists updates that memory, never a second file. A name that is not a slug, a `type` that
-  is missing or unknown, a `description` of more than one line and a `body` that is empty are
-  refused with what to fix, and nothing is written.
+  one-line `description` and a `body`, and optionally `paths`, a list of globs from the project's
+  root for the files the memory is about, written as a rule's are. It writes the topic file
+  `NAME.md`, opening with `name`, `description` and `type` frontmatter (and `paths` when the save
+  gave any), and the memory's line in `MEMORY.md`. A save under a name that exists updates that
+  memory, never a second file, so one without `paths` leaves it with none. A name that is not a
+  slug, a `type` that is missing or unknown, a `description` of more than one line, a `body` that
+  is empty, and `paths` that are not a list of text or hold an empty pattern or one of more than
+  one line are refused with what to fix, and nothing is written.
 - A memory whose topic file is over 200 lines or 4 KB (4096 bytes), frontmatter counted, is over
   Claude Code's recall cap. The save is not refused: it writes the whole memory and the answer
   adds a `warning:` line with its size, so the model can split or shorten it (`over_cap`). Only a

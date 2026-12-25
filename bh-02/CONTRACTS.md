@@ -131,6 +131,13 @@ tool result {"content": str, "touched"?: [str, ...], "child"?: str}   a tool's a
             `child`: the sub-agent the call started (the `agent` tool's, foreground or background;
             absent when it started none); the loop keeps it on the call's record (call record), as
             it keeps `touched` for the asides, and drops anything but a non-empty string
+memory call {"action": "save" | "read" | "delete", "name": str, "type"?: "user" | "feedback" |
+             "project" | "reference", "description"?: str, "body"?: str, "paths"?: [str, ...]}
+                        the `memory` tool's input (`memory:auto`). `name`: a slug of 64 characters at
+                        most. A save needs `type`, a one-line `description` and a `body`; `paths`,
+                        optional, are globs from the project's root for the files the memory is
+                        about, written and matched as a rule's `paths` are, each one line and not
+                        empty, kept in the topic file's frontmatter (none when the save gives none)
 question    {"name": str, "input": Mapping, "runs"?: "jail" | "harness" | "memory" | "host", "title"?: str,
              "lines"?: [str, ...], "language"?: str,
              "agent"?: {"name": str, "type": str}}   put to `approval.unasked`, and when that
