@@ -4,7 +4,7 @@ Sub-agents: the `agent`, `agent_wait`, `agent_send` and `agent_stop` tools and `
 own, of a type that is data, mounted in a sealed cordis realm while it runs, its questions put to
 the person labelled with its name and type, and its last answer handed back as its report, in the
 foreground or, with `background`, to `agent_wait`. The design is decision-0002
-(`backlog/decisions`).
+(`archive/backlog/decisions`).
 
 | Row | Binds | Consumes |
 |---|---|---|
