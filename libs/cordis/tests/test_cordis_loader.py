@@ -191,6 +191,42 @@ async def slow_consume_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
     yield releasing(spec)
 
 
+@written(inject=(DB,), name="lingering_consume_db")
+async def lingering_consume_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
+    """A consumer whose inverse takes some turns of the loop, so its provider's unload waits."""
+    spec.ledger.acquire(spec.name)
+    spec.seen["db"] = ctx[DB]
+
+    async def release() -> None:
+        for _ in range(TURNS):
+            await asyncio.sleep(0)
+        spec.ledger.release(spec.name)
+
+    yield release
+
+
+@written(name="maker")
+async def maker(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
+    """Instantiates a provider of `DB` of its own where its value says `with`, and declares no hook."""
+    spec.ledger.acquire(spec.name)
+    if spec.value == "with":
+        ctx.use(provide_db, Spec(name=f"{spec.name}/child", ledger=spec.ledger, value="child"))
+    yield releasing(spec)
+
+
+@written(provide=(DB,), name="once_db")
+async def once_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
+    """A provider that installs its binding on its first episode only."""
+    spec.ledger.acquire(spec.name)
+    if not spec.seen.get("installed"):
+        spec.seen["installed"] = True
+        ctx.set(DB, spec.value)
+    else:
+        for _ in range(TURNS):  # still loading while another entry settles where this one was
+            await asyncio.sleep(0)
+    yield releasing(spec)
+
+
 @written(provide=(DB,), name="slow_release_db")
 async def slow_release_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
     """A provider whose **inverse** blocks at a gate the test opens: an unload held in flight.
@@ -198,7 +234,7 @@ async def slow_release_db(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
     `slow_consume_db` holds a *load* at a gate, which is the window Algorithm 7's splice is
     measured against. The cancellation tests (§11.8) need the other half: a round that has
     already taken the entry out of service and is waiting for its recovery to finish, which is
-    where `_retract`'s and `_reload_in_place`'s own `await fiber` sit. Opening the gate after the
+    where `_retract`'s and `_leave`'s own `await fiber` sit. Opening the gate after the
     cancellation is what lets the composition quiesce, so the test asserts on a settled state
     rather than on a stuck one.
     """
@@ -355,6 +391,20 @@ async def tracked(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
     yield undo
 
 
+@written(name="tracked_slow", update=tracked_update)
+async def tracked_slow(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
+    """`tracked` whose inverse blocks at the gate: a revision its hook asked for, held open."""
+    spec.ledger.acquire(spec.name)
+
+    async def undo() -> None:
+        if spec.gate is not None:
+            async with asyncio.timeout(PATIENCE):
+                await spec.gate.wait()
+        spec.ledger.release(spec.name)
+
+    yield undo
+
+
 def touchy_update(ctx: Any, old: Spec, new: Spec) -> bool:
     """An `update` hook that **raises the first time it is called** and applies after that.
 
@@ -418,6 +468,10 @@ CATALOGUE: dict[str, Component[Any]] = {
     "toy:consume_cache": consume_cache,
     "toy:slow_consume_db": slow_consume_db,
     "toy:witness_db": witness_db,
+    "toy:lingering_consume_db": lingering_consume_db,
+    "toy:maker": maker,
+    "toy:declining_maker": replace(maker, update=lambda ctx, old, new: False),
+    "toy:once_db": once_db,
     "toy:slow_release_db": slow_release_db,
     "toy:provide_db_with_child": provide_db_with_child,
     "toy:provide_two": provide_two,
@@ -427,6 +481,7 @@ CATALOGUE: dict[str, Component[Any]] = {
     "toy:provide_guarded": provide_guarded,
     "toy:read_guarded": read_guarded,
     "toy:tracked": tracked,
+    "toy:tracked_slow": tracked_slow,
     "toy:touchy": touchy,
     "toy:untracked": untracked,
     "cordis:group": group,
@@ -2287,7 +2342,7 @@ async def test_a_cancelled_reassignment_still_issues_its_reload(
 ) -> None:
     """§11.8: Algorithm 7 Line 9's reload is issued even where its unload is interrupted.
 
-    `_reload_in_place` is `divert(⊥)` then the two awaits that carry the unload and the rows it
+    Line 9 is `divert(⊥)` then the two awaits that carry the unload and the rows it
     drops, and only then the `refresh` that brings the fiber back. A cancellation at either await
     left the entry diverted to ⊥ with **nothing able to move it**: a provider declares no key, so
     no notification reaches it; ⊥ was both its target and its recorded target, so every later
@@ -2623,6 +2678,113 @@ async def test_two_entries_exchange_realms_in_place(resolver: FakeResolver, ledg
 
     assert (row_of(loader, "a").uid, row_of(loader, "b").uid) == before
     assert bindings(runtime, (DB,)) == {("s", "db"): "a", ("r", "db"): "b"}
+
+
+def reader(entry_id: str, ledger: Ledger, /, **fields: Any) -> Entry:
+    """A consumer of `DB` whose unload its provider has to wait for."""
+    return Entry(id=entry_id, url="toy:lingering_consume_db", config=Spec(entry_id, ledger), **fields)
+
+
+def at(entry: Entry, realm: str | None, /) -> Entry:
+    """`entry` with `DB` isolated onto `realm`, or (`None`) not isolated."""
+    return replace(entry, isolate=frozendict({} if realm is None else {"db": realm}))
+
+
+@pytest.mark.parametrize("gained", ["entry", "group child"])
+async def test_the_realm_a_reassignment_leaves_is_free_for_a_creation_of_the_same_round(
+    resolver: FakeResolver, ledger: Ledger, gained: str
+) -> None:
+    """The mover's binding is withdrawn, its dependents down, before anything new is set there."""
+    one, consumer, two = provider("a", ledger), reader("c", ledger), provider("b", ledger)
+    held = () if gained == "entry" else (grouped("g"),)
+    added = two if gained == "entry" else grouped("g", two)
+    await _reaches(
+        tree(one, consumer, *held),
+        tree(at(one, "y"), consumer, added),
+        ("a", "b", "c"),
+        resolver,
+    )
+
+
+async def test_the_realm_a_reassignment_leaves_is_free_for_another_reassignment(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """One provider takes the place another moves out of, in one round."""
+    one, two, consumer = provider("a", ledger), provider("b", ledger), reader("c", ledger)
+    await _reaches(
+        tree(one, at(two, "z"), consumer),
+        tree(at(one, "y"), two, consumer),
+        ("a", "b", "c"),
+        resolver,
+    )
+
+
+async def test_an_exchange_of_realms_waits_for_both_to_have_left(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """Neither installs where the other has not yet withdrawn, and neither is rebuilt."""
+    one, two = at(provider("a", ledger), "r"), at(provider("b", ledger), "s")
+    consumer = at(reader("c", ledger), "s")  # only `b`'s unload is slow
+    runtime, loader = await load(tree(one, two, consumer), resolver)
+    before = (row_of(loader, "a").uid, row_of(loader, "b").uid)
+
+    await reapply(runtime, loader, tree(at(one, "s"), at(two, "r"), consumer))
+
+    assert (row_of(loader, "a").uid, row_of(loader, "b").uid) == before
+    assert entry_states(loader, "a", "b", "c") == dict.fromkeys(("a", "b", "c"), FiberState.ACTIVE)
+    assert bindings(runtime, (DB,)) == {("s", "db"): "a", ("r", "db"): "b"}
+
+
+async def test_a_reassignment_splices_no_binding_another_entry_installed(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """Lines 10-14 move the entry's own binding: the slot it left may hold another mover's."""
+    one, two = at(provider("a", ledger, "toy:once_db"), "r"), at(provider("b", ledger), "z")
+    runtime, loader = await load(tree(one, two), resolver)
+
+    await reapply(runtime, loader, tree(at(one, "s"), at(two, "r")))
+
+    assert bindings(runtime, (DB,)) == {("r", "db"): "b"}
+
+
+@pytest.mark.parametrize("claimant", ["created", "repointed"])
+@pytest.mark.parametrize("url", ["toy:maker", "toy:declining_maker"])
+async def test_a_claim_a_revision_frees_is_free_in_the_same_round(
+    resolver: FakeResolver, ledger: Ledger, url: str, claimant: str
+) -> None:
+    """A new configuration under which a component no longer instantiates its provider: the claim
+    is another's in the same round, whether or not a hook was asked before the revision."""
+    before = Entry("m", url, config=Spec("m", ledger, value="with"))
+    after = Entry("m", url, config=Spec("m", ledger, value="without"))
+    held = () if claimant == "created" else (Entry("b", "toy:consume_cache", config=Spec("b", ledger)),)
+    await _reaches(tree(before, *held), tree(after, provider("b", ledger)), ("m", "b"), resolver)
+
+
+async def test_a_round_cancelled_after_its_movers_left_brings_them_back(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """A mover is out of service while the round's other updates run: cancelled there, it still
+    loads again, as a cancellation of its own unload leaves it (§11.8)."""
+    gate = asyncio.Event()
+    moved = at(provider("p", ledger), "alpha")
+    held = Spec("q", ledger, gate=gate, accept=False)  # the hook declines: a revision
+    other = Entry("q", "toy:tracked_slow", config=held)
+    runtime, loader = await load(tree(moved, other), resolver)
+    revised = replace(other, config=replace(held, value="q2"))
+
+    round_one = asyncio.ensure_future(loader.apply(tree(at(moved, "beta"), revised)))
+    async with asyncio.timeout(PATIENCE):  # until `p` has left and `q`'s revision is waiting
+        while tag(row_of(loader, "q")) is not FiberState.UNLOADING:
+            await asyncio.sleep(0)
+    assert tag(row_of(loader, "p")) is FiberState.INACTIVE
+    round_one.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await round_one
+    gate.set()
+    await quiesce(runtime)
+
+    assert tag(row_of(loader, "p")) is FiberState.ACTIVE
+    assert bindings(runtime, (DB,)) == {("beta", "db"): "p"}
 
 
 @pytest.mark.parametrize("how", ["round", "root"])

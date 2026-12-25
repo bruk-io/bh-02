@@ -2707,11 +2707,11 @@ async def test_reloading_a_parent_in_place_releases_the_children_of_the_old_epis
 ) -> None:
     """§11's third route, which needs **no** machinery of its own: Line 27's `reset`.
 
-    `Loader._reload_in_place` (Algorithm 7 Line 9 under OD-12(a)) does not retire the parent —
-    `τ` stays ⊥ so the reload's `target_view` can answer non-⊥ — and it drops the rows the old
-    episode instantiated between the two halves. Those rows' entries sit on the **parent's**
-    accumulator, which Algorithm 5 Line 27 empties wholesale as the episode closes, so no
-    discard is reached here at all.
+    `Loader._leave` (Algorithm 7 Line 9 under OD-12(a)) follows a `divert(⊥)`, which does not
+    retire the parent — `τ` stays ⊥ so the reload's `target_view` can answer non-⊥ — and it drops
+    the rows the old episode instantiated between the two halves. Those rows' entries sit on the
+    **parent's** accumulator, which Algorithm 5 Line 27 empties wholesale as the episode closes,
+    so no discard is reached here at all.
 
     **It therefore passes with §11's release reverted, and is not its regression test**
     (`test_remove_releases_the_entry_ctx_use_pushed` and the loader's two are): with the chain
@@ -2721,7 +2721,7 @@ async def test_reloading_a_parent_in_place_releases_the_children_of_the_old_epis
     stops being true.
 
     The composite is written out against `Runtime` alone (`divert(⊥)` → await → remove the
-    children → `refresh`), which is `_reload_in_place` step for step; the loader's own route is
+    children → `refresh`), which is the loader's Line 9 step for step; its own route is
     `test_cordis_loader.py`'s.
     """
     probe = Probe(name="entry", log=log)

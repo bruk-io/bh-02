@@ -619,13 +619,14 @@ decision rather than re-deriving it. (1)–(8) are each pinned by a named test i
 `tests/test_cordis_loader.py`; **(9) is not, and cannot be — no behavioural test distinguishes it
 today**, which is the reason it is recorded rather than changed:
 
-1. **`apply` applies removals before creations and updates, and awaits them** (widened by §11.26 to
-   every release of a claim). Line 3410 says only
+1. **`apply` applies every release of a claim before anything new claims, and awaits them** (first
+   the removals, widened to every release by §11.26). Line 3410 says only
    "concurrently", which is honoured *within* each phase. A configuration that moves a provision
-   from one entry id to another is a removal and a creation at one `(key, realm)` pair, and
-   O-Insert's premise is read over the whole registry including a retired row not yet removed
-   (Lemma 62(2)), so issuing them together raises `ProvisionConflict` for a reconciliation
-   Theorem 80's endpoint argument says is fine.
+   from one entry id to another releases and claims one `(key, realm)` pair. O-Insert's premise is
+   read over the whole registry including a retired row not yet removed (Lemma 62(2)), and a slot
+   holds one binding until the inverse that installed it has run, so issuing them together raises
+   `ProvisionConflict`, or fails the newcomer for good with `AlreadyProvided`, for a
+   reconciliation Theorem 80's endpoint argument says is fine.
 2. **`Tree.children` is a record-level grouping, not a group's child list.** A `group` entry carries
    its children in its own `config` (line 3419) and `include` grafts its subtree on its own fiber,
    so the loader reconciles each tree path's entry list against the same path's previous one and an
@@ -3055,7 +3056,7 @@ retires with `fiber.retire()` and never disposes the `ctx.use` handle. Reverting
 tests; reverting (2) fails four; nothing else changes either way.
 
 **The third route needed no machinery, and that is now pinned rather than assumed.**
-`Loader._reload_in_place` does not retire the parent, so the children of the closed episode are
+`Loader._leave` follows a `divert(⊥)` that does not retire the parent, so the children of the closed episode are
 dropped while their entries sit on a chain Algorithm 5 Line 27 has already emptied wholesale. No
 discard is reached there at all, and the rows are released anyway;
 `..._lifecycle.py::test_reloading_a_parent_in_place_releases_the_children_of_the_old_episode`
@@ -3157,7 +3158,7 @@ one synchronous turn, and a notification landing during LOADING or UNLOADING all
 run under a wrapper on `Runtime.divert` that reports any `"load"` decided for a non-INACTIVE
 fiber (`detector_plugin.py`) reported **zero** findings across all 679 tests before the fix —
 `patch_isolation` on a live entry and an HMR reload of a provider's module included, both of
-which tear the old fiber down and await it (`_reload_in_place`, §2.8) — so the shared-realm
+which tear the old fiber down and await it (Algorithm 7's Line 9, §2.8) — so the shared-realm
 sequence above is the only route found, and after the fix the probe reports none.
 
 **One thing this does not fix, recorded rather than closed.** Step 3 leaves an ACTIVE fiber
@@ -3385,7 +3386,7 @@ were wrong, and the round-2 probes measured both with ordinary instantaneous com
    on every row, `quiet()` True, `settle()` returning, `idle()` re-raising nothing — and a new
    entry providing the same key was refused for ever by the stranded row's standing claim
    (Lemma 62(2)).
-2. `Loader._reload_in_place` (Algorithm 7 Line 9) begins with `divert(⊥)` and ends with the
+2. `Loader._reload_in_place` (Algorithm 7 Line 9, since divided by §11.26) began with `divert(⊥)` and ended with the
    `refresh` that brings the fiber back. A cancellation at either await in between left the
    fiber out of service with **nothing able to move it**: a provider declares no key, so no
    notification reaches it, and ⊥ was both its target and its recorded target, so every later
@@ -3410,7 +3411,8 @@ were wrong, and the round-2 probes measured both with ordinary instantaneous com
   the cancelled-reassignment half above, and the `disable` one changes nothing reachable —
   `fiber.retire()` is synchronous and has already happened, so the flag the old write recorded
   was true, and the re-diff a cancellation now causes is an idempotent second `await`.
-- **`_reload_in_place` issues its reload in a `finally`.** `refresh` is synchronous and the
+- **Line 9's reload is issued in a `finally`** (by `patch_isolation` around `_leave`, and by a
+  round's `_reconcile` for every entry it took out, §11.26). `refresh` is synchronous and the
   transition it spawns is owned by the runtime, not by the cancelled task, so the fiber comes
   back against the already-written `ρ'` whether this coroutine is resumed or not. It is
   `Runtime.reload`'s own `finally`-issued `refresh` (§2.5's early-return ruling) for that
@@ -3535,7 +3537,7 @@ order they decide it.
    keys the store no longer holds from this fiber, so a provision that still stands is read off
    the store exactly as now. Result: **the whole suite passes** — including
    `test_splice_against_a_transition_in_flight`, by construction rather than by luck, the
-   binding still standing when `_reload_in_place` runs so no fallback is reached there — and the
+   binding still standing when Algorithm 7's Line 9 runs so no fallback is reached there — and the
    window closes (the characterization test below is the only failure, which is what it is for).
    The patch is kept at `.../closeout/registry.option_b.py` in the close-out scratchpad.
 
@@ -3799,11 +3801,20 @@ Algorithm 7 moved a provision onto a claimed `(key, realm)` pair unchecked.
   and `enable`. `disable` takes none: `retire` is monotone, and a host restarting several rows
   must be able to retire them together. A component must not await one of the locked members
   from its own setup or teardown.
-- **Phase 1 retracts every entry that releases a claim**: removed, moved to another group (or to
-  or from none), disabled, repointed, a group's child reassigned, and the reassignments below
-  that take the composite. A group's `update` hook cannot await, so it cannot do this itself.
-  Phase 2 then finds a moved or repointed entry with no record and instantiates it. `include`'s
-  rows are its file's and are not touched.
+- **Every release, then every claim**, in four steps with an await between each:
+  1. **Retract every entry that releases a claim by going**: removed, moved to another group (or
+     to or from none), disabled, repointed, a group's child reassigned, a new `config` for a
+     component with no `update` hook (under it the component may no longer instantiate a row it
+     did), and the reassignments below that take the composite. A group's `update` hook cannot
+     await, so it cannot do this itself. `include`'s rows are its file's and are not touched.
+  2. **Take every entry reassigned in place out of service**: all write `ρ'` and `divert(⊥)`
+     before any of them suspends, and the round waits for all of them to unload.
+  3. **Apply the other changes** to entries the loader still holds: `metadata`, and `config`
+     through the hook. A child a group gains here is checked against every `ρ'` and finds the
+     slot empty.
+  4. **Bring the reassigned entries back, and instantiate**: the creations, and every entry
+     step 1 retracted and the tree still names. Steps 2 and 4 are in a `try`, whose `finally`
+     refreshes every entry step 2 took out (§11.8).
 - **`apply` drops the row of a disabled entry.** `Loader.disable` is unchanged (O-Retire alone);
   the next round whose tree disables the entry takes the O-Remove.
 - **Each member records only the field it realized**, and a hook that raises has its cell put
@@ -3813,7 +3824,16 @@ Algorithm 7 moved a provision onto a claimed `(key, realm)` pair unchecked.
   written nothing. In `apply` the refused entry takes §4.4's composite and is refused by `use`,
   as a load of the new tree would refuse it.
 
-**Departures from the paper.** Algorithm 7 as printed has no disjointness premise, so it reaches
+**Departures from the paper.** Algorithm 7 reassigns one entry: it drives the transition and goes
+straight on to the splice, and line 3410 runs the loader's changes concurrently. Run that way, one
+entry installs at a realm another has not yet withdrawn from and fails with `AlreadyProvided` for
+good, which a load of the same tree never does (Theorem 80). So a round divides Line 9: the unload
+half of every reassignment, then the other releases, then the reload halves. And Lines 10-14 read
+`d₂` off the provider before the transition, so by the splice the old slot may hold another mover's
+binding: only one the entry's own fiber, or one beneath it, installed is moved (`own`, eq. 64, read
+of the binding that is moved).
+
+Algorithm 7 as printed has no disjointness premise either, so it reaches
 registries no load of the configuration can (Theorem 80; O-Insert, line 1663). It is also not
 used where the composite is needed for the same endpoint: with a new `config` (in place, one
 episode would pair the old payload with the new realm), on a failed entry (the same fiber is
@@ -3821,7 +3841,9 @@ never tried again), and on a `group` or `include` (the children's claims move on
 instantiated again).
 
 **Still open.** `patch_isolation` called directly on a group checks the group's own claims only,
-and Lines 10-14 move a binding whose provider pins another realm than the one it is moved to.
+and Lines 10-14 move a binding whose provider pins another realm than the one it is moved to. A
+component with an `update` hook that declines is revised in step 3, so two of them in one round,
+one dropping the row whose claim the other's new row takes, still run at once.
 
 ### 11.27 A `use` refused at its re-check is released (blocker)
 
