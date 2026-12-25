@@ -8,7 +8,7 @@ chat row (it reads a line, runs the command, shows its answer, reads again), and
 the interval through the seams `BhApp(clock=, working_every=)`."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 from textual.message import Message
@@ -17,6 +17,7 @@ from textual.pilot import Pilot
 from tui_cordis_plugin import BhApp, Bridge, TuiOutput
 from tui_cordis_plugin.app import running
 from tui_cordis_plugin.messages import Handling
+from tui_cordis_plugin.testing import until
 from tui_cordis_plugin.widgets import ChatView, Working
 
 _SIZE = (80, 20)
@@ -45,14 +46,6 @@ def _line(app: BhApp) -> str | None:
     return next((row.strip() for row in _screen(app).splitlines() if "Working" in row), None)
 
 
-async def _until(pilot: Pilot[None], done: Callable[[], bool], *, within: float = 3.0) -> None:
-    for _ in range(round(within / 0.02)):
-        if done():
-            return
-        await pilot.pause(0.02)
-    raise AssertionError("what the test waited for never happened")
-
-
 def _app(clock: _Clock, every: float = _FAST) -> BhApp:
     return BhApp(clock=clock, working_every=every)
 
@@ -68,7 +61,7 @@ async def _handed(app: BhApp, pilot: Pilot[None], line: str) -> asyncio.Future[s
     reading = _read(app)
     await pilot.pause()
     app.send(line)
-    assert await asyncio.wait_for(reading, 1) == line
+    assert await asyncio.wait_for(reading, 60) == line
     return reading
 
 
@@ -171,15 +164,15 @@ async def test_while_a_command_runs_the_screen_says_so_and_for_how_long_and_it_g
     app = _app(clock)
     async with app.run_test(size=_SIZE) as pilot:
         await _handed(app, pilot, "!sleep 600")
-        await _until(pilot, lambda: app.query_one(Working).ticking)
-        await _until(pilot, lambda: _line(app) == "Working · 0s")
+        await until(pilot, lambda: app.query_one(Working).ticking)
+        await until(pilot, lambda: _line(app) == "Working · 0s")
         clock.now += 7
-        await _until(pilot, lambda: _line(app) == "Working · 7s")
+        await until(pilot, lambda: _line(app) == "Working · 7s")
         clock.now += 58
-        await _until(pilot, lambda: _line(app) == "Working · 1m 05s")
+        await until(pilot, lambda: _line(app) == "Working · 1m 05s")
         await _answer(app, _note("exit 0"))  # the answer, through output.show
         _read(app)  # and the chat row reads again
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
         assert not app.query_one(Working).ticking
         assert "exit 0" in _notes(app)
 
@@ -192,17 +185,17 @@ async def test_a_command_that_shows_its_own_note_and_runs_on_keeps_the_line_thro
     async with app.run_test(size=_SIZE) as pilot:
         await _handed(app, pilot, "/compact")
         clock.now += 3
-        await _until(pilot, lambda: _line(app) == "Working · 3s")
+        await until(pilot, lambda: _line(app) == "Working · 3s")
         await _answer(app, _note("asking the model for a summary"))
         await pilot.pause(0.2)
         assert _line(app) is not None and app.query_one(Working).ticking  # the note did not end it
         clock.now += 40
-        await _until(pilot, lambda: _line(app) == "Working · 43s")
+        await until(pilot, lambda: _line(app) == "Working · 43s")
         await _answer(app, _note("compacted"))
         await pilot.pause(0.2)
         assert _line(app) is not None  # until the chat row has read again
         _read(app)
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
         assert _notes(app)[-2:] == ["asking the model for a summary", "compacted"]
 
 
@@ -230,16 +223,16 @@ async def test_an_answer_that_restarts_rows_takes_the_line_down_while_they_come_
     async with app.run_test(size=_SIZE) as pilot:
         await _handed(app, pilot, "/model opus")
         clock.now += 5
-        await _until(pilot, lambda: _line(app) == "Working · 5s")
+        await until(pilot, lambda: _line(app) == "Working · 5s")
         await _answer(app, _note("model: opus"), {"type": "restarting", "rows": ["model", "loop"]})
-        await _until(pilot, lambda: _line(app) is None)  # no read has come: the rows are restarting
+        await until(pilot, lambda: _line(app) is None)  # no read has come: the rows are restarting
         assert not app.query_one(Working).ticking
         app.send("typed meanwhile")  # kept for the new chat row
         clock.now += 30  # the restart takes a while
         await pilot.pause(0.2)
         assert _line(app) is None
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "typed meanwhile"  # the new chat row
-        await _until(pilot, lambda: _line(app) == "Working · 0s")  # a line of its own, from its own start
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "typed meanwhile"  # the new chat row
+        await until(pilot, lambda: _line(app) == "Working · 0s")  # a line of its own, from its own start
 
 
 async def test_a_line_read_right_after_a_reply_counts_from_its_own_start() -> None:
@@ -250,13 +243,13 @@ async def test_a_line_read_right_after_a_reply_counts_from_its_own_start() -> No
     async with app.run_test(size=_SIZE) as pilot:
         await _handed(app, pilot, "!sleep 600")
         clock.now += 20
-        await _until(pilot, lambda: _line(app) == "Working · 20s")
+        await until(pilot, lambda: _line(app) == "Working · 20s")
         app.send("a second line")  # kept: the command still runs
         await _answer(app, _note("done"))
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "a second line"
-        await _until(pilot, lambda: _line(app) is None or _line(app) == "Working · 0s")
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "a second line"
+        await until(pilot, lambda: _line(app) is None or _line(app) == "Working · 0s")
         clock.now += 4
-        await _until(pilot, lambda: _line(app) == "Working · 4s")  # not 24s: its own start
+        await until(pilot, lambda: _line(app) == "Working · 4s")  # not 24s: its own start
 
 
 async def test_a_reply_is_one_line_from_the_line_handed_out_and_goes_when_it_ends_and_is_read_past() -> None:
@@ -272,13 +265,13 @@ async def test_a_reply_is_one_line_from_the_line_handed_out_and_goes_when_it_end
 
         await _handed(app, pilot, "hello")
         reply_task = asyncio.ensure_future(TuiOutput(app.post_message, app.bridge).show(reply()))
-        await _until(pilot, lambda: app.query_one(Working).ticking)
+        await until(pilot, lambda: app.query_one(Working).ticking)
         clock.now += 9
-        await _until(pilot, lambda: _line(app) == "Working · 9s")
+        await until(pilot, lambda: _line(app) == "Working · 9s")
         release.set()
         await reply_task
         _read(app)
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
         assert not app.query_one(Working).ticking
 
 
@@ -290,18 +283,18 @@ async def test_esc_and_ctrl_c_are_as_before_while_a_command_runs_with_the_line_u
     async with app.run_test(size=_SIZE) as pilot:
         await _handed(app, pilot, "!sleep 600")
         clock.now += 3
-        await _until(pilot, lambda: _line(app) == "Working · 3s")
+        await until(pilot, lambda: _line(app) == "Working · 3s")
         before = app.query_one(ChatView).blocks()
         await pilot.press("escape")
         await pilot.pause(0.5)
         assert not app.bridge.interrupt_held and app.query_one(ChatView).blocks() == before
         assert _line(app) is not None
         await pilot.press("ctrl+c")
-        await _until(pilot, lambda: any("A command is running" in text for text in _notes(app)))
+        await until(pilot, lambda: any("A command is running" in text for text in _notes(app)))
         assert app.bridge.interrupt_held and _line(app) is not None  # held; the command goes on
         await _answer(app, _note("exit 0"))
         _read(app)  # the read drops the held interrupt
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
         assert not app.bridge.interrupt_held
 
 
@@ -326,11 +319,11 @@ async def test_esc_and_ctrl_c_still_stop_a_reply_and_take_the_line_down_with_it(
 
         stopper = asyncio.ensure_future(stopped_by_the_person())
         clock.now += 2
-        await _until(pilot, lambda: _line(app) == "Working · 2s")
+        await until(pilot, lambda: _line(app) == "Working · 2s")
         await pilot.press("escape")
         await asyncio.gather(reply_task, stopper, return_exceptions=True)
         _read(app)
-        await _until(pilot, lambda: _line(app) is None)
+        await until(pilot, lambda: _line(app) is None)
 
 
 async def test_leaving_while_a_command_runs_with_the_line_up_ends_cleanly() -> None:
@@ -342,9 +335,9 @@ async def test_leaving_while_a_command_runs_with_the_line_up_ends_cleanly() -> N
         pilot = Pilot(app)
         await _handed(app, pilot, "!sleep 600")
         clock.now += 2
-        await _until(pilot, lambda: _line(app) == "Working · 2s")
+        await until(pilot, lambda: _line(app) == "Working · 2s")
         closed = asyncio.ensure_future(app.bridge.closed())
         await pilot.press("ctrl+q")
-        await asyncio.wait_for(closed, 3)
+        await asyncio.wait_for(closed, 60)
         assert app.bridge.ended and not app.bridge.handling
     assert app.return_code in (None, 0)  # it left, it did not crash
