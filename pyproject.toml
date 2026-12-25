@@ -370,6 +370,7 @@ allow = [
     "bh_02.bootstrap:shell", "bh_02.bootstrap:host", "bh_02.bootstrap:session",
     "bh_02.testing:echo", "bh_02.testing:bomb", "bh_02.testing:showcase", "bh_02.testing:slow_start",
     "bh_02.testing:echo_model", "bh_02.testing:slow_model", "bh_02.testing:repl_model",
+    "bh_02.testing:looping_model",
     "bh_02.testing:echo_provider", "bh_02.testing:slow_provider", "bh_02.testing:repl_provider",
     "bh_02.testing:delegating_provider",
     # registered by decorator or by [project.scripts], never called by name

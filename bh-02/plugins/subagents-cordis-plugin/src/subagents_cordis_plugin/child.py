@@ -96,6 +96,8 @@ _AGENTS_USE = "subagents:parent"
 _MEMORY_USE = "memory:files"
 _AUTO_USE = "memory:auto"
 _COMMANDS_USE = "commands:registry"
+# The loop: a child's takes no step limit of its own, since its type's `steps` end it.
+_LOOP_USE = "agent:loop"
 
 
 def _is_agents(entry: Entry | None) -> bool:
@@ -161,7 +163,8 @@ def child_rows(
     up (in `kept`'s order), but the tool rows a type may grant (`tools`) that its type does not,
     prefixed, with the child's own transcript (`place/transcript.jsonl`, in memory without a
     `place`), its model's Claude Code state beside it (when the parent's model row keeps one)
-    and its type's model (when the type names one); then, beside a memory row, a registry of
+    and its type's model (when the type names one); its loop with no step limit (`max_steps` 0),
+    since its type's `steps` end it; then, beside a memory row, a registry of
     commands of the child's own (a layer that already gave it one is not given a second), its
     `output` and the row that hands its `loop` to the agents row (`hand`) and tells it its type.
 
@@ -189,6 +192,8 @@ def child_rows(
         if (entry := mounted.get(rid)) is None or rid in withheld:
             continue
         config = dict(entry.config)
+        if entry.url == _LOOP_USE:  # a child's reply ends at its type's steps, and asks nothing
+            config["max_steps"] = 0
         if rid == transcript_row:
             config["path"] = str(place / "transcript.jsonl") if place is not None else None
         if rid == model_row:
