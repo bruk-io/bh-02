@@ -15,6 +15,7 @@ from textual.widgets import Static
 
 from tui_cordis_plugin import BhApp, History, replayable
 from tui_cordis_plugin.messages import Asked, Shown
+from tui_cordis_plugin.testing import drawn, until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Clipped, Composer
 
 _SIZE = (80, 24)
@@ -53,12 +54,30 @@ def _toggle(block: Clipped) -> Widget:
 
 async def _draw(app: BhApp, pilot: Pilot[None], *events: Mapping[str, Any]) -> None:
     app.post_message(Shown(*events))
-    await pilot.pause()
+    await drawn(pilot)
 
 
 async def _click(pilot: Pilot[None], block: Clipped) -> None:
+    """Click the block's line, and let the block open or close and be drawn so."""
+    was = block.opened
     await pilot.click(_toggle(block))
-    await pilot.pause()
+    await until(pilot, lambda: block.opened is not was)
+    await drawn(pilot)
+
+
+async def _key(pilot: Pilot[None], key: str, block: Clipped) -> None:
+    """Press `key` on the block's focused line, and let it open or close and be drawn so."""
+    was = block.opened
+    await pilot.press(key)
+    await until(pilot, lambda: block.opened is not was)
+    await drawn(pilot)
+
+
+async def _page_down(pilot: Pilot[None], chat_view: ChatView) -> None:
+    """One PageDown, and the whole of the scroll it makes."""
+    before = chat_view.scroll_y
+    await pilot.press("pagedown")
+    await until(pilot, lambda: before != chat_view.scroll_y == chat_view.scroll_target_y)
 
 
 # What is clipped, and how it looks.
@@ -132,8 +151,8 @@ async def test_the_rest_is_drawn_when_opened_not_before_and_once() -> None:
         await _click(pilot, block)
         assert str(rest.content).count("\n") == 1987  # the 1,988 lines left out (2,000 less the first 12)
         assert block.text.splitlines()[-1] == "out 1999" and len(block.text.splitlines()) == 2001
-        await pilot.press("enter", "enter")  # the line kept the focus; it is above the view now
-        await pilot.pause()
+        await _key(pilot, "enter", block)  # the line kept the focus; it is above the view now
+        await _key(pilot, "enter", block)
         assert block.opened and block.text.splitlines()[-1] == "out 1999"  # reopening draws nothing again
 
 
@@ -160,7 +179,7 @@ async def test_a_block_drawn_again_from_the_history_is_clipped(tmp_path: Any) ->
     replay = replayable(History(str(file)).read(), 400)
     second = BhApp(replay=replay)
     async with second.run_test(size=_SIZE) as pilot:
-        await pilot.pause()
+        await drawn(pilot)
         (block,) = _clipped(second)
         assert not block.opened and "out 12" not in _screen(second)  # what was opened is not kept
 
@@ -189,7 +208,7 @@ async def test_the_line_that_opens_a_block_is_not_part_of_what_a_selection_copie
         await pilot.mouse_down(body, offset=(0, 0))
         await pilot.hover(None, offset=(30, end))
         await pilot.mouse_up(None, offset=(30, end))
-        await pilot.pause()
+        await until(pilot, lambda: app.clipboard and app.clipboard == app.screen.get_selected_text())
         copied = app.screen.get_selected_text() or ""
         assert "out 11" in copied and "below it" in copied and "more line" not in copied
         assert app.clipboard == copied  # the selection was copied as the mouse let go
@@ -208,20 +227,20 @@ async def test_shift_tab_reaches_the_newest_clipped_block_and_enter_and_space_op
         old, new = _clipped(app)
         await pilot.press(*"draft")
         await pilot.press("shift+tab")
+        await until(pilot, lambda: app.focused is _toggle(new))
         assert app.focused is _toggle(new)  # the newest, first
-        await pilot.press("enter")
-        await pilot.pause()
+        await _key(pilot, "enter", new)
         assert (old.opened, new.opened) == (False, True) and "new 19" in _screen(app)
-        await pilot.press("enter")
+        await _key(pilot, "enter", new)
         assert not new.opened
-        await pilot.press("space")
-        await pilot.pause()
+        await _key(pilot, "space", new)
         assert new.opened
-        await pilot.press("space")
+        await _key(pilot, "space", new)
         assert not new.opened
         await pilot.press("shift+tab")
+        await until(pilot, lambda: app.focused is _toggle(old))
         assert app.focused is _toggle(old)
-        await pilot.press("enter")
+        await _key(pilot, "enter", old)
         assert old.opened and not new.opened
         assert app.query_one(Composer).text == "draft" and not app.bridge.kept  # nothing was sent or typed
 
@@ -231,8 +250,10 @@ async def test_tab_leaves_the_line_for_the_composer_and_typing_goes_on() -> None
     async with app.run_test(size=_SIZE) as pilot:
         await _draw(app, pilot, _result(20))
         await pilot.press("shift+tab", "enter", "tab")
+        await until(pilot, lambda: isinstance(app.focused, Composer))
         assert isinstance(app.focused, Composer)
         await pilot.press(*"ok")
+        await until(pilot, lambda: app.query_one(Composer).text == "ok")
         assert app.query_one(Composer).text == "ok"
 
 
@@ -244,6 +265,7 @@ async def _fill(app: BhApp, pilot: Pilot[None], *, before: int = 0, after: int =
     events = [_text(n) for n in range(before)] + [_call(3), _result(20)] + [_text(n) for n in range(after)]
     await _draw(app, pilot, *events)
     chat_view = app.query_one(ChatView)
+    await until(pilot, lambda: chat_view.max_scroll_y > 0 and chat_view.scroll_y == chat_view.max_scroll_y)
     assert chat_view.max_scroll_y > 0 and chat_view.scroll_y == chat_view.max_scroll_y
     return chat_view
 
@@ -256,12 +278,16 @@ async def test_opening_the_block_at_the_end_keeps_the_chat_view_following_its_en
         chat_view = app.query_one(ChatView)
         await _draw(app, pilot, *[_text(n) for n in range(3)])  # a few lines after it, in view
         (block,) = _clipped(app)
+        await until(
+            pilot, lambda: chat_view.max_scroll_y > 0 and chat_view.scroll_y == chat_view.max_scroll_y
+        )
         assert chat_view.max_scroll_y > 0 and chat_view.scroll_y == chat_view.max_scroll_y
         if how == "click":
             await _click(pilot, block)
         else:
-            await pilot.press("shift+tab", "enter")
-            await pilot.pause()
+            await pilot.press("shift+tab")
+            await until(pilot, lambda: app.focused is _toggle(block))
+            await _key(pilot, "enter", block)
         assert block.opened
         assert chat_view.scroll_y == chat_view.max_scroll_y  # still at the end
         await _draw(app, pilot, {"type": "text", "text": "newest, after opening\n\n"})
@@ -269,8 +295,7 @@ async def test_opening_the_block_at_the_end_keeps_the_chat_view_following_its_en
         if how == "click":
             await _click(pilot, block)
         else:
-            await pilot.press("enter")
-            await pilot.pause()
+            await _key(pilot, "enter", block)
         assert not block.opened and chat_view.scroll_y == chat_view.max_scroll_y
         await _draw(app, pilot, {"type": "text", "text": "newest, after closing\n\n"})
         assert chat_view.scroll_y == chat_view.max_scroll_y and "newest, after closing" in _screen(app)
@@ -283,7 +308,7 @@ async def test_opening_a_block_in_a_chat_view_scrolled_away_leaves_it_where_it_i
     async with app.run_test(size=(80, 40)) as pilot:  # tall enough for the block's line to be in view
         chat_view = await _fill(app, pilot)
         chat_view.scroll_to(y=0, animate=False, immediate=True)  # as the person does by scrolling up
-        await pilot.pause()
+        await drawn(pilot)
         (block,) = _clipped(app)
         assert chat_view.scroll_y == 0 and chat_view.max_scroll_y > 0
         await _click(pilot, block)
@@ -294,7 +319,7 @@ async def test_opening_a_block_in_a_chat_view_scrolled_away_leaves_it_where_it_i
         await _click(pilot, block)
         assert not block.opened and chat_view.scroll_y == 0
         chat_view.scroll_end(animate=False)
-        await pilot.pause()
+        await until(pilot, lambda: chat_view.scroll_y == chat_view.max_scroll_y)
         assert chat_view.scroll_y == chat_view.max_scroll_y
         await _draw(app, pilot, {"type": "text", "text": "back at the end\n\n"})
         assert chat_view.scroll_y == chat_view.max_scroll_y and "back at the end" in _screen(app)
@@ -315,24 +340,30 @@ async def test_reaching_a_line_off_screen_by_the_keyboard_scrolls_to_it_and_stop
         assert line.region.bottom <= chat_view.region.y  # off screen, above the chat view's view
         end = chat_view.max_scroll_y
         await pilot.press("shift+tab")
-        await pilot.pause()
+        await until(  # focused, and the whole of the scroll that shows it made
+            pilot,
+            lambda: (
+                app.focused is line
+                and chat_view.region.y <= line.region.y < chat_view.region.bottom
+                and chat_view.scroll_y == chat_view.scroll_target_y
+            ),
+        )
         assert app.focused is line
         assert chat_view.region.y <= line.region.y < chat_view.region.bottom  # scrolled into view
         assert chat_view.scroll_y < end  # which is not the end any more
         shown = chat_view.scroll_y
-        await pilot.press("enter")
-        await pilot.pause()
+        await _key(pilot, "enter", block)
         assert block.opened and chat_view.scroll_y == shown  # opening scrolls nothing
         await _draw(app, pilot, {"type": "text", "text": "while scrolled up\n\n"})
         assert chat_view.scroll_y == shown and "while scrolled up" not in _screen(app)  # not following
         if focus == "back on the composer":
             await pilot.press("tab")
+            await until(pilot, lambda: isinstance(app.focused, Composer))
             assert isinstance(app.focused, Composer)
         for _ in range(40):  # PageDown, the chat view's own with the focus on the line, the composer's else
             if chat_view.scroll_y >= chat_view.max_scroll_y:
                 break
-            await pilot.press("pagedown")
-            await pilot.pause()
+            await _page_down(pilot, chat_view)
         assert chat_view.scroll_y == chat_view.max_scroll_y  # back at its end
         await _draw(app, pilot, {"type": "text", "text": "back at the end again\n\n"})
         assert chat_view.scroll_y == chat_view.max_scroll_y and "back at the end again" in _screen(app)
@@ -346,17 +377,18 @@ async def test_with_the_line_focused_esc_stops_a_running_reply_and_ctrl_p_opens_
     async with app.run_test(size=_SIZE) as pilot:
         await _draw(app, pilot, _result(20))
         reply_task = asyncio.ensure_future(app.bridge.interrupted())  # a reply waiting to be stopped
-        await pilot.pause()
+        await until(pilot, lambda: app.bridge.reply_running)
         await pilot.press("shift+tab")
+        await until(pilot, lambda: app.focused is _toggle(_clipped(app)[0]))
         assert app.focused is _toggle(_clipped(app)[0])
         await pilot.press("ctrl+p")
-        await pilot.pause()
+        await until(pilot, lambda: isinstance(app.screen, CommandPalette))
         assert isinstance(app.screen, CommandPalette) and not reply_task.done()
         await pilot.press("escape")  # closes the palette only
-        await pilot.pause()
+        await until(pilot, lambda: not isinstance(app.screen, CommandPalette))
         assert not isinstance(app.screen, CommandPalette) and not reply_task.done()
         await pilot.press("escape")
-        await asyncio.wait_for(reply_task, 1)  # the reply heard it
+        await asyncio.wait_for(reply_task, 60)  # the reply heard it
         assert not _clipped(app)[0].opened  # and the line did not take the key
 
 
@@ -365,15 +397,13 @@ async def test_a_question_over_the_line_takes_enter_and_space_and_is_answered() 
     async with app.run_test(size=_SIZE) as pilot:
         await _draw(app, pilot, _result(20))
         await pilot.press("shift+tab")
+        await until(pilot, lambda: app.focused is _toggle(_clipped(app)[0]))
         answer = app.bridge.question()
         assert answer is not None
         app.post_message(Asked({"tool": "bash", "input": {"command": "ls"}}, answer))
-        for _ in range(100):
-            if isinstance(app.screen, ApprovalScreen):
-                break
-            await pilot.pause(0.02)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         await pilot.press("enter", "space")  # the modal's, not the block's
         await pilot.pause()
         assert not answer.done() and not _clipped(app)[0].opened
         await pilot.press("n")
-        assert await asyncio.wait_for(answer, 1) is False
+        assert await asyncio.wait_for(answer, 60) is False

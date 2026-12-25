@@ -138,10 +138,12 @@ class Person:
         self.answers = list(answers)
         self.hang = hang
         self.asked: list[Json] = []
+        self.waiting = asyncio.Event()  # set once a question it never answers is put
 
     async def confirm(self, question: Json) -> bool:
         self.asked.append(question)
         if self.hang:
+            self.waiting.set()
             await asyncio.Event().wait()
         return self.answers.pop(0) if self.answers else False
 
@@ -475,8 +477,11 @@ async def test_a_step_whose_calls_never_ran_drops_its_provider_message() -> None
 
 
 async def test_an_interrupted_call_still_gets_an_answer_in_the_transcript() -> None:
+    running = asyncio.Event()
+
     class Hanging(Shouting):
         async def run(self, code: str) -> str:
+            running.set()
             await asyncio.Event().wait()
             return "never"  # pragma: no cover
 
@@ -488,7 +493,7 @@ async def test_an_interrupted_call_still_gets_an_answer_in_the_transcript() -> N
             pass
 
     task = asyncio.create_task(run())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(running.wait(), 60)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     tools = [m for m in transcript.messages if m["role"] == "tool"]
@@ -499,15 +504,15 @@ async def test_an_interrupted_call_still_gets_an_answer_in_the_transcript() -> N
 
 
 async def test_a_reply_stopped_at_the_approval_question_says_the_input_never_ran() -> None:
-    shouting, transcript = Shouting(), MemoryTranscript()
+    shouting, transcript, person = Shouting(), MemoryTranscript(), Person(hang=True)
     scripted = Scripted([call("c1", "python", code="a"), call("c2", "python", code="b")])
 
     async def run() -> None:
-        async for _ in LoopModel(scripted, as_tool(shouting), transcript, Person(hang=True)).reply("go"):
+        async for _ in LoopModel(scripted, as_tool(shouting), transcript, person).reply("go"):
             pass
 
     task = asyncio.create_task(run())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(person.waiting.wait(), 60)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     tools = [m for m in transcript.messages if m["role"] == "tool"]
@@ -768,8 +773,11 @@ async def test_a_reply_caninputed_while_its_model_waits_answers_its_message_too(
 
 
 async def test_a_reply_stopped_before_it_said_anything_is_still_answered() -> None:
+    asked = asyncio.Event()
+
     class Silent:
         async def complete(self, messages: Sequence[Json], tools: Sequence[Json]) -> AsyncIterator[Json]:
+            asked.set()
             await asyncio.Event().wait()
             yield text("never")  # pragma: no cover
 
@@ -780,7 +788,7 @@ async def test_a_reply_stopped_before_it_said_anything_is_still_answered() -> No
             pass
 
     task = asyncio.create_task(run())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(asked.wait(), 60)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert _bare(transcript.messages[-1]) == {"role": "assistant", "content": STOPPED}
@@ -917,8 +925,9 @@ async def test_the_prompt_and_memory_are_read_off_the_event_loop_which_keeps_run
 
     def slowly(ticker: _Ticker) -> None:
         threads.append(threading.get_ident())
-        before = ticker.ticks
-        time.sleep(0.3)
+        before, deadline = ticker.ticks, time.monotonic() + 10
+        while ticker.ticks - before < 10 and time.monotonic() < deadline:
+            time.sleep(0.01)
         during.append(ticker.ticks - before)
 
     with _Ticker() as ticker:
@@ -940,7 +949,7 @@ async def test_the_prompt_and_memory_are_read_off_the_event_loop_which_keeps_run
         )
         assert await _collect(loop, "go") == "done"
     assert len(during) == 3  # the prompt with the message, asides, the prompt with the result
-    assert all(ticks >= 10 for ticks in during), during  # ~30 each when the loop runs free; 0 blocked
+    assert all(ticks >= 10 for ticks in during), during  # 10 once the loop has run free; 0 blocked
     assert threading.get_ident() not in threads
 
 
@@ -1270,8 +1279,11 @@ async def test_the_transcript_is_flushed_after_a_reply_the_ui_closed_mid_stream(
 
 
 async def test_the_transcript_is_flushed_after_a_reply_cancelled_with_a_call_running() -> None:
+    running = asyncio.Event()
+
     class Hanging(Shouting):
         async def run(self, code: str) -> str:
+            running.set()
             await asyncio.Event().wait()
             return "never"  # pragma: no cover
 
@@ -1283,7 +1295,7 @@ async def test_the_transcript_is_flushed_after_a_reply_cancelled_with_a_call_run
             pass
 
     task = asyncio.create_task(run())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(running.wait(), 60)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert [m["role"] for m in transcript.messages][-2:] == ["tool", "tool"]  # both answered
