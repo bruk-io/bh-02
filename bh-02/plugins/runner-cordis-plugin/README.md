@@ -287,3 +287,40 @@ channel, which brig counts any writable root as (so for any project), or can see
 keeps sockets (`/run`, `/tmp` and the like); the status bar shows it `!`.
 
 **Known gap**: darwin has no jail (above).
+
+## A project's `.venv`: what brig's jail takes
+
+A trial on real jails (brig `v0.1.0`, bubblewrap 0.9.0, Ubuntu 24.04 on aarch64, a uv-managed
+Python 3.12.16 under `/opt/uv-python`, outside the project), before the jail was taught about a
+project's `.venv` (spec C13 of `intent/project-venv`). It was a throwaway script, run with
+
+```
+scripts/linux-jail-check --shell 'uv python install 3.12 && uv run --locked python /tmp/trial.py'
+```
+
+which made each `.venv` with a module in its `site-packages` and ran `<project>/.venv/bin/python -I`
+under `create_bwrap_jail` with this `FsPolicy`: readable, the system tree and bh-02's interpreter
+(as `jail.planned` names them), the `.venv`, the installation the interpreter's file is in, and each
+link to a directory on the way from `.venv/bin/python` (uv's
+`cpython-3.12-linux-aarch64-gnu`); writable, the project and a scratch directory; `write_denies`,
+the `.venv`.
+
+| Case | brig and the jail |
+|---|---|
+| `uv venv` | Taken. The interpreter starts with `sys.prefix` the `.venv` and imports from it. Creating, changing, renaming and removing inside `.venv` fail (`Read-only file system`), renaming `.venv` fails (`Device or resource busy`), writing beside it works. |
+| The same with the link to the installation's directory left out, or with the `.venv` alone | The jail is made and the program never starts: the path the venv's `python` leads to is not in it. |
+| `lib64` (`.venv/lib64 -> lib`, made by both `uv venv` and `python -m venv`) | Taken when the policy does not name it: it is inside the `.venv`, and a write through it fails. |
+| `.venv/lib64` or `.venv/bin/python` named in the policy | Refused: `PolicyPathThroughLink`, a path reached through a link inside a writable root. So the policy names no link that lies in a writable root; such a link is in the jail already, with the tree that holds it. |
+| The installation and a link to it planted under the project (`project/py/cpython-3.12 -> cpython-3.12.0`) | Taken when the link is not named and the installation is: writes to both, and to the directory holding the link, can be denied. Naming the link is refused, as above. |
+| An interpreter reached through a link to a file that is not the last step (`.venv/bin/python -> ~/.local/bin/python3.12 -> the installation`, what `python3.12 -m venv` makes when that `python3.12` is uv's link on `PATH`) | **Not usable.** With only the links to directories, the file is not in the jail. With the link's own entry named, bubblewrap puts a copy of the file there, not a link, and Python finds no standard library ("Could not find platform independent libraries"). Only naming the directory that holds the link (`~/.local/bin`) works, and it shows the jail everything else in that directory. |
+| `.venv` as a `write` root, with the deny on it (alone, or beside the project) | Taken. The deny holds: nothing in `.venv` can be changed. |
+
+**What it means for the plan.** Step 4 holds as planned for a `uv venv`, `lib64` and a `write` root
+of `.venv`. One thing to build to: never name a link that lies under a writable root. One layout is
+outside what R12 admits (the file link that is not the last step, where its directory is not one the
+jail reads anyway, as `/usr/bin` is): there the start on the `.venv` fails and falls back to bh-02's
+interpreter (R5), so R9 is not met for it. Admitting the link's directory would meet R9 and widen
+what the jail reads; that is a change to R12, for the spec's owner to make or leave.
+
+Not tried: a host `uv sync` that rebuilds `.venv` under a running jail, and any architecture but
+aarch64.
