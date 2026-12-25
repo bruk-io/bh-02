@@ -1,7 +1,8 @@
 """`Composition`: the layer files a program runs from, listed, explained, restarted and watched."""
 
 import asyncio
-from collections.abc import Iterator
+import os
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,41 @@ def working(ctx: Context, config: object) -> Iterator[Inverse]:
         raise LookupError("gone")
 
     yield while_up(dies(), lost(ctx))
+
+
+def _leaving(seen: list[str], name: str, takes: float) -> Inverse:
+    async def leave() -> None:
+        await asyncio.sleep(takes)
+        seen.append(f"{name} down")
+
+    return leave
+
+
+@component(inject=(SEEN,), provide=(DB,))
+def quick(ctx: Context, config: object) -> Iterator[Inverse]:
+    ctx[SEEN].append("quick up")
+    ctx.set(DB, "quick")
+    yield _leaving(ctx[SEEN], "quick", 0)
+
+
+@component(inject=(SEEN,))
+def lingering(ctx: Context, config: object) -> Iterator[Inverse]:
+    ctx[SEEN].append("lingering up")
+    yield _leaving(ctx[SEEN], "lingering", 0.1)
+
+
+@component(inject=(SEEN,), provide=(CACHE,))
+async def slow(ctx: Context, config: object) -> AsyncIterator[Inverse]:
+    ctx[SEEN].append("slow up")
+    ctx.set(CACHE, "slow")
+    ctx.use(lingering)  # a row beneath a restarted one is down before any row comes back, too
+    yield _leaving(ctx[SEEN], "slow", 0.05)
+
+
+@component(inject=(SEEN, DB, CACHE))
+def both(ctx: Context, config: object) -> Iterator[Inverse]:
+    ctx[SEEN].append("both up")
+    yield _leaving(ctx[SEEN], "both", 0)
 
 
 def _layer(path: Path, **rows: str) -> Path:
@@ -134,6 +170,20 @@ async def test_restarting_rows_mounts_them_afresh_and_their_dependent_reloads_on
         await composition.restart("nope")
 
 
+async def test_rows_restarted_together_are_all_down_before_any_comes_back(tmp_path: Path) -> None:
+    layer = _layer(tmp_path / "a.toml", db=_use("quick"), cache=_use("slow"), both=_use("both"))
+    rt = Runtime()
+    seen = _noting(rt)
+    composition = Composition(rt, [layer])
+    await _up(rt, composition)
+    seen.clear()
+    await composition.restart("db", "cache")
+    await composition.settle()
+    downs, ups = seen[:4], seen[4:]
+    assert sorted(downs) == ["both down", "lingering down", "quick down", "slow down"], seen
+    assert sorted(ups) == ["both up", "lingering up", "quick up", "slow up"], seen
+
+
 async def test_settle_waits_for_a_restart_still_being_issued(tmp_path: Path) -> None:
     layer = _layer(tmp_path / "a.toml", db=_use("store"), cache=_use("cache"), reader=_use("reader"))
     rt = Runtime()
@@ -170,6 +220,38 @@ async def test_a_reload_replaces_only_what_changed_and_the_watch_does_it(tmp_pat
                 await asyncio.sleep(0.01)
         await rt.settle()
         assert composition.status() == {"db": "active", "cache": "active"} and seen == []
+    finally:
+        watching.cancel()
+
+
+async def test_the_watch_survives_a_layer_that_goes_as_it_is_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An editor that writes by replacing the file can take it away between any two looks."""
+    layer = _layer(tmp_path / "a.toml", db=_use("store"), cache=_use("cache"))
+    rt = Runtime()
+    _noting(rt)
+    composition = Composition(rt, [layer])
+    await _up(rt, composition)
+    stat, going = Path.stat, [layer]
+
+    def vanishing(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if path in going:
+            going.remove(path)
+            raise FileNotFoundError(path)
+        return stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", vanishing)
+    watching = asyncio.create_task(composition.watch(lambda message: None, every=0.01))
+    try:
+        async with asyncio.timeout(5):
+            while going:
+                await asyncio.sleep(0.01)
+        _layer(layer, db=_use("store"))
+        async with asyncio.timeout(5):
+            while "cache" in composition.status():
+                assert not watching.done(), watching.exception()
+                await asyncio.sleep(0.01)
     finally:
         watching.cancel()
 

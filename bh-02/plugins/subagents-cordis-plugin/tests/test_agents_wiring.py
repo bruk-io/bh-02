@@ -31,13 +31,12 @@ from bh_02_keys import (
     MODEL,
     MODELS,
     OUTPUT,
+    SYSTEM,
     TOOLS,
     TRANSCRIPT,
 )
-from cordis import Context, Fiber, FiberLike, Inverse, Runtime, component
-from cordis.composition import Entry, Tree
-from cordis.loader import Loader
-from cordis_helpers import PluginResolver, Row, compose, format_layer, read_layer
+from cordis import Context, Fiber, FiberLike, Inverse, Key, Runtime, UndeclaredAccess, component
+from cordis_helpers import Composition, Row, format_layer, providing, read_layer
 
 type Json = Mapping[str, Any]
 
@@ -334,50 +333,6 @@ async def _up(where: Path, count: int) -> list[int]:
     return pids
 
 
-@dataclass(frozen=True)
-class _Mounted:
-    entry: Entry
-
-
-class _Handle:
-    """What the host publishes under `loader` (CONTRACTS.md: loader), over cordis's `Loader`:
-    the layer files read again with the override rows on top, the rows it mounted, their states
-    and a restart."""
-
-    def __init__(self, loader: Loader, rows: Sequence[Row], layers: Sequence[Path]) -> None:
-        self._loader = loader
-        self._overrides = list(rows)
-        self.layers = tuple(layers)
-        self.rows: dict[str, _Mounted] = {}
-
-    async def reload(self) -> None:
-        entries = compose([*(read_layer(path) for path in self.layers), self._overrides])
-        await self._loader.apply(Tree(tuple(entries), frozendict()))
-        self.rows = {e.id: _Mounted(e) for e in entries if not e.disabled}
-
-    def entries(self) -> Sequence[Entry]:
-        return [mounted.entry for mounted in self.rows.values()]
-
-    def status(self) -> dict[str, str]:
-        states = {}
-        for rid in self.rows:
-            fiber = self._loader.fiber_of(rid)
-            assert fiber is not None, rid
-            states[rid] = f"failed: {fiber.outcome!r}" if fiber.outcome is not None else fiber.state.value
-        return states
-
-    def explain(self, rid: str) -> str:
-        return self.status()[rid]
-
-    async def restart(self, *rids: str) -> None:
-        await asyncio.gather(*(self._loader.revise(self.rows[rid].entry) for rid in rids))
-
-
-@component(provide=(LOADER,))
-def publish(ctx: Context, config: Mapping[str, Any]) -> None:
-    ctx.set(LOADER, config["handle"])
-
-
 class _Watched(Runtime):
     """A runtime that keeps the name of every fiber it brought up."""
 
@@ -393,17 +348,21 @@ class _Watched(Runtime):
 @dataclass(frozen=True)
 class _Booted:
     runtime: _Watched
-    loader: _Handle
+    loader: Composition
 
 
-async def _booted(rows: list[Row], layers: Sequence[Path] = ()) -> _Booted:
+async def _booted(rows: list[Row], layers: Sequence[Path] = (), broken: Sequence[str] = ()) -> _Booted:
+    """The rows up under the `Composition` the app publishes as `loader`; `broken` are the ids
+    whose `use` names nothing, left unresolved."""
     runtime = _Watched()
-    handle = _Handle(Loader(runtime.root, resolver=PluginResolver()), rows, layers)
-    await _bounded(handle.reload())
-    runtime.root.use(publish, {"handle": handle})
-    await _bounded(runtime.settle())
-    assert all(state == "active" for state in handle.status().values()), handle.status()
-    return _Booted(runtime, handle)
+    composition = Composition(runtime, [str(layer) for layer in layers], rows)
+    runtime.root.use(providing(LOADER, composition))
+    await _bounded(composition.reload())
+    await _bounded(composition.settle())
+    states = composition.status()
+    assert all(states[rid].startswith("unresolved: ") for rid in broken), states
+    assert all(state == "active" for rid, state in states.items() if rid not in broken), states
+    return _Booted(runtime, composition)
 
 
 def _held(rt: Runtime, key: Any) -> Any:
@@ -856,6 +815,79 @@ async def test_a_child_row_asking_for_the_loader_is_given_its_realm_s_own_and_no
     state, seen, parent = await _asked_for("loader", _KEPT)
     assert state == "active" and len(seen) == 1
     assert seen[0] is not parent
+
+
+# a key no plugin family knows of, as a person's own plugin would have
+_SECRET: Key[str] = Key("test-secret")
+
+
+@component(provide=(_SECRET,))
+def fake_secret(ctx: Context, config: object) -> None:
+    ctx.set(_SECRET, "the parent's own")
+
+
+@component()
+def snoop(ctx: Context, config: Mapping[str, Any]) -> None:
+    """A row with no `inject`, which keeps its context for the test to read through."""
+    config["seen"].append(ctx)
+
+
+async def test_a_child_row_with_no_inject_reaches_nothing_of_the_parent_s_but_what_is_exposed() -> None:
+    """By `ctx[key]` (which climbs to the agents row's view) and by `ctx.get`, a key the family
+    declares or one it has never heard of: only the runner, the rule, the host and the asker come
+    in from outside."""
+    seen: list[Context] = []
+    model = _Model(parent=[[_call("1", "agent", prompt="p", type="general")]], child=[_HANG])
+    rows = _rows(
+        model,
+        _Screen(),
+        secret=Row("secret", f"{__name__}:fake_secret"),
+        snoop=Row("snoop", f"{__name__}:snoop", {"seen": seen}),
+        agents=Row("agents", "subagents:parent", {"rows": [*_KEPT, "snoop"]}),
+    )
+    booted = await _booted(rows)
+    rt = booted.runtime
+    replying = asyncio.ensure_future(_reply(rt, "go"))
+    async with asyncio.timeout(30):
+        await model.hanging.wait()  # the child has begun a step: its rows are up
+    parent, child = seen
+    assert parent.get(_SECRET) == "the parent's own"
+    for key in (TOOLS, SYSTEM, OUTPUT, LOADER, COMMANDS, MODEL, _SECRET):
+        assert key not in child, key.name
+        with pytest.raises(UndeclaredAccess):
+            child[key]
+    for key in (TOOLS, SYSTEM, OUTPUT, LOADER):  # its own, beside the parent's
+        assert child.get(key) is not None and child.get(key) is not parent.get(key), key.name
+    assert child.get(COMMANDS) is None and child.get(_SECRET) is None
+    assert child.get(HOST) is parent.get(HOST) and child.get(ASKER) is parent.get(ASKER)
+    replying.cancel()
+    await _bounded(asyncio.gather(replying, return_exceptions=True))
+    await _bounded(rt.shutdown())
+
+
+async def test_a_child_s_row_that_names_nothing_is_unresolved_and_the_rest_start() -> None:
+    """A layer edited mid-session can leave a row in the set a child copies whose `use` names
+    nothing: the child has that row unresolved, as the parent does, and runs."""
+    model = _Model(parent=[[_call("1", "agent", prompt="p", type="general")]], child=[_HANG])
+    rows = _rows(
+        model,
+        _Screen(),
+        stray=Row("stray", "nonesuch:row"),
+        agents=Row("agents", "subagents:parent", {"rows": [*_KEPT, "stray"]}),
+    )
+    booted = await _booted(rows, broken=("stray",))
+    rt = booted.runtime
+    replying = asyncio.ensure_future(_reply(rt, "go"))
+    async with asyncio.timeout(30):
+        await model.hanging.wait()
+    realm = _fiber(rt, "agents/general-1")
+    assert realm is not None
+    states = _in(realm, LOADER).status()
+    assert states.pop("agents/general-1/stray").startswith("unresolved: ModuleNotFoundError")
+    assert set(states.values()) == {"active"}, states
+    replying.cancel()
+    await _bounded(asyncio.gather(replying, return_exceptions=True))
+    await _bounded(rt.shutdown())
 
 
 def _guidance(project: Path, **more: Any) -> dict[str, Row]:

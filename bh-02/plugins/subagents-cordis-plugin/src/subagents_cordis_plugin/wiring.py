@@ -3,57 +3,46 @@ tools, each `agent` call mounting a child in a sealed realm; and, inside each ch
 `output` (the child's, over `asker`) and `child` (its type's section of the prompt, and its loop
 passed to the run that mounted it).
 
-A child is a realm component used (`ctx.use`) from the agents row's context with every key
-isolated but `runner`, `approval`, `host` and `asker`: the family's keys and every key a child
-row declares, so a row can't read the parent's value of anything it names. The realm resolves
-its rows by name (so this plugin imports no other), uses each, and binds a `loader` of its own
-over them. It is the agents row's child, so the row unloading retires every child it still holds.
+A child is a realm component used (`ctx.use`) from the agents row's context sealed (`ctx.seal`)
+but for `runner`, `approval`, `host` and `asker`: every other key, the family's or any other, is
+the child's own, so no row of its reads the parent's value, by `ctx[key]` or `ctx.get`. The realm
+resolves its rows by name (so this plugin imports no other), uses each, and binds a `loader` of
+its own over them; a row whose `use` names nothing is unresolved and the rest start. It is the
+agents row's child, so the row unloading retires every child it still holds.
 """
 
 import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache, partial
+from functools import partial
 from typing import Any, Protocol, runtime_checkable
 
 from bh_02_keys import (
-    ACCESS,
     APPROVAL,
     ASIDES,
     ASKER,
-    CARRIED,
     COMMANDS,
-    DONE,
-    EXECUTOR,
     FRAME,
     HOST,
-    INPUT,
-    JOBS,
-    LIFECYCLE,
     LOADER,
     LOOP,
-    MEMORY,
     MODEL,
-    MODELS,
     OUTPUT,
     ROSTER,
     RUNNER,
-    SESSION,
     SYSTEM,
     TOOLS,
-    TRANSCRIPT,
 )
 from cordis import Component, Context, Fiber, Inverse, Key, component
 from cordis.composition import Entry
 from cordis_helpers import (
+    LenientResolver,
     configured,
     describe,
     dismiss,
     mounted,
     require,
-    resolve,
-    sealed,
     waiting_on,
 )
 from subagents_cordis_plugin.agents import (
@@ -82,32 +71,6 @@ __all__ = ["ChildConfig", "OutputConfig", "child", "output", "parent", "status"]
 # What a child's realm reads from outside (decision-0002): its python tool's runner, the one
 # approval rule, what the jail keeps from the model, and the asker over the parent's output.
 _EXPOSED: tuple[Key[Any, Any], ...] = (RUNNER, APPROVAL, HOST, ASKER)
-
-# The family's keys, sealed in every child beside whatever its rows declare: a row one of them
-# uses in turn may read a key none of them names.
-_FAMILY: tuple[Key[Any, Any], ...] = (
-    ACCESS,
-    ASIDES,
-    CARRIED,
-    COMMANDS,
-    DONE,
-    EXECUTOR,
-    FRAME,
-    INPUT,
-    JOBS,
-    LIFECYCLE,
-    LOADER,
-    LOOP,
-    MEMORY,
-    MODEL,
-    MODELS,
-    OUTPUT,
-    ROSTER,
-    SESSION,
-    SYSTEM,
-    TOOLS,
-    TRANSCRIPT,
-)
 
 
 @runtime_checkable
@@ -249,8 +212,7 @@ async def _mount(ctx: Context, found: _Resolve, name: str, rows: Sequence[ChildR
         inside.set(LOADER, realm)
         realm.mount(inside)
 
-    declared = (key for made in components.values() for key in (*made.inject, *made.provide))
-    child = _Child(mounted(sealed(ctx, (*_FAMILY, *declared), exposed=_EXPOSED), sealed_realm), realm)
+    child = _Child(mounted(ctx.seal(_EXPOSED), sealed_realm), realm)
     try:
         await child.fiber
     except BaseException:  # re-raised: a cancelled start leaves no child behind
@@ -290,7 +252,7 @@ def parent(ctx: Context, config: object) -> Iterator[Inverse]:
     commands = require(ctx[COMMANDS], _Commands, "agents: commands")
     ctx.set(ASKER, Asker(output))
     types = partial(read_types, host.trusted, settings.tools)
-    run = Agents(loader, partial(_mount, ctx, cache(resolve)), output, types, settings)
+    run = Agents(loader, partial(_mount, ctx, LenientResolver().load), output, types, settings)
     ctx.set(ROSTER, run.roster())
     yield run.held()
     yield tools.register(AGENT, run.agent, runs="harness")

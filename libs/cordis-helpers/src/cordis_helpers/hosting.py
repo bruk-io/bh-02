@@ -19,7 +19,7 @@ from cordis.loader import Loader, Resolver
 from cordis_helpers.layers import Row, compose, read_layer
 from cordis_helpers.lifecycle import Watched
 from cordis_helpers.plugins import resolve
-from cordis_helpers.rows import waiting_on
+from cordis_helpers.rows import down, waiting_on
 
 __all__ = [
     "Composition",
@@ -106,6 +106,15 @@ def unsatisfiable(
             break
         out |= more
     return {rid: sorted(k.name for k in rows[rid].inject if k not in offered) for rid in sorted(out)}
+
+
+def _modified(path: Path) -> int | None:
+    """`path`'s modification time, asked in one look: an editor that writes by replacing a file
+    can take it away between two."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,22 +228,28 @@ class Composition:
 
     async def restart(self, *rids: str) -> None:
         """Mount the rows named afresh from the entries they run: fresh fibers, so fresh state,
-        and what depends on them reloads. They restart together. A disabled row stays as it is.
+        and what depends on them reloads. They restart together: every one of them, and every
+        row it used, is down before any comes back, so a row depending on several reloads once
+        and never sees one of them afresh beside another not yet gone. A disabled row stays as
+        it is.
 
         Raises:
             LookupError: a name is no row that is mounted.
         """
         async with self._changing:
-            entries = []
+            entries, leaving = [], []
             disabled = {entry.id for entry in self._applied if entry.disabled}
             for rid in dict.fromkeys(rids):
                 if rid in disabled:
                     continue
                 fiber = self.loader.fiber_of(rid)
                 entry = None if fiber is None else self.loader.entry_of(fiber.uid)
-                if entry is None:
+                if fiber is None or entry is None:
                     raise LookupError(f"no row {rid!r} to restart; the rows are {self._listed()}")
                 entries.append(entry)
+                leaving.append(fiber)
+            await asyncio.gather(*(self.loader.disable(entry) for entry in entries))  # O-Retire
+            await asyncio.gather(*(down(fiber.ctx.host, fiber) for fiber in leaving))
             await asyncio.gather(*(self.loader.revise(entry) for entry in entries))
 
     async def watch(self, report: Callable[[str], None], every: float = 0.5) -> None:
@@ -250,8 +265,8 @@ class Composition:
                 report(f"reload failed: {type(error).__name__}: {error}")
 
     def _stamps(self) -> tuple[int | None, ...]:
-        """Each layer file's modification time, or None for one that is not there."""
-        return tuple(Path(p).stat().st_mtime_ns if Path(p).exists() else None for p in self.layers)
+        """Each layer file's modification time, or None for one that cannot be looked at."""
+        return tuple(_modified(Path(layer)) for layer in self.layers)
 
     def _work_error(self, fiber: FiberLike) -> BaseException | None:
         return self._runtime.work_error(fiber) if isinstance(self._runtime, Watched) else None

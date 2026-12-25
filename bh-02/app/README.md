@@ -149,7 +149,7 @@ subagents:parent        binds Asker, Roster, registers agent tools depends on To
 ```
 
 A sub-agent (`agent`, the agents row) is not a row of these layers: each call mounts one child
-under the agents row, a sealed cordis realm whose own loader runs copies of `loop`, `tools`,
+under the agents row, a sealed cordis realm (`ctx.seal`) whose own loader runs copies of `loop`, `tools`,
 `transcript`, `model`, `system`, `asides`, `carried`, `access`, `memory`, `on-touch`, `executor` and `python` as the
 parent's loader mounted them, each under `agents/NAME/` (its transcript in the session's
 `agents/NAME/`), plus a `commands:registry` of its own (for `memory`), `subagents:output` (its `output`: a

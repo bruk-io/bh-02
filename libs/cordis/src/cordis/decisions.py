@@ -132,12 +132,17 @@ class Claim:
 
 @dataclass(frozen=True, slots=True)
 class Frame:
-    """One step of Algorithm 6's walk."""
+    """One step of Algorithm 6's walk.
+
+    `same_realm` says the frame's fiber resolves the accessed key to the realm the accessing
+    context does (Definition 24); the accessor's own frame always says so.
+    """
 
     uid: Uid
     committed: View | None
     inject: frozendict[Key[Any, Any], Any]
     is_root: bool
+    same_realm: bool = True
 
 
 def _provider(
@@ -546,14 +551,19 @@ def resolve_access[V](frames: Iterable[Frame], key: Key[V, Any], /) -> Impl[V]:
     this key", not "the accessing fiber did not" (§2.6).
 
     `Frame` carries a uid rather than a fiber, so that is what the error names.
+
+    **A frame of another realm answers neither test** (not a line of the printed algorithm). Its
+    view and its declaration were resolved at its own `ρ`, so at the accessing context they are
+    not `k` at all (Definition 24): Lines 4 and 5 are skipped and the walk climbs on. Without it
+    an isolated subtree reads through its ancestors everything the isolation was drawn against.
     """
     reached: Uid | None = None
     for frame in frames:
         reached = frame.uid
-        committed = frame.committed
+        committed = frame.committed if frame.same_realm else None
         if committed is not None and key in committed:
             return cast(Impl[V], committed[key])
-        if key in frame.inject:
+        if frame.same_realm and key in frame.inject:
             raise InactiveAccess(key, frame.uid)
         if frame.is_root:
             raise UndeclaredAccess(key, frame.uid)

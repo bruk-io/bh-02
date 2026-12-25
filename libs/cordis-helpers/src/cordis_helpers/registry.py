@@ -1,8 +1,8 @@
 """The paper's service broker (section 6.2) with the domain stripped out.
 
 A registry is a value one row binds and many rows contribute to. Each contribution returns
-the function that withdraws it, so a contributor yields `acquire(registry.register, ...)` and
-cordis keeps the remover as the undo. Consumers depend on the registry, never on a
+the function that withdraws it, so a contributor yields `registry.register(...)` and cordis keeps
+the remover as the undo. Consumers depend on the registry, never on a
 contributor: adding or removing one reloads nobody.
 
 Both classes keep the paper's commutativity condition (Definition 44): every registration is

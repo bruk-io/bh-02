@@ -2823,3 +2823,107 @@ async def test_a_composition_comes_up_on_a_loop_whose_task_factory_runs_tasks_ea
         assert runtime.root.get(derived) is None
     finally:
         loop.set_task_factory(before)
+
+
+# --- what a derived context reaches (Definitions 24/25, Algorithm 6) -------------------------
+
+
+async def test_access_does_not_climb_into_another_realm(runtime: Runtime) -> None:
+    """Algorithm 6 climbs the fiber chain, and an ancestor's view was resolved at the ancestor's
+    realms. A context that resolves `k` at another realm (Definition 24) reaches none of it, by
+    `ctx[k]` or by `ctx.get(k)`, though it declares no key at all."""
+    secret = Key[str]("secret")
+    reached: list[tuple[str, str | None, bool]] = []
+
+    def reading(name: str) -> Component[None]:
+        @component(name=name)
+        def made(ctx: Any, config: None) -> None:
+            try:
+                ctx[secret]
+            except UndeclaredAccess:
+                reached.append((name, ctx.get(secret), secret in ctx))
+            else:
+                reached.append((name, ctx[secret], True))
+            if name == "child":
+                ctx.use(reading("grandchild"))
+
+        return made
+
+    @component(provide=(secret,))
+    def provider(ctx: Any, config: None) -> None:
+        ctx.set(secret, "outer")
+
+    @component(inject=(secret,))
+    def holder(ctx: Any, config: None) -> None:
+        ctx.use(reading("beside"))
+        ctx.isolate(secret).use(reading("child"))
+
+    runtime.root.use(provider)
+    runtime.root.use(holder)
+    await quiesce(runtime)
+
+    assert sorted(reached) == [("beside", "outer", True), ("child", None, False), ("grandchild", None, False)]
+    await runtime.shutdown()
+
+
+async def test_a_sealed_context_reaches_nothing_but_what_it_exposes(runtime: Runtime) -> None:
+    """`seal` is `isolate` of every key but the exposed ones, keys nothing has named yet among
+    them: what is used on it reads none of the outer bindings, by `ctx[k]` or `ctx.get(k)`, and
+    what it provides is its own. Rows under one seal share its realms and so link; another seal
+    draws others."""
+    secret, shown, later, own = Key[str]("secret"), Key[str]("shown"), Key[str]("later"), Key[str]("own")
+    seen: dict[str, Any] = {}
+
+    @component(provide=(secret, shown))
+    def provider(ctx: Any, config: None) -> None:
+        ctx.set(secret, "outer secret")
+        ctx.set(shown, "outer shown")
+
+    @component()
+    def undeclaring(ctx: Any, config: None) -> None:
+        for key in (secret, shown):
+            seen[f"get {key.name}"] = ctx.get(key)
+            seen[f"has {key.name}"] = key in ctx
+        seen["shown"] = ctx[shown]
+        seen["ctx"] = ctx
+
+    @component(provide=(own,))
+    def giving(ctx: Any, config: None) -> None:
+        ctx.set(own, "inner")
+
+    @component(inject=(own,))
+    def taking(ctx: Any, config: None) -> None:
+        seen.setdefault("linked", []).append(ctx[own])
+
+    @component(inject=(secret, shown))
+    def holder(ctx: Any, config: None) -> None:
+        inside = ctx.seal((shown,))
+        seen["inside"] = inside
+        for made in (undeclaring, giving, taking):
+            inside.use(made)
+        ctx.seal((shown,)).use(giving)  # beside the first seal's, not against it
+
+    runtime.root.use(provider)
+    runtime.root.use(holder)
+    await quiesce(runtime)
+
+    assert (seen["get secret"], seen["has secret"]) == (None, False)
+    assert (seen["get shown"], seen["has shown"], seen["shown"]) == ("outer shown", True, "outer shown")
+    with pytest.raises(UndeclaredAccess):
+        seen["ctx"][secret]
+    assert seen["linked"] == ["inner"] and seen["inside"].get(own) == "inner"
+    assert runtime.root.get(own) is None  # nothing leaks out either
+
+    @component(provide=(later,))
+    def late(ctx: Any, config: None) -> None:
+        ctx.set(later, "bound after the seal")
+
+    runtime.root.use(late)
+    await quiesce(runtime)
+    assert runtime.root.get(later) == "bound after the seal"
+    assert seen["ctx"].get(later) is None and seen["inside"].get(later) is None
+
+    inner = seen["inside"].seal(())  # a seal within a seal exposes only what it names
+    assert inner.get(own) is None and inner.get(shown) is None
+    assert seen["inside"].seal((own,)).get(own) == "inner"
+    await runtime.shutdown()

@@ -87,11 +87,15 @@ input, which the loop serves as it does the model's own calls) starts one child:
    agents row (by its id, or any row using `subagents:parent`) gets an error from the call saying
    so, not a child with one (decision-0002); one that names the auto memory row (any row using
    `memory:auto`) gets the same, below. Then `subagents:output` and `subagents:child`.
-4. **Its realm**: a component `agents/NAME`, used (`ctx.use`) from the agents row's context with
-   an isolated realm for every key of the family and every key a child row declares, but the four
-   below. It resolves each row by name (this plugin imports no other), uses each under its id, and
-   binds a `loader` of its own over them. Every key its rows bind is its own: its `loop`, its
-   `tools` broker, its `transcript`, its `model`. From outside it reads only `runner` (its python tool's REPL is a program of the parent's runner: in a jail of
+4. **Its realm**: a component `agents/NAME`, used (`ctx.use`) from the agents row's context sealed
+   (`ctx.seal`) but for the four keys below. It resolves each row by name (this plugin imports no
+   other), uses each under its id, and binds a `loader` of its own over them. A row whose `use`
+   names nothing (a layer edited mid-session) is `unresolved` in that loader and the rest start, as
+   in the parent's. Every key its rows bind is its own: its `loop`, its `tools` broker, its
+   `transcript`, its `model`. Every other key, whether this family's or a person's own plugin's,
+   is out of reach of each of its rows, by `ctx[key]` and `ctx.get`, declared or not; this is how
+   the child is wired, not a sandbox (a row in a layer runs in bh-02's process). From outside it
+   reads only `runner` (its python tool's REPL is a program of the parent's runner: in a jail of
    its own from the same policy, until the session has one jail, TASK-0074; its stop is
    `/release`'s, as the parent's is), `approval` (the one rule, never a copy), `host` (what the
    jail keeps from the model; the model row reads it for the credential) and `asker`.

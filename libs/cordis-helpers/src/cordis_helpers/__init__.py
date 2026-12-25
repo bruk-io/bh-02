@@ -10,12 +10,12 @@ from cordis_helpers.hosting import (
     explain,
     unsatisfiable,
 )
-from cordis_helpers.jobs import Job, perform, while_up
+from cordis_helpers.jobs import Job, held, perform, while_up
 from cordis_helpers.layers import Row, compose, format_layer, parse_layer, read_layer
 from cordis_helpers.lifecycle import LifecycleEvent, Watched, lost
 from cordis_helpers.plugins import PluginResolver, resolve, scan
 from cordis_helpers.registry import Hooks, Registry
-from cordis_helpers.rows import dismiss, mounted, providing, sealed, waiting_on
+from cordis_helpers.rows import dismiss, mounted, providing, waiting_on
 
 __all__ = [
     "Composition",
@@ -35,6 +35,7 @@ __all__ = [
     "dismiss",
     "explain",
     "format_layer",
+    "held",
     "lost",
     "mounted",
     "parse_layer",
@@ -44,7 +45,6 @@ __all__ = [
     "require",
     "resolve",
     "scan",
-    "sealed",
     "unsatisfiable",
     "waiting_on",
     "while_up",

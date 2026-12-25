@@ -75,7 +75,7 @@ nothing — an L-Leave out of `𝖨𝗇𝖺𝖼𝗍𝗂𝗏𝖾` no rule permits
 both-branch ruling.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from typing import Any, cast
 
@@ -131,6 +131,25 @@ def _refusal(fiber: FiberLike, /) -> DeadContext | None:
     if fiber.state in _DEAD:
         return DeadContext(fiber, fiber.state)
     return None
+
+
+class _Seal:
+    """The realms `Context.seal` draws: one of its own for every key but the exposed ones.
+
+    `ρ` is total over `K`, and `K` is open, so the isolation of "every other key" cannot be a
+    table written up front: each realm is drawn at its first use and kept, so that every read of
+    one key under one seal answers the same atom.
+    """
+
+    __slots__ = ("_drawn", "exposed")
+
+    def __init__(self, exposed: frozenset[Key[Any, Any]], /) -> None:
+        self.exposed = exposed
+        self._drawn: dict[Key[Any, Any], Realm] = {}
+
+    def realm(self, key: Key[Any, Any], /) -> Realm:
+        """This seal's realm for `key`."""
+        return self._drawn.setdefault(key, Realm(f"{key.name} (sealed)"))
 
 
 def _overlaid[T](
@@ -191,7 +210,7 @@ class Context:
     The one writer is `rewrite`, reached only through `Runtime.rewrite_context`.
     """
 
-    __slots__ = ("_fiber", "_host", "_intercepts", "_parent_ctx", "_realms", "_tags")
+    __slots__ = ("_fiber", "_host", "_intercepts", "_parent_ctx", "_realms", "_seal", "_tags")
 
     def __init__(
         self,
@@ -202,7 +221,9 @@ class Context:
         realms: Realms | None = None,
         intercepts: Intercepts | None = None,
         tags: frozendict[Key[Any, Any], object] | None = None,
+        seal: _Seal | None = None,
     ) -> None:
+        self._seal = seal
         self._host = host
         self._fiber = fiber
         self._parent_ctx = parent
@@ -456,6 +477,21 @@ class Context:
             realms=derive_realm(frozendict(), key, drawn),
         )
 
+    def seal(self, expose: Iterable[Key[Any, Any]] = (), /) -> Context:
+        """`isolate` of every key but the exposed ones, as one derived context.
+
+        An exposed key resolves as it does here. Every other key, whether or not anything has
+        named it yet, resolves to a realm of this seal's own, so what is used on the returned
+        context reads none of the outer bindings, by `ctx[k]` or `ctx.get(k)`, and provides
+        beside them rather than against them. An `isolate` further down still wins for its key,
+        and a seal within a seal exposes only what both name.
+
+        It is Definition 25 applied to the complement of `expose`: derived, with no inverse and
+        no notification. It is **not a sandbox** (paper §6.3): code that holds a context can
+        still reach the runtime through `host`, and its parent through `fiber.parent`.
+        """
+        return Context(host=self._host, fiber=self._fiber, parent=self, seal=_Seal(frozenset(expose)))
+
     def intercept[M](self, key: Key[Any, M], metadata: M, /) -> Context:
         """`intercept(k, ν)` (Definition 27). Same derived shape; a **merge** with `ν` taking
         priority, never an overwrite. Never reloads anything (paper line 3415).
@@ -646,7 +682,7 @@ class Context:
         the accessing fiber, so a message naming the accessor would send the reader to the wrong
         component.
         """
-        frames = self._frames()
+        frames = self._frames(key)
         try:
             impl = resolve_access(frames, key)
         except InactiveAccess as exc:
@@ -674,7 +710,7 @@ class Context:
         if not isinstance(key, Key):
             return False
         try:
-            resolve_access(self._frames(), key)
+            resolve_access(self._frames(key), key)
         except InactiveAccess, UndeclaredAccess:
             return False
         return True
@@ -695,8 +731,14 @@ class Context:
 
     def _realm_for(self, key: Key[Any, Any], /) -> Realm:
         """`ρ(k)` resolved through the parent chain, with Definition 24's diagonal default."""
-        found, realm = _overlaid(self, lambda ctx: ctx._realms, key)
-        return realm if found and realm is not None else key.own_realm
+        node: Context | None = self
+        while node is not None:
+            if key in node._realms:
+                return node._realms[key]
+            if node._seal is not None and key not in node._seal.exposed:
+                return node._seal.realm(key)
+            node = node._parent_ctx
+        return key.own_realm
 
     def _realms_for(self, key: Key[Any, Any], /) -> Realms:
         """The one-entry `Realms` the pure functions read `key` through (see the docstring)."""
@@ -723,7 +765,7 @@ class Context:
         declared = self._fiber.inject.get(key)
         return view(value, effective_metadata(self._intercepts_for(key), declared, key))
 
-    def _frames(self) -> tuple[Frame, ...]:
+    def _frames(self, key: Key[Any, Any], /) -> tuple[Frame, ...]:
         """Algorithm 6 Line 2's chain, materialized from `ctx.fiber` upward.
 
         The climb is `fiber.parent.fiber` and it terminates at Line 6's **root marker**, which
@@ -739,11 +781,26 @@ class Context:
         frames: list[Frame] = []
         seen: set[int] = set()
         fiber = self._fiber
+        realm = self._realm_for(key)
         while id(fiber) not in seen:
             seen.add(id(fiber))
             above = _parent_fiber(fiber)
             root = above is None or above is fiber
-            frames.append(Frame(uid=fiber.uid, committed=fiber.committed, inject=fiber.inject, is_root=root))
+            # An ancestor answers for `key` only at the realm this context resolves it to. The
+            # accessor's own frame is not asked: its view is what it was loaded with, and it
+            # reads it through its teardown even after a revision moves its realm (Theorem 70).
+            same = (
+                fiber is self._fiber or _realms_of(fiber, frozenset({key})).get(key, key.own_realm) is realm
+            )
+            frames.append(
+                Frame(
+                    uid=fiber.uid,
+                    committed=fiber.committed,
+                    inject=fiber.inject,
+                    is_root=root,
+                    same_realm=same,
+                )
+            )
             if root or above is None:
                 break
             fiber = above

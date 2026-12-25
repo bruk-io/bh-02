@@ -2,16 +2,20 @@
 booted for real, headless, under a runtime."""
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from bh_02_keys import APPROVAL, FRAME, INPUT, LIFECYCLE, LOADER, MODELS, OUTPUT, RUNNER, SESSION
 from cordis import Component, Context, Key, Runtime, component
 from cordis.testing import drive
 from cordis_helpers import Hooks
 from tui_cordis_plugin import (
+    BhApp,
     Frame,
     History,
     ModelField,
@@ -23,6 +27,7 @@ from tui_cordis_plugin import (
     render,
     status,
     ui,
+    wiring,
 )
 
 _CONFINED = {"fs_write": "enforced", "network": "enforced"}
@@ -158,13 +163,36 @@ async def test_the_app_row_binds_input_output_and_frame_from_the_app_it_runs() -
     await rt.shutdown()
 
 
-async def test_with_a_history_the_app_row_enters_it_first_then_the_app(tmp_path: Path) -> None:
+async def test_with_a_history_the_app_row_enters_it_first_then_the_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "events.jsonl"
     path.write_text(
         '{"type": "user", "text": "hi"}\n{"type": "usage", "input_tokens": 5, "output_tokens": 2}\n'
     )
     async with History(str(path)) as history:
         assert history.recorded[0] == {"type": "user", "text": "hi"}  # entering reads it
+    order: list[str] = []
+    entering, leaving, app_running = History.__aenter__, History.__aexit__, wiring.running
+
+    async def entered(history: History) -> History:
+        order.append("history entered")
+        return await entering(history)
+
+    async def left(history: History, *exc: object) -> None:
+        order.append("history left")
+        await leaving(history, *exc)
+
+    @contextlib.asynccontextmanager
+    async def noted(app: BhApp, *, headless: bool = False) -> AsyncIterator[BhApp]:
+        order.append("app entered")
+        async with app_running(app, headless=headless) as shown:
+            yield shown
+        order.append("app left")
+
+    monkeypatch.setattr(History, "__aenter__", entered)
+    monkeypatch.setattr(History, "__aexit__", left)
+    monkeypatch.setattr(wiring, "running", noted)
     rt = Runtime()
     row = await _up_with_the_app(rt, Hooks[Any](), TuiConfig(headless=True, history=str(path)))
     frame = rt.root.get(FRAME)
@@ -173,6 +201,8 @@ async def test_with_a_history_the_app_row_enters_it_first_then_the_app(tmp_path:
     row.retire()
     await row
     assert frame.fields() == {}
+    # the app draws the history and records to it, so the history outlives it
+    assert order == ["history entered", "app entered", "app left", "history left"]
     await rt.shutdown()
 
 

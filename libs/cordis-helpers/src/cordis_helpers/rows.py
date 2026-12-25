@@ -1,18 +1,16 @@
 """Rows a host or a row puts up and takes down itself.
 
 cordis keeps the paper's rules apart: `ctx.use` hands back a fiber typed as the protocol its
-runtime needs, retiring one (O-Retire) leaves its row holding what it claims until something
-removes it (O-Remove), and a child context isolates one key at a time. These are the pieces a
-caller of those rules writes over again.
+runtime needs, and retiring one (O-Retire) leaves its row holding what it claims until something
+removes it (O-Remove). These are the pieces a caller of those rules writes over again.
 """
 
 import asyncio
-from collections.abc import Iterable
 from typing import Any
 
 from cordis import Component, Context, Fiber, FiberLike, FiberState, HostLike, Key, component
 
-__all__ = ["dismiss", "mounted", "providing", "sealed", "waiting_on"]
+__all__ = ["dismiss", "down", "mounted", "providing", "waiting_on"]
 
 _SETTLED = (FiberState.INACTIVE, FiberState.ACTIVE)
 
@@ -38,19 +36,6 @@ def mounted[C](ctx: Context, made: Component[C], config: C | None = None) -> Fib
     if not isinstance(fiber, Fiber):
         raise TypeError(f"{made.name}: the runtime built a {type(fiber).__name__}, not a Fiber")
     return fiber
-
-
-def sealed(ctx: Context, keys: Iterable[Key[Any, Any]], exposed: Iterable[Key[Any, Any]] = ()) -> Context:
-    """`ctx` with a realm of its own (`isolate`) for every key in `keys` but the `exposed` ones,
-    so what is used on it reads none of the outer bindings and provides beside them.
-
-    cordis isolates key by key, so a key that is not in `keys` still resolves outside: pass every
-    key the rows within could read or provide. Each call draws fresh realms."""
-    shared = {key.name for key in exposed}
-    for key in {key.name: key for key in keys}.values():
-        if key.name not in shared:
-            ctx = ctx.isolate(key)
-    return ctx
 
 
 def waiting_on(fiber: FiberLike) -> list[str]:
@@ -79,9 +64,9 @@ async def dismiss(fiber: Fiber, *, grace: float | None = None) -> None:
     if fiber.inertia is None and all(row is not fiber for row in host.rows()):
         await asyncio.sleep(0)  # just used: its insertion is queued, and goes first
     fiber.retire()
-    down = asyncio.ensure_future(_all_down(host, fiber))
+    leaving = asyncio.ensure_future(down(host, fiber))
     if grace is not None:
-        finished, _ = await asyncio.wait((down,), timeout=grace)
+        finished, _ = await asyncio.wait((leaving,), timeout=grace)
         if not finished:
             await asyncio.sleep(0)  # a transition spawned just now takes its first step
             below = _subtree(host, fiber)
@@ -91,7 +76,7 @@ async def dismiss(fiber: Fiber, *, grace: float | None = None) -> None:
             for row in below:
                 if row.state is FiberState.LOADING and row.inertia is not None:
                     row.inertia.cancel()
-    await down
+    await leaving
     for row in reversed(_subtree(host, fiber)):  # children before their parents
         removable = row.retired and row.state is FiberState.INACTIVE
         if removable and any(held is row for held in host.rows()):
@@ -107,8 +92,11 @@ def _subtree(host: HostLike, root: FiberLike) -> list[FiberLike]:
     return found
 
 
-async def _all_down(host: HostLike, root: FiberLike) -> None:
-    """Return once no row at or beneath `root` has a transition in flight."""
+async def down(host: HostLike, root: FiberLike) -> None:
+    """Return once no row at or beneath `root` has a transition in flight.
+
+    A row's inverses retire the rows it used without waiting for them, so a retired row may be
+    down while what it used is still leaving."""
     while busy := [row for row in _subtree(host, root) if _moving(row)]:
         for row in busy:
             if row.inertia is None:

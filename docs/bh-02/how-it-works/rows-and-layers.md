@@ -50,7 +50,7 @@ alone:
   call, offered in name order), depends on nothing. A tool's row restarting (the python row's, on
   `/clear`) reloads neither the loop nor any other row.
 - **`models`** (`models:catalog`) is the models there are and which one the model row names, read
-  fresh each time and depending on the loader and `host` alone. `/model` (the `switch` row) and
+  fresh each time and depending on the loader alone. `/model` (the `switch` row) and
   the status bar read it, not `model`, so a switch reloads neither.
 - **`executor`** depends on nothing, so `/clear` and `/model`, which reload the loop, keep it.
   Nothing stops a reading of the prompt part-way, so however often the loop reloads, Ctrl-C

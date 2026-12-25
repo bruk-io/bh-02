@@ -5,7 +5,7 @@ from typing import Protocol, runtime_checkable
 
 from bh_02_keys import APPROVAL, COMMANDS, FRAME, OUTPUT, RUNNER, SYSTEM, TOOLS
 from cordis import Context, Inverse, component
-from cordis_helpers import configured, require
+from cordis_helpers import configured, held, require
 from extensions_cordis_plugin.host import (
     Commands,
     Confirm,
@@ -52,11 +52,7 @@ async def process(ctx: Context, config: object) -> AsyncIterator[Inverse]:
         require(ctx[OUTPUT], Confirm, "extensions: output"),
         settings,
     )
-    await running.__aenter__()
-
-    async def leave() -> None:
-        await running.__aexit__(None, None, None)
-
+    _, leave = await held(running)
     yield leave
     yield runner.on_release(running.stopped)
     yield system.add("extensions", running.section)

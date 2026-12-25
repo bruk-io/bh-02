@@ -7,7 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from bh_02_keys import ACCESS, APPROVAL, CARRIED, RUNNER, SYSTEM, TOOLS
 from cordis import Context, Inverse, component
-from cordis_helpers import configured, require
+from cordis_helpers import configured, held, require
 from python_cordis_plugin.client import Access, Calls, PythonProcess, PythonProcessConfig, Rule, Runner
 from python_cordis_plugin.python import PYTHON, shown_call
 
@@ -87,11 +87,7 @@ async def tool(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     carried = require(ctx[CARRIED], _Keeps, "python: carried")
 
     process = PythonProcess(runner, settings, access, rule=approval, tools=tools)
-    started = await process.__aenter__()
-
-    async def leave() -> None:
-        await process.__aexit__(None, None, None)
-
+    started, leave = await held(process)
     yield leave
     yield runner.on_release(started.stopped)
     yield tools.register(PYTHON, started.call, show=shown_call)

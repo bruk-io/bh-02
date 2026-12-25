@@ -4,12 +4,10 @@ and the runner's grades) and the palette's commands."""
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
-from contextlib import AbstractAsyncContextManager
-from functools import partial
 
 from bh_02_keys import APPROVAL, COMMANDS, FRAME, INPUT, LIFECYCLE, LOADER, MODELS, OUTPUT, RUNNER, SESSION
 from cordis import Context, Inverse, component
-from cordis_helpers import configured, lost, require, while_up
+from cordis_helpers import configured, held, lost, require, while_up
 from tui_cordis_plugin import frame, render
 from tui_cordis_plugin.app import BhApp, running
 from tui_cordis_plugin.history import History, Replay, replayable
@@ -34,11 +32,6 @@ from tui_cordis_plugin.status import (
 __all__ = ["grades", "palette", "status", "ui"]
 
 
-async def _leave(entered: AbstractAsyncContextManager[object]) -> None:
-    """Leave a context manager a row entered: the row's inverse for it."""
-    await entered.__aexit__(None, None, None)
-
-
 @component(inject=(LIFECYCLE,), provide=(INPUT, OUTPUT, FRAME))
 async def ui(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     """Fills a `ui` row: `use = "tui:ui"`. Depends on its config and the host's lifecycle events
@@ -53,14 +46,14 @@ async def ui(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     replay: Replay | None = None
     used = frame.Usage()
     if settings.history:
-        kept = History(settings.history, settings.replay)
-        history = await kept.__aenter__()
-        yield partial(_leave, kept)
+        kept, leave_history = await held(History(settings.history, settings.replay))
+        yield leave_history
+        history = kept
         replay = replayable(history.recorded, settings.replay)
         used = frame.total_usage(history.recorded)  # the session's, not only this run's
     app = running(BhApp(history=history, replay=replay), headless=settings.headless)
-    shown = await app.__aenter__()
-    yield partial(_leave, app)
+    shown, leave_app = await held(app)
+    yield leave_app
     output = TuiOutput(shown.post_message, shown.bridge, shown.frame.status, used)
     yield output.usage_field()
     yield changes.add(output.lifecycle)

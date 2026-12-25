@@ -256,7 +256,7 @@ values and returns a decision.
 | `UnloadExit` | `type UnloadExit = Literal["inactive", "chain_reload"]` | — |
 | `Origin` | `type Origin = Literal["none", "iteration", "recovery"]` | **where a carried outcome came from.** §4.4's withholding clause is specific: "an **effect function** that raised is not retried against an unchanged environment" (lines 2909–2910). A `RecoveryFailed` from an *inverse* is a case the paper is silent on, and conflating the two would let one bad inverse permanently withhold re-entry from a fiber whose environment is fine — a rule with nothing behind it. The fiber keeps both the error (`outcome`) and its origin, and `inspection` reports them separately. **Declared in `model` and re-exported here** (corrected at wave 1): `model.FiberLike.origin` is typed with it and `model`'s §3.1 row is `["effects", "errors", "keys"]`, so `model` may not import `decisions`. §1.8b's row table is the single source for every row, and `cordis.decisions.Origin` still resolves. |
 | `decide_unload_exit` | `def decide_unload_exit(*, target: Target \| NoTarget, outcome: BaseException \| None, origin: Origin) -> UnloadExit` | **Algorithm 5 Lines 29–34.** `"inactive"` when `target is NoTarget`, or when an outcome of origin `"iteration"` is carried; `"chain_reload"` otherwise — **including when the only outcome is a `"recovery"` failure and the target has meanwhile returned**, which is the one case the two-argument form got wrong. There is still no third branch: under **R-G** a failure is INACTIVE plus an outcome, and it is an *iteration's* raise that withholds the chain back into reload (line 2909). `decide_refresh`'s `failed` parameter keys on the same distinction, so a recovery failure records and re-enters where an iteration failure records and does not. |
-| `Frame` | `@dataclass(frozen=True, slots=True)` `class Frame:` `uid: Uid`; `committed: View \| None`; `inject: frozendict[...]`; `is_root: bool` | one step of Algorithm 6's walk |
+| `Frame` | `@dataclass(frozen=True, slots=True)` `class Frame:` `uid: Uid`; `committed: View \| None`; `inject: frozendict[...]`; `is_root: bool`; `same_realm: bool = True` | one step of Algorithm 6's walk. `same_realm` says the frame's fiber resolves the accessed key to the realm the accessing context does (§2.6) |
 | `resolve_access` | `def resolve_access(frames: Iterable[Frame], key: Key[V, Any], /) -> Impl[V]` | **Algorithm 6 Lines 3–7** as a pure walk over an already-materialized chain. Returns the `Impl` (the caller reads `.value`, applying the key's `view` if it declares one — OD-5), so the read goes *through* the shared record, per **R-C**. Raises `InactiveAccess` (Line 5) or `UndeclaredAccess` (Line 6); never returns a sentinel (line 3330: the proxy "enforces the coeffect specification `d` at the point of use", in contrast to `ctx.get`, which "never fails"). Both name the frame by **uid**, which `Context.__getitem__` resolves to a fiber when it re-raises (§1.10a). **A chain that runs out with no root frame raises `UndeclaredAccess`** (settled at wave 3, on a point the design and Algorithm 6 are both silent about: the printed `repeat` terminates at Line 6, so the case is unreachable there, but a pure function over an `Iterable[Frame]` can be handed any chain). "The walk found no declaration" is the answer Line 6 gives, a sentinel is ruled out by line 3330, and the error names the last frame reached. |
 
 ### 1.8 `cordis.calculus` — the rules as a pure, per-step relation (§4.2, §4.3)
@@ -409,6 +409,8 @@ class Context:
 
     # -- derived contexts (Definition 23; Definitions 25, 27) -------------------
     def isolate(self, key: Key[Any, Any], realm: Realm | None = None, /) -> Context: ...
+    # `isolate` of every key but the exposed ones, keys nothing has named yet among them (§2.6).
+    def seal(self, expose: Iterable[Key[Any, Any]] = (), /) -> Context: ...
     def intercept[M](self, key: Key[Any, M], metadata: M, /) -> Context: ...
 
     # -- instantiation (Algorithm 4) -------------------------------------------
@@ -1513,6 +1515,22 @@ to the root declares this key", not "the accessing fiber did not declare it". It
 `fiber.committed`, **never** the live store — that is what keeps a dependency readable to a
 component whose own teardown was triggered by that dependency going away (line 3332), and it is
 why Line 28 of `unload` discards the view only after every inverse has run.
+
+**A frame of another realm is climbed past (a ruling: the printed algorithm has no realm test).**
+An ancestor's committed view and declaration were resolved at the ancestor's own `ρ`. Where the
+accessing context resolves `k` to a different realm, they are not `k` there (Definition 24), so
+`Frame.same_realm` is false and Lines 4 and 5 are skipped for that frame. As printed, the walk
+would hand an isolated subtree, through its ancestors, exactly the bindings the isolation was
+drawn against, to a component that declares nothing. The accessor's **own** frame is never tested:
+its view is what it was loaded with, and it reads it through its teardown even after a revision
+has moved its realm (Theorem 70).
+
+**`Context.seal(expose)` is `ρ` on the complement of `expose`.** `isolate` moves one key, and `K`
+is open, so "every key but these" cannot be written as calls to it. A sealed context holds, in
+place of a table, the exposed set and the realms it has drawn: a key that is not exposed, and that
+no nearer `isolate` names, resolves to a realm of that seal's own, drawn at first use and kept. It
+is derived like `isolate` (no inverse, no `notify`), and it is wiring isolation, not the sandbox of
+§6.3: `ctx.host` and `ctx.fiber.parent` are still there.
 
 **The error path is a ruling the paper does not make.** `ctx[key]` is called from inside a running
 `apply`, so an `InactiveAccess` or `UndeclaredAccess` is indistinguishable, from `execute`'s point

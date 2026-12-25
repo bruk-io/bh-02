@@ -1,4 +1,4 @@
-"""Rows a host or a row puts up and takes down: published values, sealed subtrees, dismissal."""
+"""Rows a host or a row puts up and takes down: published values and dismissal."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -6,18 +6,9 @@ from collections.abc import AsyncIterator
 import pytest
 
 from cordis import Component, Context, Fiber, FiberState, Inverse, Key, Runtime, component
-from cordis_helpers import dismiss, mounted, providing, sealed, waiting_on
+from cordis_helpers import dismiss, mounted, providing, waiting_on
 
 DB: Key[str] = Key("db")
-OUT: Key[list[str]] = Key("out")
-
-
-def _reader(seen: list[str | None]) -> Component[None]:
-    @component()
-    def reader(ctx: Context, config: None) -> None:
-        seen.append(ctx.get(DB))
-
-    return reader
 
 
 async def test_a_value_a_host_provides_is_there_for_the_rows_that_want_it() -> None:
@@ -34,20 +25,6 @@ async def test_a_value_a_host_provides_is_there_for_the_rows_that_want_it() -> N
     mounted(rt.root, providing(DB, "postgres"))
     await rt.settle()
     assert seen == ["postgres"] and waiting_on(row) == []
-
-
-async def test_a_sealed_context_reads_none_of_the_keys_outside_but_the_exposed_ones() -> None:
-    seen: list[str | None] = []
-    rt = Runtime()
-    mounted(rt.root, providing(DB, "outer"))
-    mounted(rt.root, providing(OUT, []))
-    await rt.settle()
-    inside = sealed(rt.root, (DB, OUT), exposed=(OUT,))
-    await mounted(inside, _reader(seen))
-    assert seen == [None] and inside.get(OUT) == []
-    mounted(inside, providing(DB, "inner"))  # beside the outer provider, not against it
-    await rt.settle()
-    assert inside.get(DB) == "inner" and rt.root.get(DB) == "outer"
 
 
 async def test_dismiss_takes_a_row_and_everything_it_used_out_of_the_registry() -> None:

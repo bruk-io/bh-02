@@ -33,14 +33,15 @@ nothing else; this package is patterns built on them, with no domain in them.
   (`plugin:component` through the `cordis.plugins` entry points, or `module:attribute`), as the
   `Resolver` `cordis.loader` asks its host for.
 
-- **`providing(key, value)`**, **`mounted(ctx, component)`**, **`sealed(ctx, keys, exposed)`**,
-  **`waiting_on(fiber)`** and **`dismiss(fiber, grace=None)`**: rows a host or a row puts up
-  and takes down itself. `providing` is how a host publishes what it holds (its loader, its
-  lifecycle hooks). `mounted` is `ctx.use` typed as the `Fiber` it builds. `sealed` gives every
-  key but the exposed ones a realm of its own, so a subtree reads none of the outer bindings;
-  cordis isolates key by key, so the caller names every key. `dismiss` retires a row and
-  everything it used and takes them out of the registry (O-Retire alone leaves their claims
-  standing); with `grace` it cancels a setup that never returns.
+- **`held(manager)`**: for a row that holds an async context manager for as long as it is up. It
+  enters it and hands back what it gave with the inverse that leaves it, which the row yields.
+- **`providing(key, value)`**, **`mounted(ctx, component)`**, **`waiting_on(fiber)`** and
+  **`dismiss(fiber, grace=None)`**: rows a host or a row puts up and takes down itself.
+  `providing` is how a host publishes what it holds (its loader, its lifecycle hooks). `mounted`
+  is `ctx.use` typed as the `Fiber` it builds. `dismiss` retires a row and everything it used and
+  takes them out of the registry (O-Retire alone leaves their claims standing); with `grace` it
+  cancels a setup that never returns. A subtree that must read none of the outer bindings is
+  cordis's own `ctx.seal(expose)`.
 - **`Watched`**, **`LifecycleEvent`** and **`lost(ctx)`**: a `Runtime` that says what each row
   does (`reload`, `bind`, `active`, `unloading`, `unbind`, `inactive`, `failed`,
   `failed-inactive`, `teardown-error`, `cancelled`, `work-failed`, `observe-failed`) to the
@@ -48,7 +49,8 @@ nothing else; this package is patterns built on them, with no domain in them.
   reading it. `lost(ctx)` is what a row passes `while_up` as `failed`.
 - **`Composition(runtime, layers, overrides)`**: layer files reconciled through
   `cordis.loader`, with what a program that runs from them needs: `entries`, `rows`, `status`,
-  `explain`, `restart`, `reload`, `settle`, `watch` and `unsatisfiable`. `settle` waits for a
+  `explain`, `restart`, `reload`, `settle`, `watch` and `unsatisfiable`. Rows restarted together
+  are all down, with every row they used, before any comes back. `settle` waits for a
   change still being issued and then for the rows: `Runtime.settle` alone can return between a
   restart taking a row down and putting it back. It is the value a host publishes
   as its `loader`. A `use` that names no component is a row that fails (`unresolved: ...`), not

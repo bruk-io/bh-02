@@ -1,4 +1,8 @@
-"""Work a row owns: run for as long as the row is up, and queued by code in another row's task.
+"""Work a row owns: run or held for as long as the row is up, and queued by code in another
+row's task.
+
+A row that holds an async context manager for as long as it is up enters it with `held` and
+yields the inverse that leaves it.
 
 cordis owns no task a component starts, so a row that keeps one running yields its stop:
 `while_up(work, failed)` starts `work` and returns that inverse.
@@ -13,12 +17,24 @@ tell the person, and is awaited) and the next still runs.
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import AbstractAsyncContextManager
 from functools import partial
 from typing import Any
 
-__all__ = ["Job", "perform", "while_up"]
+__all__ = ["Job", "held", "perform", "while_up"]
 
 type Job = Callable[[], Awaitable[None]]
+
+
+async def held[T](manager: AbstractAsyncContextManager[T]) -> tuple[T, Callable[[], Awaitable[None]]]:
+    """Enter `manager` for a row that holds it for as long as it is up: what entering gave, and
+    the inverse that leaves it, which the row yields at once. The leave is told of no error."""
+    entered = await manager.__aenter__()
+
+    async def leave() -> None:
+        await manager.__aexit__(None, None, None)
+
+    return entered, leave
 
 
 def while_up(

@@ -41,6 +41,8 @@ exclude = [
     "cordis_helpers.jobs:_ended",
     # the one read of a layer file; parsing and composing it are pure
     "cordis_helpers.layers:read_layer",
+    # the one look at a layer file for the watch: its modification time, or that it cannot be read
+    "cordis_helpers.hosting:_modified",
 ]
 
 [tool.pypeeker.over-exposed-module-symbol]

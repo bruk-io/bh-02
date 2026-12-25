@@ -81,6 +81,11 @@ a key outside `dom(ρ)` resolves to its own; `ctx.isolate(key, realm)` derives a
 that key resolves elsewhere, so a subtree's binding shadows the host's for its own consumers and
 nobody else's. Two keys sharing a realm share one binding. Provision disjointness is per
 `(key, realm)` **pair**, so two realms can provide one key independently.
+`ctx.seal(expose)` isolates every key but the exposed ones, keys nothing has named yet among
+them: what is used on it reads none of the outer bindings, by `ctx[k]` or `ctx.get(k)`, and
+provides beside them. Algorithm 6 climbs to an ancestor's binding only where the ancestor
+resolves the key to the accessing context's realm (`DESIGN.md` §2.6). It is how a composition is
+wired, not a sandbox: `ctx.host` and `ctx.fiber.parent` are still reachable.
 
 **Binding** (`Impl`, Table 2) — one record per binding, held by reference in the store slot and
 in every dependent's `committed` view (R-C), so a dependent reads the provider's value *through*
@@ -106,7 +111,7 @@ real.
 
 **Context** (`Context`, Algorithms 2/4/6) — a fiber's view. `ctx[key]` resolves through the frame
 chain, `ctx.get(key)` never fails, `ctx.set` provides, `ctx.use` instantiates a child,
-`ctx.isolate`/`ctx.intercept` derive. A derived context **overlays** its parent's realm,
+`ctx.isolate`/`ctx.seal`/`ctx.intercept` derive. A derived context **overlays** its parent's realm,
 delimiter and metadata tables rather than copying them, so a realm or tag written on an ancestor
 after a child was derived is visible from that child (eq. 64) — which is what Algorithm 7's
 delimiter mechanism rests on. The store is shared: a `set` on a derived context is visible

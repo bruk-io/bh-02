@@ -1001,12 +1001,14 @@ def _frame(
     committed: View | None = None,
     inject: tuple[Key[Any, Any], ...] = (),
     is_root: bool = False,
+    same_realm: bool = True,
 ) -> Frame:
     return Frame(
         uid=uid,
         committed=committed,
         inject=frozendict({key: None for key in inject}),
         is_root=is_root,
+        same_realm=same_realm,
     )
 
 
@@ -1062,6 +1064,27 @@ def test_resolve_access() -> None:
     nearer = _impl(DB, "nearer", provider)
     shadowing = [_frame(1, committed=_view((DB, nearer))), _frame(2, committed=_view((DB, db)))]
     assert resolve_access(shadowing, DB) is nearer
+
+
+def test_resolve_access_passes_over_a_frame_of_another_realm() -> None:
+    """Definition 24: what an ancestor committed or declared at its own realm is not the key the
+    accessor resolves, so neither Line 4 nor Line 5 answers there and the walk climbs on. The
+    root still ends it."""
+    host = FakeHost()
+    provider = _row(host, provide=(DB,))
+    outer, inner = _impl(DB, "outer", provider), _impl(DB, "inner", provider)
+    elsewhere = _frame(2, committed=_view((DB, outer)), inject=(DB,), same_realm=False)
+
+    with pytest.raises(UndeclaredAccess):
+        resolve_access([_frame(1), elsewhere, _frame(3, is_root=True)], DB)
+    declaring = _frame(2, inject=(DB,), same_realm=False)  # Line 5 is skipped as well
+    with pytest.raises(UndeclaredAccess):
+        resolve_access([_frame(1), declaring, _frame(3, is_root=True)], DB)
+    with pytest.raises(UndeclaredAccess) as at_root:
+        resolve_access([_frame(1), _frame(2, inject=(DB,), is_root=True, same_realm=False)], DB)
+    assert at_root.value.fiber == 2
+    beyond = _frame(3, committed=_view((DB, inner)), is_root=True)
+    assert resolve_access([_frame(1), elsewhere, beyond], DB) is inner
 
 
 def test_resolve_access_on_an_exhausted_chain() -> None:

@@ -1,10 +1,12 @@
 """A row's job queue: run one at a time, a failure reported, and the work its own to cancel."""
 
 import asyncio
-from collections.abc import Iterator
+import contextlib
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 from cordis import Context, Fiber, Inverse, Key, Runtime, component
-from cordis_helpers import Job, perform, while_up
+from cordis_helpers import Job, held, perform, while_up
 
 JOBS: Key[asyncio.Queue[Job]] = Key("jobs")
 
@@ -167,3 +169,27 @@ async def test_the_stop_returns_once_the_work_has_cleaned_up() -> None:
     await stop()
     assert happened == ["cleaned up"] and lost == []
     await stop()  # idempotent
+
+
+async def test_a_row_holds_a_context_manager_for_as_long_as_it_is_up() -> None:
+    said: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def manager() -> AsyncIterator[str]:
+        said.append("entered")
+        yield "what it gave"
+        said.append("left")
+
+    @component()
+    async def holding(ctx: Context, config: None) -> AsyncIterator[Inverse]:
+        given, leave = await held(manager())
+        yield leave
+        said.append(given)
+
+    rt = Runtime()
+    row: Any = rt.root.use(holding)
+    await rt.settle()
+    assert said == ["entered", "what it gave"]
+    row.retire()
+    await row
+    assert said == ["entered", "what it gave", "left"]
