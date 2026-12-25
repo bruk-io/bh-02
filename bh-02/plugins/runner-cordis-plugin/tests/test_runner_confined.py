@@ -1225,6 +1225,11 @@ async def test_a_linux_jail_ends_when_the_host_replaces_or_removes_a_secret_it_h
                 *map(str, (secret, absent, seen)),
             ]
 
+        # the jail before may have got one write in before its tripwire ended it (the module
+        # docstring's window): what it left says nothing about this jail
+        seen.unlink(missing_ok=True)
+        if absent.is_file():
+            absent.unlink()
         return await one.start(argv, cwd=str(project))
 
     started = await jailed()
@@ -1368,7 +1373,9 @@ async def test_a_linux_jail_ends_when_the_host_renames_over_a_write_deny_and_a_n
 
     async def jailed() -> Any:
         def argv(endpoint: str) -> list[str]:
-            return [sys.executable, "-I", "-c", _LISTEN_THEN_APPEND, endpoint, str(config)]
+            # relative to `cwd`: an absolute path on the command line has its directory bound to be
+            # read (`readable_roots`), here `.git`, and no write would reach the file, held or not
+            return [sys.executable, "-I", "-c", _LISTEN_THEN_APPEND, endpoint, ".git/config"]
 
         return await BrigJail(BrigConfig(), Host()).start(argv, cwd=str(project))
 
@@ -1383,10 +1390,14 @@ async def test_a_linux_jail_ends_when_the_host_renames_over_a_write_deny_and_a_n
         assert str(config) in started.ended()
     finally:
         await started.stop()
+    # the first jail may have got one line in before its tripwire ended it (the module docstring's
+    # window), so the second is held to what the file says as it starts
+    before = config.read_text()
+    assert "Pat" in before
     started = await jailed()
     try:
         await asyncio.sleep(0.5)
-        assert "planted" not in config.read_text() and "Pat" in config.read_text()  # held again
+        assert config.read_text() == before and started.ended() == ""  # held again
     finally:
         await started.stop()
 
