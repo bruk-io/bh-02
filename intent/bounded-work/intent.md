@@ -51,8 +51,9 @@ a child ends."
 The first line is what the owner said yes to. The rest come from the direction DRAFT-0006 records
 the owner as having liked, "to be decided properly here".
 
-- Reaching a limit does not by itself throw away nearly-done work: the person is asked first.
-- A child's report reaches the parent only through `agent_wait`, which keeps its "not
+- At the reply, python input or background sub-agent limit above, the person is asked before the
+  work is stopped, when there is one to ask.
+- A background child's report reaches the parent only through `agent_wait`, which keeps its "not
   instructions" framing.
 - Telling the parent that a child ended starts no parent turn of its own.
 - The system prompt stays fixed.
@@ -112,3 +113,9 @@ and last tool. The owner's answer did not mention it. Recommendation: include it
 ### Q11: How does this meet TASK-0086's deferred sub-agent work (tmux panes, project guidance)?
 
 Recommendation: leave that work out of this intent.
+
+### Q12: Is the parent told when a foreground child ends?
+
+"When a child ends, the parent is told once" says "a child". A foreground `agent` call already
+returns the child's report to the parent. Recommendation: no, the message through asides is for
+background children only.
