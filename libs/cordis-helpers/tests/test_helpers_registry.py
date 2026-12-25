@@ -1,6 +1,7 @@
 """The two helpers on their own, and once as rows on a runtime."""
 
 from collections.abc import Callable, Iterator
+from itertools import permutations
 
 import pytest
 
@@ -38,6 +39,28 @@ def test_what_a_registry_reads_does_not_say_which_row_registered_first() -> None
     remove_b()  # a row that restarts registers again, last
     one.register("b", 2)
     assert list(one) == list(other)
+
+
+def test_registrations_revert_in_any_order_and_read_by_what_is_held() -> None:
+    """Definition 44 and Theorem 43 over the shipped brokers: in every order of adding and of
+    withdrawing, what is read is a function of the entries held, not of how they came or went.
+    `Hooks` has no order over callables, so it is read as the set its readers sort."""
+    names = ("a", "b", "c")
+    for added in permutations(names):
+        for removed in permutations(names):
+            registry: Registry[str] = Registry()
+            hooks: Hooks[str] = Hooks()
+            undo = {name: (registry.register(name, name.upper()), hooks.add(name)) for name in added}
+            held = set(names)
+            for name in removed:
+                unregister, unhook = undo[name]
+                unregister()
+                unhook()
+                held.discard(name)
+                assert list(registry) == [(left, left.upper()) for left in sorted(held)]
+                assert registry.names == sorted(held)
+                assert registry.values == [left.upper() for left in sorted(held)]
+                assert sorted(hooks) == sorted(held)
 
 
 def test_two_entries_cannot_share_a_name_and_the_message_says_what_they_are() -> None:

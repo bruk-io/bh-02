@@ -3150,6 +3150,64 @@ async def test_a_reload_waits_for_the_old_child_and_takes_its_grandchildren_firs
     assert sorted(r.name for r in runtime.rows()) == ["child", "grandchild", "parent", "second"]
 
 
+async def test_a_reload_waits_for_a_provision_beneath_a_child_that_claims_nothing(
+    runtime: Runtime, log: list[str]
+) -> None:
+    """The child itself declares no provision, so what holds the creator is its grandchild's
+    claim: the new episode instantiates that component again, and O-Insert refuses it until the
+    old row is gone (Lemma 62(2))."""
+    source: Key[int] = Key("source")
+    deeper: Key[int] = Key("deeper")
+    gate = asyncio.Event()
+
+    @component(provide=(deeper,))
+    def grandchild(ctx: Any, config: int) -> None:
+        ctx.set(deeper, config)
+
+    @component()
+    def child(ctx: Any, config: int) -> Iterator[Inverse]:
+        ctx.use(grandchild, config)
+
+        async def slowly() -> None:
+            await gate.wait()
+            log.append("child reverted")
+
+        yield slowly
+
+    @component(inject=(source,))
+    def parent(ctx: Any, config: None) -> None:
+        log.append("parent began")
+        ctx.use(child, ctx[source])
+
+    @component(provide=(source,))
+    def first(ctx: Any, config: None) -> None:
+        ctx.set(source, 1)
+
+    @component(provide=(source,))
+    def second(ctx: Any, config: None) -> None:
+        ctx.set(source, 2)
+
+    provider = runtime.root.use(first)
+    top = runtime.root.use(parent)
+    await quiesce(runtime)
+    assert runtime.root.get(deeper) == 1
+    assert isinstance(provider, Fiber)
+    provider.retire()
+    await provider
+    runtime.remove(provider)
+    runtime.root.use(second)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert log == ["parent began"]  # waiting on the child, for its grandchild's claim
+    gate.set()
+    await quiesce(runtime)
+
+    assert log == ["parent began", "child reverted", "parent began"]
+    assert [fiber.outcome for fiber in runtime.rows()] == [None] * 4
+    assert top.outcome is None
+    assert runtime.root.get(deeper) == 2
+
+
 async def test_a_retired_child_that_claims_nothing_and_never_starts_does_not_hold_up_a_reload(
     runtime: Runtime,
 ) -> None:

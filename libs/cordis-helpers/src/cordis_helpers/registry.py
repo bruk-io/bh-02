@@ -14,6 +14,12 @@ same in either order:
   do not: the second is refused, whichever row it was, as a second provider of a key is.
 - `Hooks` iterates in the order added, there being no order over callables, so that part is its
   readers': a reader that makes anything of what the hooks say sorts it.
+
+**An entry must tolerate its owner's teardown.** The broker counts no requests in flight and drains
+none: an entry a consumer took before its remover ran can still be running, or be called, while the
+row that registered it unloads (section 6.2's rolling update unloads a provider only once nothing
+is in flight). So a callable registered here answers or raises properly after its row's inverses
+have run, or its row waits for its own calls in an inverse.
 """
 
 from collections.abc import Callable, Iterator

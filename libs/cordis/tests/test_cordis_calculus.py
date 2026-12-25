@@ -483,6 +483,11 @@ def test_forward_steps_are_guarded() -> None:
     assert not applicable(turned, Step("L-Finish", 1))
     assert applicable(turned, Step("L-Divert", 1))
 
+    # The same guard at the last iteration, where L-Finish would otherwise be offered.
+    late = _apply(stepped, Step("O-Retire", 1))
+    assert not applicable(late, Step("L-Finish", 1))
+    assert applicable(late, Step("L-Divert", 1))
+
     # The unit iterator finishes: `ℑΓ` contains it, and a component with no stages is it.
     unit = _apply(_state({1: _row()}), Step("L-Begin", 1))
     assert unit.fibers[1].remaining == ()
@@ -1295,6 +1300,55 @@ def test_unloading_one_operator_leaves_the_others_contribution() -> None:
     for step in (Step("O-Retire", 2), Step("L-Leave", 2), Step("L-Unload", 2)):
         walked = _apply(walked, step)
     assert held(walked) == frozenset({"three"})
+
+
+STACK: Key[tuple[str, ...]] = Key("stack")
+
+
+def _pushed(stack: tuple[str, ...], entry: str, /) -> tuple[str, ...]:
+    return (*stack, entry)
+
+
+def _popped(stack: tuple[str, ...], entry: str, /) -> tuple[str, ...]:
+    """The inverse of a push **where it was applied**: it takes its own entry off the top, and
+    does nothing to a stack whose top is another's."""
+    return stack[:-1] if stack[-1:] == (entry,) else stack
+
+
+PUSH = Invertible(forward=_pushed, backward=_popped)
+
+
+def test_l_unload_applies_the_accumulator_newest_first() -> None:
+    """Theorem 16 and Definition 18 in the oracle: two inverses that do not commute, so the
+    order L-Unload applies them in is read off the value and not off the tuple's layout."""
+    holds = Spec(provide=frozenset({STACK}), apply=(Stage("provide", key=STACK, value=()),))
+    pushes = Spec(
+        inject=frozendict({STACK: None}),
+        apply=(
+            Stage("operate", key=STACK, value="a", op=PUSH),
+            Stage("operate", key=STACK, value="b", op=PUSH),
+        ),
+    )
+
+    def held(state: State, /) -> object:
+        return state.fibers[1].table[STACK.own_realm].value
+
+    walked = _state({})
+    for step in (
+        Step("O-Insert", 1, insert=holds),
+        Step("L-Begin", 1),
+        Step("L-Finish", 1),
+        Step("O-Insert", 2, insert=pushes),
+        Step("L-Begin", 2),
+        Step("L-Iter", 2),
+        Step("L-Finish", 2),
+    ):
+        walked = _apply(walked, step)
+    assert held(walked) == ("a", "b")
+
+    for step in (Step("O-Retire", 2), Step("L-Leave", 2), Step("L-Unload", 2)):
+        walked = _apply(walked, step)
+    assert held(walked) == ()
 
 
 def test_a_forward_iteration_of_an_inverse_form_writes_nothing() -> None:

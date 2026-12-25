@@ -40,7 +40,7 @@ import weakref
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from libs.cordis.tests.conftest import (
@@ -341,7 +341,7 @@ async def read_tagged(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
 class _Union:
     """`(ℳ_k, ⊕_k, ε_k)` for a set of restrictions: nothing merged on is ever dropped."""
 
-    empty: frozenset[str] = frozenset()
+    empty: Iterable[str] = frozenset()
 
     def merge(self, left: Iterable[str], right: Iterable[str], /) -> frozenset[str]:
         """`⊕_k`, the union. An entry writes its metadata as whatever iterable it parsed."""
@@ -2893,7 +2893,7 @@ async def test_a_use_refused_at_its_insert_is_released(
             del fibers
             await reapply(runtime, loader, tree())
         else:
-            fibers = [runtime.root.use(provide_db, Spec("u", ledger)) for _ in range(2)]
+            fibers = [cast(Fiber, runtime.root.use(provide_db, Spec("u", ledger))) for _ in range(2)]
             for _ in range(TURNS):  # `idle()` would raise the refusal, which is not the subject
                 await asyncio.sleep(0)
             await runtime.settle()
