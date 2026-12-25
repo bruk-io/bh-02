@@ -74,8 +74,17 @@ _NO_VENV = "there is no .venv at the project's root, so inputs run on bh-02's ow
 
 
 def _without_interpreter(text: str) -> str:
-    """`text` without what each start's first input is told of its interpreter."""
-    return text.replace(f"({_NO_VENV})\n", "").replace(f"({_NO_VENV}. ", "(")
+    """`text` without what each start's first input is told of its interpreter: alone, or first,
+    between or last among an opening's others."""
+    alone = text.replace(f"({_NO_VENV})\n", "")
+    return alone.replace(f"{_NO_VENV}. ", "").replace(f". {_NO_VENV})", ")")
+
+
+class _Process(PythonProcess):
+    """The process under test, its outputs without that line, so each test compares the rest."""
+
+    async def run(self, code: str) -> str:
+        return _without_interpreter(await super().run(code))
 
 
 def _shown() -> str:
@@ -478,7 +487,7 @@ def _python(jail: BrigJail | Runner, config: PythonProcessConfig) -> PythonProce
     """The python tool's process over `jail`, as the python row builds it: started by a runner,
     its inputs confined as the approval rule says of that runner."""
     runner = jail if isinstance(jail, Runner) else Runner(jail)
-    return PythonProcess(runner, config, rule=Approval(runner))
+    return _Process(runner, config, rule=Approval(runner))
 
 
 async def test_on_linux_release_frees_the_jail_s_placeholder_until_the_next_input(
@@ -804,7 +813,7 @@ async def test_on_linux_the_person_s_startup_file_runs_in_a_jail_that_has_no_hom
     (project / ".bh-02" / "startup.py").write_text("TOOLS = 2\n")
     async with _python(BrigJail(BrigConfig(), _Host()), PythonProcessConfig(root=str(project))) as process:
         out = await process.run(f"import os\nprint(os.path.exists({str(person)!r}))\nshow(TOOLS)")
-    assert _without_interpreter(out).startswith(
+    assert out.startswith(
         f"({person} ran first: functions show(x). {person} findings: show D103, example, no-untyped-def. "
         ".bh-02/startup.py ran next: no public functions)\n"
     ), out
@@ -832,9 +841,9 @@ async def test_on_linux_a_startup_file_s_functions_are_listed_by_signature_from_
     )
     async with _python(BrigJail(BrigConfig(), _Host()), PythonProcessConfig(root=str(project))) as process:
         out = await process.run("show(run('ls'))")
-    assert _without_interpreter(out) == (
+    assert out == (
         f"({person} ran first: functions show(x). {person} findings: show D103, example, no-untyped-def. "
-        ".bh-02/startup.py ran next: functions run(cmd, *, quiet=True). "
+        ".bh-02/startup.py ran next: functions run(cmd, *, quiet=...). "
         ".bh-02/startup.py findings: run D103, example, no-untyped-def; "
         "elsewhere in the file: no-untyped-def)\n'<ls>'"
     ), out
@@ -904,9 +913,9 @@ async def test_on_linux_the_checks_run_in_the_jail_on_a_file_with_findings_and_o
             "types.stdout.count('[no-untyped-def]'))\n"
             "show(1)"
         )
-    assert _without_interpreter(out) == (
-        f"({person} ran first: functions show(x: int) -> str. "
-        ".bh-02/startup.py ran next: functions run(cmd), go(x: int) -> str, fine() -> None. "
+    assert out == (
+        f"({person} ran first: functions show(x). "
+        ".bh-02/startup.py ran next: functions run(cmd), go(x), fine(). "
         ".bh-02/startup.py findings: run D415, example, no-untyped-def; go doctest, return-value; "
         "elsewhere in the file: import-not-found)\n"
         "(namespace: + os (module), subprocess (module), sys (module),"
@@ -991,7 +1000,7 @@ async def test_a_session_run_from_home_can_t_choose_what_a_later_session_reads_a
     ]
     jail = BrigJail(BrigConfig(), _Host(trusted=trusted))
     async with _python(jail, PythonProcessConfig(root=str(home))) as process:  # session A, from home
-        said = [_without_interpreter(await process.run(code)) for code in inputs]
+        said = [await process.run(code) for code in inputs]
     assert said[0].startswith(f"({person} ran first: no public functions)\n"), said[0]
     assert [s.rsplit("\n", 1)[-1] for s in said] == ["DENIED"] * len(inputs), said
     with contextlib.suppress(FileNotFoundError):
@@ -1004,7 +1013,7 @@ async def test_a_session_run_from_home_can_t_choose_what_a_later_session_reads_a
         BrigJail(BrigConfig(), _Host(trusted=trusted)), PythonProcessConfig(root=str(project))
     ) as process:
         seen = await process.run(f"import linecache\n''.join(linecache.getlines({str(person)!r})), MARK")
-    assert _without_interpreter(seen) == (
+    assert seen == (
         f"({person} ran first: no public functions)\n(namespace: + linecache (module))\n('MARK = 1\\n', 1)"
     ), seen
     assert "STAND-IN" not in seen

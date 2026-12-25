@@ -109,6 +109,50 @@ def test_markdown_ish_prose() -> None:
     assert "snake" not in "".join(styles)  # underscores and a lone `*` are left alone
 
 
+def test_a_table_s_columns_line_up_under_a_bold_header_with_a_rule_for_its_dashes() -> None:
+    text = "before\n| name | n |\n|------|--:|\n| **a** | 1 |\n| longer one | 200 |\nafter"
+    shown = render.markdown(text)
+    assert shown.plain.split("\n") == [
+        "before",
+        "name       │   n",
+        "───────────┼────",
+        "a          │   1",
+        "longer one │ 200",
+        "after",
+    ]
+    styles = _styles(shown)
+    assert styles["name"] == "bold" and styles["a"] == "bold"
+
+
+def test_a_table_takes_centring_escaped_pipes_wide_characters_and_ragged_rows() -> None:
+    text = "| x | yyyyy |\n| :-: | --- |\n| a\\|b |\n| 漢 | c | extra |"
+    assert render.markdown(text).plain.split("\n") == [
+        " x  │ yyyyy │",
+        "────┼───────┼──────",
+        "a|b │       │",
+        "漢  │ c     │ extra",
+    ]
+
+
+def test_pipes_with_no_dash_row_or_inside_a_fence_are_left_as_they_came() -> None:
+    assert render.markdown("| a | b |\n| c | d |").plain == "| a | b |\n| c | d |"
+    assert render.markdown("```\n| a |\n|---|\n```").plain == "| a |\n|---|"
+
+
+def test_a_piece_is_not_settled_inside_a_table() -> None:
+    table = "| a |\n|---|\n| 1 |\n| 2 |\n"
+    assert render.settle_point("intro\n" + table, 2, 1000) == 6  # what is before it settles
+    assert render.settle_point(table, 2, 1000) == 0  # it may still grow
+    assert render.settle_point(table + "|", 2, 1000) == 0  # the next row, part come
+    assert render.settle_point(table + "\nafter", 2, 1000) == len(table)  # it has ended: whole
+    assert render.settle_point(table + "done", 2, 1000) == len(table)
+
+
+def test_a_table_too_long_to_hold_open_is_cut_like_any_text() -> None:
+    table = "| a |\n|---|\n" + "| 1 |\n" * 100
+    assert render.settle_point(table, 2, 50) == len("| a |\n|---|\n")
+
+
 def test_a_fenced_block_is_highlighted_and_its_fences_hidden() -> None:
     shown = render.markdown("look:\n```python\nimport os\n```\ndone")
     assert shown.plain == "look:\nimport os\ndone"

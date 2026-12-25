@@ -129,7 +129,8 @@ async def test_with_no_venv_inputs_run_on_bh_02_s_interpreter_and_the_project_ge
     (project / "module.py").write_text("VALUE = 'module'\n")
     async with _process(mechanism, project) as process:
         first = await process.run("import sys\nsys.executable")
-        assert _NONE in first and repr(sys.executable) in first, first
+        told = f"({_NONE})\n(namespace: + sys (module))\n{sys.executable!r}"  # first, on a line of its own
+        assert first == told, first
         second = await process.run("import module")
         assert _NONE not in second and "ModuleNotFoundError" in second, second  # the path is as it was
         await process.stopped()

@@ -375,6 +375,7 @@ allow = [
     "bh_02.testing:delegating_provider",
     # registered by decorator or by [project.scripts], never called by name
     "bh_02.cli:sessions_command", "bh_02.cli:watch_command", "bh_02.cli:trajectory_command",
+    "bh_02.cli:graph_command",
     "bh_02.cli:check_examples_command",
     "models_cordis_plugin.claude_code.detach:main",
     # the documentation site's MkDocs hook: MkDocs calls these by name (mkdocs.yml `hooks`)
