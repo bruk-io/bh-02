@@ -23,12 +23,23 @@ import dataclasses
 from typing import Any
 
 import pytest
-from libs.cordis.tests.conftest import CACHE, COUNTER, DB, LOG, PORT, FakeContext, FakeFiber, FakeHost
+from libs.cordis.tests.conftest import (
+    CACHE,
+    COUNTER,
+    DB,
+    IDS,
+    LOG,
+    PORT,
+    FakeContext,
+    FakeFiber,
+    FakeHost,
+)
 
 from cordis import Component, FiberState, Impl, Key, KeyEq
 from cordis.calculus import (
     NINE,
     EqLookup,
+    Invertible,
     Root,
     Row,
     Rule,
@@ -1236,6 +1247,108 @@ def test_every_stage_kind_threads_through_a_step() -> None:
     landed = _apply(opaque, Step("L-Finish", 1))
     assert landed.fibers[1].accumulator == ()
     assert landed.fibers[1].table == frozendict()
+
+
+# --- eq. 31 and Definition 56: operations, and what a forward iteration may be ----------------
+
+
+def _added(table: frozenset[str], entry: str, /) -> frozenset[str]:
+    return table | {entry}
+
+
+def _dropped(table: frozenset[str], entry: str, /) -> frozenset[str]:
+    return table - {entry}
+
+
+TAG = Invertible(forward=_added, backward=_dropped)
+"""A table registration, Definition 46's own example of a commutative operation."""
+
+
+def test_unloading_one_operator_leaves_the_others_contribution() -> None:
+    """Theorem 68 over operations (eq. 31, Definition 46): two consumers of one commutative key
+    each add an entry of their own, and unloading either withdraws that entry alone, though the
+    other was added after it. A constant write cannot say this: its inverse writes back the
+    value from before, the other fiber's entry gone with it."""
+    holds = Spec(provide=frozenset({IDS}), apply=(Stage("provide", key=IDS, value=frozenset()),))
+
+    def tagging(tag: str, /) -> Spec:
+        return Spec(inject=frozendict({IDS: None}), apply=(Stage("operate", key=IDS, value=tag, op=TAG),))
+
+    def held(state: State, /) -> object:
+        return state.fibers[1].table[IDS.own_realm].value
+
+    walked = _state({})
+    for step in (
+        Step("O-Insert", 1, insert=holds),
+        Step("L-Begin", 1),
+        Step("L-Finish", 1),
+        Step("O-Insert", 2, insert=tagging("two")),
+        Step("O-Insert", 3, insert=tagging("three")),
+        Step("L-Begin", 2),
+        Step("L-Finish", 2),
+        Step("L-Begin", 3),
+        Step("L-Finish", 3),
+    ):
+        walked = _apply(walked, step)
+    assert held(walked) == frozenset({"two", "three"})
+
+    for step in (Step("O-Retire", 2), Step("L-Leave", 2), Step("L-Unload", 2)):
+        walked = _apply(walked, step)
+    assert held(walked) == frozenset({"three"})
+
+
+def test_a_forward_iteration_of_an_inverse_form_writes_nothing() -> None:
+    """Definition 56 gives a forward iteration three forms, and an O-Retire or a restriction is
+    none of them: run forward, a "retire" stage would write another fiber's `τ`, which Lemma
+    59(5) gives to an O-Retire alone, and a "restrict" would withdraw a binding with no inverse
+    that puts it back."""
+    for stage in (Stage("retire", uid=1), Stage("restrict", key=DB)):
+        state = _state(
+            {
+                1: _row(),
+                2: _row(
+                    provide=(DB,),
+                    state=FiberState.LOADING,
+                    remaining=(stage,),
+                    table=_table(_impl(DB, "pg", 2)),
+                    committed=frozendict(),
+                ),
+            }
+        )
+        after = _apply(state, Step("L-Finish", 2))
+        assert after.fibers[1] == state.fibers[1], f"{stage.kind} wrote another fiber"
+        assert after.fibers[2].table == state.fibers[2].table, f"{stage.kind} withdrew a binding"
+        assert after.fibers[2].accumulator == ()
+
+
+def test_a_refused_instantiation_is_not_a_deadlock() -> None:
+    """Theorem 73(1): a state that is not quiet offers a lifecycle step. An instantiation whose
+    O-Insert the premises refuse does not yield, so no forward rule applies to the fiber
+    holding it; the raise is the iteration's own (the shell's `Context.use` raises there), so
+    `enabled` offers §4.4's route for it."""
+    state = _state(
+        {
+            1: _row(
+                provide=(DB,),
+                state=FiberState.ACTIVE,
+                table=_table(_impl(DB, "pg", 1)),
+                committed=frozendict(),
+            ),
+            2: _row(
+                state=FiberState.LOADING,
+                remaining=(Stage("instantiate", spec=Spec(provide=frozenset({DB})), uid=9),),
+                committed=frozendict(),
+            ),
+        }
+    )
+    assert not quiet(state)
+    (offered,) = enabled(state)
+    assert (offered.rule, offered.uid) == ("L-Divert-Fail", 2)
+    walked = _apply(state, offered)
+    (unload,) = enabled(walked)
+    walked = _apply(walked, unload)
+    assert quiet(walked) and enabled(walked) == ()
+    assert walked.fibers[2].outcome is offered.error
 
 
 # --- R-C: the context field a calculus binding carries ---------------------------------------

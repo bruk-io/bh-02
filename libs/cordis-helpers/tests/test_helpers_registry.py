@@ -23,6 +23,23 @@ def test_each_registration_is_its_own_entry_and_its_remover_takes_only_that() ->
     assert len(registry) == 0 and registry.get("two") is None
 
 
+def test_what_a_registry_reads_does_not_say_which_row_registered_first() -> None:
+    """Definition 44: two registrations commute only if nothing can tell their orders apart, so
+    entries are read by name, never in the order rows came up, or came back."""
+    one: Registry[int] = Registry()
+    remove_b = one.register("b", 2)
+    one.register("a", 1)
+    other: Registry[int] = Registry()
+    other.register("a", 1)
+    other.register("b", 2)
+    for registry in (one, other):
+        assert registry.names == ["a", "b"] and registry.values == [1, 2]
+        assert list(registry) == [("a", 1), ("b", 2)]
+    remove_b()  # a row that restarts registers again, last
+    one.register("b", 2)
+    assert list(one) == list(other)
+
+
 def test_two_entries_cannot_share_a_name_and_the_message_says_what_they_are() -> None:
     registry: Registry[int] = Registry("tool")
     registry.register("x", 1)

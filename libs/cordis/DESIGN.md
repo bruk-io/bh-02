@@ -277,13 +277,14 @@ in `trace` (§1.8b).
 | `Row` | `@dataclass(frozen=True, slots=True)` `class Row:` `inject`, `provide`, `apply`, `parent: Uid \| Root`, `table: Store`, `retired: bool`, `state: FiberState`, `remaining: tuple[...]`, `accumulator: tuple[...]`, `committed: View \| None` | `⟨d, p, e, π, σ, τ, θ⟩` (Definition 49). `remaining`/`accumulator` carry `θ`'s `i` and `g` as tuples of symbolic steps so a history is replayable and comparable. |
 | `Root` | `Root = sentinel("Root")` | the `root` marker of Definition 49 |
 | `State` | `@dataclass(frozen=True, slots=True)` `class State:` `fibers: frozendict[Uid, Row]`; `next_uid: Uid` | `γ`, with `F_γ` (Definition 50, eq. 45) |
+| `Invertible` | `@dataclass(frozen=True, slots=True)` `class Invertible:` `forward`, `backward`, each `(value, argument) -> value` | an operation of `𝒜_k` (eq. 30) whose inverse reads the argument alone, carried by an operate `Stage` as `op` (§12.9) |
 | `Rule` | `Rule = Literal["O-Insert","O-Retire","O-Remove","L-Begin","L-Iter","L-Finish","L-Divert","L-Leave","L-Unload","L-Divert-Fail"]` — with `NINE: tuple[Rule, ...]` naming the first nine | the nine rules **plus** §4.4 Failure's route as a **tenth member held outside `NINE`**. Line 2905 makes a raise "exit `Reloading` by the route of an aborting L-Divert whose premise on the target view is dropped, the iteration rather than the environment choosing the abort" — the same rule with one premise dropped and an outcome written, so it is a `Rule` and not a side route. That is what lets `replay`, `transpose` and `delete_episode` skip a failing fiber's steps exactly as they skip any other, which Theorem 68's counterfactual and `test_access_error_is_a_failure` both need; and `NINE` keeps Lemma 59, Theorem 64 and `table1` stated over the nine proper. |
 | `Step` | `@dataclass(frozen=True, slots=True)` `class Step:` `rule: Rule`; `uid: Uid`; `landing: bool = True`; `error: object \| None = None` | `step^t = r(n)` (Definition 58, eq. 51). `landing` picks L-Divert's alternative (the second premise's disjunction, line 1870); `error` is the `Ξ` value an `L-Divert-Fail` step carries, as a plain symbolic token so a step stays comparable and hashable. |
 | `applicable` | `def applicable(state: State, step: Step, /) -> bool` | each rule's premises as printed (lines 1747–1878), **with §4.4 Failure's two amendments taken together**: `L-Divert-Fail` as the tenth rule, and **L-Begin requiring an error-free fiber** — paper lines 2909–2911 state both in one sentence ("The outcome withholds re-entry: L-Begin is read as requiring an error-free fiber, so an effect function that raised is not retried against an unchanged environment, and `quiet` admits a failed fiber whatever its target view"). Taking the `quiet` amendment without the L-Begin one leaves a quiescent state offering an L-Begin that `decisions.decide_refresh` answers `"record"` for and the shell never takes — a guaranteed conformance divergence, which is what U9's review found and fixed. Three further premises are carried and each is cited in `applicable`'s docstring: `L-Divert-Fail` requires `step.error is not None` (a step carrying no error is no raise, and admitting one let it write `outcome ← ⊥`, which no rule does: line 2912's "a retry is a revision"); and a forward step requires its iteration to *yield*, which is L-Iter's and L-Finish's printed third premise read at the one form of Definition 56's grammar that can fail to — Definition 52's instantiation, "subject to the freshness premise of O-Insert" (lines 1776–1777) together with Table 1's note (lines 2051–2053) carrying the rest of that O-Insert row's premises, the **provision** premise included. Without that last one an instantiation of a component providing an already-provided key wrote a second claim on it, breaking Definition 63 clause (2) by an *applicable* step — i.e. falsifying Theorem 64, the claim the module exists to check. |
 | `quiet` | `def quiet(state: State, /) -> bool` | eq. 49 with §4.4's amendment (a failed fiber is quiet whatever its target view), as a projection to `decisions.quiet` rather than a second reading of it. Declared here because §4.1's `test_cordis_inspection.py` row and U17's acceptance both name `calculus.quiet`; `"quiet"` is in `calculus.__all__`. With `applicable`'s L-Begin amendment above, Theorem 73(1) holds in both directions: `quiet(γ)` implies `enabled(γ) == ()`. |
 | `apply_step` | `def apply_step(state: State, step: Step, /) -> State` | the conclusion. Factored as Definition 58's `γ^{t+1} = edit^t(Ψ^t(γ^t))`: `state_map(state, step)` then `edit(state, step)`, both total functions of `(step, state)` alone. |
 | `state_map` / `edit` | `def state_map(state: State, step: Step, /) -> State` / `def edit(state: State, step: Step, /) -> State` | `Ψ^t` and `edit^t` (Definition 58, eqs. 52–53) — Table 1's write inventory |
-| `enabled` | `def enabled(state: State, /) -> tuple[Step, ...]` | every applicable lifecycle step; the no-deadlock search of Theorem 73(1) |
+| `enabled` | `def enabled(state: State, /) -> tuple[Step, ...]` | every applicable lifecycle step; the no-deadlock search of Theorem 73(1). `L-Divert-Fail` is offered only for a refused instantiation (§12.10) |
 | `active_set` | `def active_set(state: State, /) -> frozenset[Uid]` | `{n : θ_n = Active}` |
 | `sigma` | `def sigma(state: State, /) -> Store` | `σ_γ`, eq. 46 — union over **ACTIVE** fibers only |
 | `sigma_at` | `def sigma_at(state: State, keys: AbstractSet[...], /) -> Store` | `σ_γ^S`, eq. 47 — union over **every** fiber, restricted to `S`. Distinct from `sigma` by which *fibers* contribute, not by which keys (Definition 51). |
@@ -315,7 +316,7 @@ row is exactly how a row ends up under-declared.
 | `states` | `def states(trace: Trace, /) -> tuple[State, ...]` | the induced `γ^t` sequence; `applicable` is asserted at each |
 | `episodes` | `def episodes(trace: Trace, uid: Uid, /) -> tuple[Episode, ...]`, `@dataclass(frozen=True, slots=True) class Episode:` `uid: Uid`; `begin: int`; `end: int \| None` | one fiber's L-Begin→L-Unload spans; `end is None` is an open episode. Lemma 79's "closed episode" and Theorem 70's "strictly brackets" are both read off these. |
 | `replay` | `def replay(trace: Trace, /, *, skip: AbstractSet[Uid] = frozenset(), window: tuple[int, int] \| None = None) -> State` | re-applies the steps, **omitting those that act on a skipped fiber** — Theorem 68's counterfactual exactly, and Corollary 69's too. Raises `Violation` if a retained step is not `applicable` in the replayed state, which is itself the content of Lemma 60. |
-| `transpose` | `def transpose(trace: Trace, index: int, /) -> Trace \| Violation` | Lemma 78: swap `step^t` and `step^{t+1}` when they act on different fibers and are independent, refusing with the clause that blocks it otherwise |
+| `transpose` | `def transpose(trace: Trace, index: int, /) -> Trace \| Violation` | Lemma 78: swap `step^t` and `step^{t+1}` when they act on different fibers and are independent, refusing with the clause that blocks it otherwise. Clause (1)'s independence is checked (§12.11) |
 | `delete_episode` | `def delete_episode(trace: Trace, episode: Episode, /) -> Trace` | Lemma 79: drop every step acting on `uid` within `[begin, end]` |
 | `canonicalise` | `def canonicalise(trace: Trace, /) -> Trace` | Theorem 80(1)'s canonical form, by repeated `transpose` to a fixpoint |
 | `bound` | `def bound(trace: Trace, /) -> frozendict[Uid, int]` | Theorem 73(2)'s `S(n) ≤ (K+3)(V(n)+1)` per fiber, as a computed budget the random-history suite fails against rather than hanging |
@@ -3903,11 +3904,14 @@ executed again, so it keeps the object it imported before.
 **Departure from the paper.** That import is a step Algorithm 10 does not have. A failure in it
 restores the caches with nothing swapped.
 
-## 12. Effects, disposal, runtime, access and keys against the paper
+## 12. The port against the paper
 
 A review of the port against the paper listed the places where the two part. This section covers
-those in effects, disposal, the runtime, access and keys: what was closed, and what is kept, with
-the reason. The tests for 12.1 to 12.7 are `tests/test_cordis_divergences.py`.
+those in effects, disposal, the runtime, access, keys, the oracle (`calculus`, `trace`) and the
+brokers: what was closed, and what is kept, with the reason. The tests for 12.1 to 12.7 are
+`tests/test_cordis_divergences.py`; for 12.9 to 12.11 `tests/test_cordis_calculus.py` and
+`tests/test_cordis_trace.py`; for 12.12 the suites of `cordis-helpers` and of the plugins it
+names.
 
 ### 12.1 A teardown disarms every armed effect at once
 
@@ -3967,7 +3971,7 @@ A revision that moved the ancestor alone made a descendant's undeclared read rai
 `UndeclaredAccess` in its own teardown. An ancestor also answers when its committed binding sits
 at the realm the reader resolves, which by Definition 24 is what the key means to the reader.
 
-### 12.8 Kept as they are
+### 12.8 Kept as they are, in the runtime and keys
 
 **The dispose grace can lose an inverse** (§9.2). A step still running after `DISPOSE_GRACE` (1 s)
 is cancelled, and what it had not yet yielded is lost. For a one-step coroutine effect that is its
@@ -3999,3 +4003,54 @@ is lost.
 **`dispose` disarms when its coroutine first runs**, where Lines 12-14 disarm at the call, so an
 iterator can take another step before a disposal that was only scheduled. Closing it means a
 synchronous half for `dispose` and one more name in the gate's purity budget. Open for the owner.
+
+### 12.9 The oracle's operations can commute
+
+eq. 31 computes the new value from the value bound at the time, and the inverse applies `g` to the
+value bound when it runs. The oracle's one operation stage wrote a constant and undid it with
+another, so no two operations commuted, and unloading one of two consumers of a commutative key
+withdrew the other's contribution too (Theorem 68). A `Stage` may now carry an `Invertible`:
+`value` is then the argument, and the inverse is the same token with the two maps exchanged.
+
+**Narrower than eq. 30, on purpose:** `backward` reads the argument and not the value the
+operation met. A `Stage` stays a comparable value from which `edit^t` recovers `h` (Definition
+58), and the operations Definition 46 can witness (an entry under its own name, a count) need no
+more. An operation whose inverse depends on what it displaced is the constant write, `restore`,
+which stays, and which commutes with no other write. The shell still performs no operation (X-9).
+
+### 12.10 A refused instantiation is the iteration's own raise
+
+The paper gives no rule for an instantiation whose O-Insert premises fail. In the oracle the
+iteration does not yield, so L-Iter and L-Finish lack a premise, and at `target = ω` so does
+L-Divert: the state was not quiet and `enabled` was empty, against Theorem 73(1). The shell's
+`Context.use` raises there, so `enabled` now offers `L-Divert-Fail` for that fiber, and for no
+other: elsewhere whether an iteration raises is not for a schedule to choose.
+
+A forward "retire" or "restrict" stage writes nothing. Definition 56 has neither form, and run
+forward a "retire" wrote another fiber's `τ` (Lemma 59(5)).
+
+### 12.11 `transpose` holds Lemma 78(1) to its independence hypothesis
+
+It left independence unchecked, citing Lemma 66, which assumes every key witnessed. The port's
+keys are `commutative=False` unless declared, so it swapped two writes at one key and answered
+with a different state. Two programs that both operate at a key are now refused unless the key is
+`commutative` and every operation there has an `op`. The witness itself is still taken as given.
+A key only one fiber operates at needs no check: its provider takes no activation step while a
+consumer can.
+
+### 12.12 A broker does not tell which contributor came first
+
+Definition 44 needs two registrations to read the same in either order. `Registry` iterated in
+registration order, and two readers of `Hooks` (`/compact`'s `carried` lines, `/release`'s
+answer) passed it on. `Registry` now reads by name and both readers sort.
+
+Kept:
+
+- **Two registrations of one name do not commute.** The second is refused, whichever it is. The
+  paper's table draws its own identifier (lines 1470-1476); a tool's or a command's name is what
+  the model or the person calls it by, so it is chosen, and unique names are a precondition, like
+  O-Insert's one provider per key. Open for the owner: an extension's tool named like a built-in
+  one (`agent`, `memory`) that registers before the built-in row is up takes the name, and the
+  built-in row fails. Only `python` is reserved.
+- **`Hooks` iterates in the order added.** Callables have no order to read them by, so
+  order-freedom is each reader's, unchecked, as Definition 46's witness is.
