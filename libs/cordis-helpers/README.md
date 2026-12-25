@@ -58,6 +58,13 @@ nothing else; this package is patterns built on them, with no domain in them.
   restart taking a row down and putting it back. It is the value a host publishes
   as its `loader`. A `use` that names no component is a row that fails (`unresolved: ...`), not
   an error that stops the rest (`LenientResolver`).
+- **`Allowance(seconds, clock, sleep)`**: seconds of work. `await spent()` returns once that many
+  unpaused seconds have passed (never for 0), `renew()` gives one more of the same size, and
+  `hold()` / `release()` say whether new work under it has to wait. The allowances a piece of
+  work is under travel with its asyncio context: `under(allowance)` adds one for a block,
+  `paused()` stops the count of all of them while a question is open (pauses are counted),
+  `await clear()` returns once none is held, and `without_allowances()` is a context with none,
+  for a task that must not inherit them.
 
 Depends on `cordis` only. A plugin that uses it depends on `cordis-helpers`, which is a
 library, not another plugin.
