@@ -7,7 +7,7 @@ putting test rows into a plugin. Most bind `loop` (CONTRACTS.md), replacing the 
     id = "loop"
     use = "bh_02.testing:echo"
 
-`echo_model`, `slow_model` and `repl_model` bind `model` instead, so the shipped loop, its
+`echo_model`, `slow_model`, `repl_model` and `looping_model` bind `model` instead, so the shipped loop, its
 transcript and the session's own layer (`/clear`, a resume) run as they do with Claude, only
 the model's step being fake. Each takes whatever `config` the row already had, since a patch that
 only names `use` keeps it (the session layer gives `model` a `state`).
@@ -33,6 +33,7 @@ __all__ = [
     "echo",
     "echo_model",
     "echo_provider",
+    "looping_model",
     "showcase",
     "slow_model",
     "slow_provider",
@@ -232,6 +233,37 @@ def repl_model(ctx: Context, config: object) -> None:
     `use = "bh_02.testing:repl_model"`. Exercises the loop, the Python process, the jail and
     (unconfined, `--no-jail`) the approval modal on the real screen."""
     ctx.set(MODEL, _Repl())
+
+
+class _Looping:
+    """Asks for the `python` tool on every step, the person's message as its code, until an input
+    prints `stop`: the next step then says how many inputs this reply ran."""
+
+    async def complete(
+        self, messages: Sequence[Mapping[str, Any]], tools: Sequence[Mapping[str, Any]]
+    ) -> AsyncIterator[dict[str, Any]]:
+        start = max(
+            n for n, m in enumerate(messages) if m.get("role") == "user" and not m.get("feedback", False)
+        )
+        results = [m for m in messages[start:] if m.get("role") == "tool"]
+        if results and _printed(str(results[-1]["content"])).splitlines()[:1] == ["stop"]:
+            yield {"type": "text", "text": f"stopped after {len(results)} inputs"}
+            yield {"type": "stop", "reason": "end_turn"}
+            return
+        yield {
+            "type": "tool_call",
+            "id": f"loop{len(messages)}",
+            "name": "python",
+            "input": {"code": _words(messages[start])},
+        }
+        yield {"type": "stop", "reason": "tool_use"}
+
+
+@component(provide=(MODEL,))
+def looping_model(ctx: Context, config: object) -> None:
+    """A model whose reply goes on until an input prints `stop`, under the shipped loop: each step
+    is the person's message run as a python input. Exercises what ends a reply that would not."""
+    ctx.set(MODEL, _Looping())
 
 
 _DIFF = (
