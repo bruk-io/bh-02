@@ -2,7 +2,9 @@
 conversation through no link, and the row that adds it to the system prompt."""
 
 import os
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -110,29 +112,51 @@ class _Host:
 
 
 class _Prompt:
-    def add(self, name: str, section: object) -> object:
-        return lambda: None
+    def __init__(self) -> None:
+        self.sections: list[tuple[str, object]] = []
+
+    def add(self, name: str, section: object) -> Callable[[], None]:
+        added = (name, section)
+        self.sections.append(added)
+        return lambda: self.sections.remove(added)
 
 
 class _Tools:
-    def register(self, spec: object, run: object, *, runs: str) -> object:
-        return lambda: None
+    def __init__(self) -> None:
+        self.registered: list[tuple[Any, Any, str]] = []
+
+    def register(self, spec: object, run: object, *, runs: str) -> Callable[[], None]:
+        registered = (spec, run, runs)
+        self.registered.append(registered)
+        return lambda: self.registered.remove(registered)
+
+
+class _Said:
+    """A `transcript` value: the row depends on it, and reads nothing of it."""
+
+    messages: tuple[Mapping[str, Any], ...] = ()
 
 
 async def test_the_row_adds_the_section_and_the_tool_and_nothing_without_a_directory(tmp_path: Path) -> None:
     prompt, tools = _Prompt(), _Tools()
-    effects = await drive(auto(system=prompt, host=_Host(str(tmp_path)), transcript=object(), tools=tools))
-    assert [(e.name, e.args[0]) for e in effects] == [("acquire", prompt.add), ("acquire", tools.register)]
-    assert effects[0].args[1] == "memory: auto" and isinstance(effects[0].args[2], AutoMemory)
-    assert effects[1].args[1] is MEMORY and effects[1].kwargs == {"runs": "memory"}
-    assert await drive(auto(system=prompt, host=_Host(""), transcript=object(), tools=tools)) == []
+    driven = await drive(auto, system=prompt, host=_Host(str(tmp_path)), transcript=_Said(), tools=tools)
+    assert driven.raised is None
+    [(name, section)] = prompt.sections
+    assert name == "memory: auto" and isinstance(section, AutoMemory)
+    [(spec, _, runs)] = tools.registered
+    assert spec is MEMORY and runs == "memory"
+    await driven.revert()
+    assert prompt.sections == [] and tools.registered == []
+    none = await drive(auto, system=prompt, host=_Host(""), transcript=_Said(), tools=tools)
+    assert none.raised is None and none.inverses == ()
+    assert prompt.sections == [] and tools.registered == []
 
 
 async def test_the_tool_the_row_registers_keeps_the_directory_the_host_names(tmp_path: Path) -> None:
-    effects = await drive(
-        auto(system=_Prompt(), host=_Host(str(tmp_path)), transcript=object(), tools=_Tools())
-    )
-    run = effects[1].args[2]
+    tools = _Tools()
+    driven = await drive(auto, system=_Prompt(), host=_Host(str(tmp_path)), transcript=_Said(), tools=tools)
+    assert driven.raised is None
+    [(_, run, _)] = tools.registered
     said = await run({"action": "save", "name": "a-fact", "type": "user", "description": "d", "body": "b"})
     assert str(said["content"]).startswith("saved the memory 'a-fact'")
     assert (tmp_path / "a-fact.md").is_file() and (tmp_path / "MEMORY.md").is_file()

@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from cordis import Effects, Runtime, bind, component
+from bh_02_keys import ACCESS, APPROVAL, CARRIED, RUNNER, SYSTEM, TOOLS
+from cordis import Context, Fiber, Runtime, component
 from python_cordis_plugin import (
     PYTHON,
     Access,
@@ -1765,19 +1766,21 @@ async def test_the_row_starts_the_worker_registers_python_and_leaving_stops_it()
     carrying = _Carrying()
     runner = Runner(Unjailed())
 
-    @component(provides=("runner", "approval", "tools", "system", "access", "carried"))
-    async def around() -> Effects:
-        yield bind("carried", carrying)
-        yield bind("runner", runner)
-        yield bind("approval", Approval(runner))
-        yield bind("tools", brokers)
-        yield bind("system", brokers)
-        yield bind("access", brokers)
+    @component(provide=(RUNNER, APPROVAL, TOOLS, SYSTEM, ACCESS, CARRIED))
+    def around(ctx: Context, config: None) -> None:
+        ctx.set(CARRIED, carrying)
+        ctx.set(RUNNER, runner)
+        ctx.set(APPROVAL, Approval(runner))
+        ctx.set(TOOLS, brokers)
+        ctx.set(SYSTEM, brokers)
+        ctx.set(ACCESS, brokers)
 
     rt = Runtime()
-    rt.mount(around, id="around")
-    row = rt.mount(tool, id="python")
+    rt.root.use(around)
+    row = rt.root.use(tool)
+    assert isinstance(row, Fiber)
     await rt.settle()
+    assert row.outcome is None
     k = brokers.tools["python"][1].__self__  # the process the row entered: its call is registered
     spec, run, how = brokers.tools["python"]
     assert spec is PYTHON and run == k.call and how == {"show": shown_call}
@@ -1793,7 +1796,8 @@ async def test_the_row_starts_the_worker_registers_python_and_leaving_stops_it()
     pid = int(
         (await run({"code": "import os; os.getpid()"}))["content"].rsplit("\n", 1)[-1]
     )  # the next input starts one
-    await row.retire()
+    row.retire()
+    await row
     await rt.settle()
     assert brokers.tools == {} and brokers.sections == {}
     assert await runner.release() == ""  # the row's stop left with it

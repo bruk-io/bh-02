@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
+from bh_02_keys import COMMANDS, LOADER, OUTPUT
 from commands_cordis_plugin import Commands, Jobs, Operator, jobs, operator, parse, registry, rows_table
-from cordis import Effects, Runtime, bind, component
+from cordis import Context, Fiber, Key, Runtime, component
 
 
 def test_a_command_is_a_slash_a_name_and_the_rest() -> None:
@@ -171,7 +172,7 @@ async def test_a_conversation_carried_on_from_a_summary_keeps_what_is_held_for_t
 @dataclass
 class Entry:
     id: str
-    use: str
+    url: str
     config: dict[str, Any] | None = None
 
 
@@ -267,18 +268,20 @@ def _operator_on(rt: Runtime, loader: object) -> _Output:
     output fake back."""
     told = _Output()
 
-    @component
-    async def fake_loader() -> Effects:
-        yield bind("loader", loader)
+    handle: Key[Any] = LOADER
 
-    @component
-    async def fake_output() -> Effects:
-        yield bind("output", told)
+    @component(provide=(LOADER,))
+    def fake_loader(ctx: Context, config: None) -> None:
+        ctx.set(handle, loader)
 
-    rt.mount(registry, id="commands")
-    rt.mount(fake_loader, id="loader")
-    rt.mount(fake_output, id="output")
-    rt.mount(jobs, id="jobs")
+    @component(provide=(OUTPUT,))
+    def fake_output(ctx: Context, config: None) -> None:
+        ctx.set(OUTPUT, told)
+
+    rt.root.use(registry)
+    rt.root.use(fake_loader)
+    rt.root.use(fake_output)
+    rt.root.use(jobs)
     return told
 
 
@@ -288,16 +291,19 @@ async def test_the_operator_row_registers_its_commands_and_takes_them_when_it_le
     loader = Loader()
     rt = Runtime()
     told = _operator_on(rt, loader)
-    row = rt.mount(operator, id="operator")
+    row = rt.root.use(operator)
+    assert isinstance(row, Fiber)
     await rt.settle()
-    commands = rt.root.get("commands")
-    assert [s["name"] for s in commands.specs()] == ["rows", "explain", "restart"]
+    commands = rt.root.get(COMMANDS)
+    assert commands is not None
+    assert [s["name"] for s in commands.specs()] == ["explain", "restart", "rows"]
     assert "loop    agent:loop    active" in await commands.run("/rows")
     assert (await commands.run("/restart fs"))[0] == {"type": "note", "text": "restarting fs"}
     await asyncio.sleep(0.01)
     assert loader.restarted == ["fs"]  # the jobs row's own work ran it
     assert told.notices == []  # a restart that worked tells nothing more
-    await row.retire()
+    row.retire()
+    await row
     await rt.settle()
     assert commands.specs() == []
     await rt.shutdown()
@@ -313,9 +319,11 @@ async def test_a_restart_that_fails_after_the_command_answered_is_told_to_the_pe
     reach the person, not vanish."""
     rt = Runtime()
     told = _operator_on(rt, _Failing())
-    rt.mount(operator, id="operator")
+    rt.root.use(operator)
     await rt.settle()
-    assert (await rt.root.get("commands").run("/restart fs"))[0]["text"] == "restarting fs"
+    commands = rt.root.get(COMMANDS)
+    assert commands is not None
+    assert (await commands.run("/restart fs"))[0]["text"] == "restarting fs"
     await asyncio.sleep(0.01)
     (notice,) = told.notices
     assert notice.startswith("a command's restart failed (RuntimeError: fs would not start)")

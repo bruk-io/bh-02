@@ -7,17 +7,18 @@ another. They agree on keys, and any of them can be replaced while bh-02 runs.
 ## A row, a component, a key
 
 A **row** is one part of the running program: an `id` (its role), the **component** that fills it
-(`use`), and its `config`. A component is an async generator that yields effects: it binds
-values under **keys**, registers entries in other rows' registries, starts background work. Its
-keyword-only parameters are the keys it needs.
+(`use`), and its `config`. A component is a function of a context and its `config`: it binds
+values under **keys** (`ctx.set`), registers entries in other rows' registries, starts work of its
+own, and yields the undo of each. It names the keys it needs in `inject` and those it binds in
+`provide`.
 
 For example, the `loop` row is filled by `agent:loop`. It needs `model`, `tools`, `transcript`,
 `system`, `approval`, `output`, `asides` and `executor`, and binds `loop`. The `chat` row
 (`chat:converse`) needs `loop`, and reads your messages and shows the replies.
 
-A consumer states what it needs of a key as a Protocol of its own, and cordis checks the bound
-value against it before the consumer starts. A provider imports nothing to satisfy it; it just
-has the methods. The keys and their shapes are written down in one place:
+A consumer states what it needs of a key as a Protocol of its own, and checks the bound value
+against it before its first effect. A provider imports nothing to satisfy it; it just has the
+methods. The keys and their shapes are written down in one place:
 [Contracts](../reference/contracts.md).
 
 ## What reloads when
@@ -31,7 +32,8 @@ their own:
 - **The namespace survives a new model or app.** The `python` row depends on the runner, the
   `approval` rule and brokers that never reload, so a new model or ui keeps the Python process
   and what it holds. A new runner starts a new one.
-- **The screen never reloads.** The `ui` row (`tui:ui`) depends on nothing but its config. Small
+- **The screen never reloads.** The `ui` row (`tui:ui`) depends on nothing but its config and the
+  `lifecycle` events the shell publishes. Small
   rows such as `status` and `grades` depend on what they show and push into the app's frame, so a
   change to what they show reloads them instead of the app. What they show is never replaced by
   `/clear` or `/model`, so neither reloads the status bar.
@@ -83,9 +85,8 @@ Each row's own README has its config: [The app](../reference/app.md#the-plugins)
 Some keys hold a collection that many rows add to: the slash commands (`commands`), the app's
 status bar and palette (`frame`), the sections of the system prompt (`system`), the model's tools
 (`tools`), what the model is told beside each call's result (`asides`) and what is asked before a file is
-opened (`access`). One row binds the collection. Each contributor registers an entry with
-`acquire`, which keeps the remover the registration returns and calls it when the contributor's
-row goes. So adding or retiring a command reloads nothing else. This is the paper's service
+opened (`access`). One row binds the collection. Each contributor registers an entry and yields
+the remover the registration returns, which is called when the contributor's row goes. So adding or retiring a command reloads nothing else. This is the paper's service
 broker (section 6.2).
 
 ## Layers

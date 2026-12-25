@@ -1,6 +1,6 @@
 """The `access` value: the functions asked before a file is read or written, a broker (paper 6.2).
 
-A row with something to say about a file before it is opened `acquire`s
+A row with something to say about a file before it is opened yields
 `access.before_read(fn)` or `access.before_write(fn)`; each `fn(path) -> str | None` answers
 None to let it go ahead, or the text that refuses it. A tool asks (`refusal(kind, path)`) before
 it opens a file for a call: the python tool from its Python process, before an input's own code

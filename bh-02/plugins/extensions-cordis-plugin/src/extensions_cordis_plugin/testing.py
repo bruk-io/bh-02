@@ -41,6 +41,18 @@ class _Started:
     def notice(self) -> str:
         return ""
 
+    def interrupt(self) -> bool:
+        return False
+
+    def ended(self) -> str:
+        return ""
+
+    def reads(self) -> tuple[str, ...]:
+        return ()
+
+    def writes(self) -> tuple[str, ...]:
+        return ()
+
     async def stop(self) -> None:
         if self._connection is not None:
             self._connection.close()
@@ -60,6 +72,9 @@ class PlainJail:
 
     def report(self) -> Mapping[str, str]:
         return _UNENFORCED
+
+    def notice(self) -> str:
+        return ""
 
     async def release(self) -> str:
         return ""

@@ -8,7 +8,7 @@ rest), how to extend bh-02, an extension's own, what a tool's row tells of it (`
 every time it is asked. The date is not in it: the prompt would read differently every
 midnight, so the loop tells the date with the person's message instead.
 
-It is a broker (paper 6.2): a row with something to tell the model `acquire`s a named section
+It is a broker (paper 6.2): a row with something to tell the model yields a named section
 (`add`), read with the rest each time, and its remover takes it out again when the row leaves.
 Sections are told sorted by name (two of one name by their text), never in the order rows added
 them: a row that adds its section again after a restart (`memory:auto` on every `/clear`) keeps
@@ -77,7 +77,7 @@ class SystemPrompt:
 
     def add(self, name: str, section: Callable[[], str]) -> Callable[[], None]:
         """Add `section` to the prompt under `name`, read each time the prompt is; returns its
-        remover. A row `acquire`s one, so it leaves the prompt with the row. Where it goes is by
+        remover. A row yields one, so it leaves the prompt with the row. Where it goes is by
         `name`, not by when it was added."""
         return self._sections.add((name, section))
 

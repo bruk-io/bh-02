@@ -33,14 +33,21 @@ It can't claim a line prefix such as `!` (that takes every line you start with i
 in a layer may), replace a row, rebind one of bh-02's keys, or reach the loader. Those don't exist
 where it runs. Its components may bind keys of their own for its other components to use.
 
+A component is a function of `(ctx, config)` that names the keys it needs in `inject`, reads each
+as `ctx[KEY]`, and yields the remover of each thing it adds.
+The extensions process matches keys by name, so an extension declares each with `Key(name)`. A
+plugin in bh-02's own process can't: it shares the key objects in `bh_02_keys`.
+
 A small one, `.bh-02/plugins/keep.py`, which adds a command that keeps a list:
 
 ```python
-from cordis import Effects, acquire, component
+from cordis import Key, component
+
+COMMANDS = Key("commands")
 
 
-@component
-async def keep(*, commands) -> Effects:
+@component(inject=(COMMANDS,))
+def keep(ctx, config):
     kept: list[str] = []
 
     async def run(args: str) -> str:
@@ -49,7 +56,7 @@ async def keep(*, commands) -> Effects:
         return "\n".join(kept) or "nothing kept yet"
 
     spec = {"name": "keep", "help": "Keep a line for later", "usage": "/keep [LINE]"}
-    yield acquire(commands.register, spec, run)
+    yield ctx[COMMANDS].register(spec, run)
 ```
 
 ## Where it runs

@@ -9,9 +9,7 @@ from typing import Any
 
 import pytest
 
-from cordis import Row
-from cordis.composition import format_layer
-from cordis.loader import read_layer
+from cordis_helpers import Row, format_layer, read_layer
 from models_cordis_plugin import (
     Catalog,
     ModelConfig,
@@ -47,7 +45,7 @@ def _file(tmp_path: Path, top: str = 'default = "ollama/llama"\n') -> Path:
 @dataclass
 class _Entry:
     id: str
-    use: str | None
+    url: str | None
     config: dict[str, Any]
 
 

@@ -5,13 +5,17 @@ description = "Spawns a configured subprocess and terminates it when its row lea
 requires-python = ">=3.15"
 dependencies = [
     "cordis",
+    "cordis-helpers",
+    "warden-keys",
 ]
 
 [project.entry-points."cordis.plugins"]
 warden = "warden_cordis_plugin"
 
 [tool.uv.sources]
+warden-keys = { workspace = true }
 cordis = { workspace = true }
+cordis-helpers = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

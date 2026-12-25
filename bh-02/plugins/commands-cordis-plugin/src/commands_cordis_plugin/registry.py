@@ -1,7 +1,7 @@
 """The `commands` value: slash commands by name, and line prefixes, from whichever rows offer them.
 
-The broker pattern (paper 6.2): one row binds the registry, rows `acquire` a registration whose
-return value is its remover, so a row that leaves takes its commands with it and nothing else
+The broker pattern (paper 6.2): one row binds the registry, rows yield a registration's
+return value, its remover, so a row that leaves takes its commands with it and nothing else
 notices. A line is the harness's, not the model's, when it looks like a slash command (`/name`
 then whitespace or the end), so a pasted `/tmp/app.py is broken` still reaches the model; or
 when it starts with a prefix a row claimed (`!`, `commands:shell_command`'s): one character
@@ -157,8 +157,9 @@ class Commands:
         return sorted(notes)
 
     def specs(self) -> list[CommandSpec]:
-        """The slash commands (the palette's): a prefix is typed, not chosen."""
-        return [spec for spec, _ in self._commands.values]
+        """The slash commands (the palette's), by name, since rows come up in no set order; a
+        prefix is typed, not chosen."""
+        return [spec for _, (spec, _) in sorted(self._commands, key=lambda entry: entry[0])]
 
     def claims(self, line: str) -> bool:
         """Whether `line` is the harness's rather than the model's: a slash command (an unknown

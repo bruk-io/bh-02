@@ -3,7 +3,7 @@
 A tool is a standard tool spec (`name`, `description`, `parameters`, a JSON Schema) and an async
 function that runs a call: given the call's input, it returns what the model reads
 (`{"content": str, "touched": [path, ...]}`, the files the call opened). A row with a tool to
-offer `acquire`s `tools.register(spec, run)`, so the tool leaves with the row; the loop offers
+offer yields `tools.register(spec, run)`, so the tool leaves with the row; the loop offers
 every registered spec and runs each call through the tool its name has. CodeAct's `python` is one
 registration (the python row's), not something the loop knows of.
 
@@ -79,7 +79,7 @@ class ToolBroker:
         show: Callable[[Json], Json] | None = None,
     ) -> Callable[[], None]:
         """Offer the model a tool: `spec`, a standard tool spec named by its `name`, and `run`,
-        which runs a call; returns its remover. A row `acquire`s one, so the tool leaves with it."""
+        which runs a call; returns its remover. A row yields one, so the tool leaves with it."""
         name = spec.get("name")
         if not isinstance(name, str) or not name:
             raise ValueError(

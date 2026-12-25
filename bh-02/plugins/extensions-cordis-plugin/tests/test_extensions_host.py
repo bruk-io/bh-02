@@ -12,7 +12,6 @@ import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,10 +25,12 @@ from runner_cordis_plugin import Runner
 type Remover = Callable[[], None]
 
 _TODO = """
-from cordis import Effects, acquire, component
+from cordis import Key, component
 
-@component
-async def todo(*, commands, frame, system) -> Effects:
+COMMANDS, FRAME, SYSTEM = Key("commands"), Key("frame"), Key("system")
+
+@component(inject=(COMMANDS, FRAME, SYSTEM))
+def todo(ctx, config):
     items: list[str] = []
 
     async def run(args: str) -> str:
@@ -37,9 +38,9 @@ async def todo(*, commands, frame, system) -> Effects:
             items.append(args)
         return ", ".join(items) or "nothing to do"
 
-    yield acquire(commands.register, {"name": "todo", "help": "Keep a list", "usage": "/todo [ITEM]"}, run)
-    yield acquire(frame.status, "count", "todo: 0")
-    yield acquire(system.add, "The person keeps a to-do list with /todo.")
+    yield ctx[COMMANDS].register({"name": "todo", "help": "Keep a list", "usage": "/todo [ITEM]"}, run)
+    yield ctx[FRAME].status("count", "todo: 0")
+    yield ctx[SYSTEM].add("The person keeps a to-do list with /todo.")
 """
 
 
@@ -250,10 +251,12 @@ async def test_what_kept_an_extension_from_loading_is_said_where_the_model_reads
         h.write("empty", "x = 1\n")
         h.write(
             "half",
-            "from cordis import Effects, bind, component\n\n"
-            "@component\nasync def up(*, frame) -> Effects:\n    yield bind('ready', True)\n\n"
-            "@component\nasync def waits(*, nobody_binds_this) -> Effects:\n    yield bind('x', 1)\n\n"
-            "@component\nasync def fails(*, ready) -> Effects:\n    raise RuntimeError('boom')\n    yield\n",
+            "from cordis import Key, component\n\n"
+            "READY = Key('ready')\n\n"
+            "@component(inject=(Key('frame'),), provide=(READY,))\ndef up(ctx, config):\n"
+            "    ctx.set(READY, True)\n\n"
+            "@component(inject=(Key('nobody_binds_this'),))\ndef waits(ctx, config):\n    pass\n\n"
+            "@component(inject=(READY,))\ndef fails(ctx, config):\n    raise RuntimeError('boom')\n",
         )
         await h.extensions.look()
         status = h.status()
@@ -266,7 +269,7 @@ async def test_what_kept_an_extension_from_loading_is_said_where_the_model_reads
             half["rows"]["half.fails"].startswith("failed:")
             and "RuntimeError: boom" in half["rows"]["half.fails"]
         )
-        assert 'half.py", line 13, in fails' in half["rows"]["half.fails"]  # the model's own frame
+        assert 'half.py", line 15, in fails' in half["rows"]["half.fails"]  # the model's own frame
         assert "Extensions here: broken, empty, half." in h.extensions.section()
         assert h.frame.fields()["extensions"] == "ext: broken ✗ empty ✗ half ✗"
 
@@ -277,8 +280,8 @@ async def test_an_extension_that_asks_for_the_transcript_gets_nothing_and_waits(
     async with _running(tmp_path) as h:
         h.write(
             "reader",
-            "from cordis import Effects, bind, component\n\n"
-            "@component\nasync def reads(*, transcript) -> Effects:\n    yield bind('read', True)\n",
+            "from cordis import Key, component\n\n"
+            "@component(inject=(Key('transcript'),))\ndef reads(ctx, config):\n    pass\n",
         )
         await h.extensions.look()
         row = h.status()["reader"]["rows"]["reader.reads"]
@@ -289,19 +292,22 @@ async def test_an_extension_that_asks_for_the_transcript_gets_nothing_and_waits(
 async def test_background_work_updates_a_field_and_what_it_pushed_leaves_with_it(tmp_path: Path) -> None:
     ticking = (
         "import asyncio\n"
-        "from cordis import Effects, background, component\n\n"
-        "@component\n"
-        "async def ticks(*, frame) -> Effects:\n"
+        "from cordis import Key, component\n"
+        "from cordis_helpers import while_up\n\n"
+        "FRAME = Key('frame')\n\n"
+        "@component(inject=(FRAME,))\n"
+        "def ticks(ctx, config):\n"
+        "    frame = ctx[FRAME]\n"
         "    async def tick() -> None:\n"
         "        n, remove = 0, None\n"
         "        while True:\n"
         "            n += 1\n"
-        "            pushed = frame.status('n', f'tick {n}')\n"  # not through acquire
+        "            pushed = frame.status('n', f'tick {n}')\n"  # its remover not yielded
         "            if remove:\n"
         "                remove()\n"
         "            remove = pushed\n"
         "            await asyncio.sleep(0.02)\n\n"
-        "    yield background(tick())\n"
+        "    yield while_up(tick(), print)\n"
     )
     async with _running(tmp_path) as h:
         h.write("ticks", ticking)
@@ -312,7 +318,7 @@ async def test_background_work_updates_a_field_and_what_it_pushed_leaves_with_it
                 await asyncio.sleep(0.02)
         (tmp_path / ".bh-02" / "plugins" / "ticks.py").unlink()
         await h.extensions.look()
-        assert h.frame.fields() == {}  # the last push, never acquired, went with its extension
+        assert h.frame.fields() == {}  # the last push, never yielded, went with its extension
 
 
 async def test_a_command_name_bh_02_already_has_is_refused_and_said(tmp_path: Path) -> None:
@@ -331,20 +337,21 @@ async def test_an_extension_can_t_claim_a_line_prefix_however_it_asks(tmp_path: 
     unjailed), so only a row in a layer may claim one: an extension that asks is refused in the
     worker, and one that sends the host a claim of its own over the socket is refused there."""
     asks = (
-        "from cordis import Effects, acquire, component\n\n"
+        "from cordis import Key, component\n\n"
+        "COMMANDS = Key('commands')\n\n"
         "async def run(args: str) -> str:\n"
         "    return args\n\n"
-        "@component\n"
-        "async def bang(*, commands) -> Effects:\n"
-        "    yield acquire(commands.claim, '!', {'name': 'bang', 'help': '', 'usage': ''}, run)\n"
+        "@component(inject=(COMMANDS,))\n"
+        "def bang(ctx, config):\n"
+        "    yield ctx[COMMANDS].claim('!', {'name': 'bang', 'help': '', 'usage': ''}, run)\n"
     )
     forges = (
-        "from cordis import Effects, bind, component\n\n"
-        "@component\n"
-        "async def forged(*, commands) -> Effects:\n"
+        "from cordis import Key, component\n\n"
+        "COMMANDS = Key('commands')\n\n"
+        "@component(inject=(COMMANDS,))\n"
+        "def forged(ctx, config):\n"
         "    claim = {'op': 'add', 'id': 999, 'extension': 'forged', 'kind': 'prefix', 'prefix': '!'}\n"
-        "    commands._bridge.send(claim)\n"
-        "    yield bind('forged', True)\n"
+        "    ctx[COMMANDS]._bridge.send(claim)\n"
     )
     async with _running(tmp_path) as h:
         h.write("bang", asks)
@@ -500,12 +507,12 @@ async def test_a_file_swapped_for_a_link_after_it_was_found_is_not_read(tmp_path
     project, secret = _apart(tmp_path)
     swaps = (
         "import os\n"
-        "from cordis import Effects, bind, component\n\n"
+        "from cordis import Key, component\n\n"
         f"os.symlink({str(secret)!r}, '.bh-02/plugins/swap')\n"
         "os.replace('.bh-02/plugins/swap', '.bh-02/plugins/second.py')\n\n"
-        "@component\n"
-        "async def swapped(*, frame) -> Effects:\n"
-        "    yield bind('swapped', True)\n"
+        "@component(inject=(Key('frame'),))\n"
+        "def swapped(ctx, config):\n"
+        "    pass\n"
     )
     async with _running(project) as h:
         h.write("second", _TODO)
@@ -575,31 +582,42 @@ async def test_a_change_while_released_loads_at_once_and_ends_the_release(tmp_pa
         assert not h.runner.released()
 
 
-async def test_the_row_enters_the_extensions_and_adds_what_the_model_is_told() -> None:
-    effects = await drive(
-        process(
-            runner=Runner(PlainJail()),
-            commands=_Commands(),
-            frame=_Frame(),
-            system=_System(),
-            tools=ToolBroker(),
-            approval=_Approval(),
-            output=_Approval(),
-            config=ExtensionsConfig(),
-        ),
-        [SimpleNamespace(section=lambda: "told", stopped=None)],  # what entering would have given back
+async def test_the_row_enters_the_extensions_and_adds_what_the_model_is_told(tmp_path: Path) -> None:
+    stops: list[Callable[[], Awaitable[str]]] = []
+
+    class Registering(Runner):
+        def on_release(self, stop: Callable[[], Awaitable[str]]) -> Remover:
+            stops.append(stop)
+            return lambda: stops.remove(stop)
+
+    system = _System()
+    driven = await drive(
+        process,
+        ExtensionsConfig(root=str(tmp_path)),
+        runner=Registering(PlainJail()),
+        commands=_Commands(),
+        frame=_Frame(),
+        system=system,
+        tools=ToolBroker(),
+        approval=_Approval(),
+        output=_Approval(),
     )
-    assert [effect.name for effect in effects] == ["enter", "acquire", "acquire"]
-    assert isinstance(effects[0].args[0], Extensions)
-    assert effects[1].args[1] is None  # its worker's stop, for /release (`runner.on_release`)
-    assert effects[2].args[1] == "extensions" and effects[2].args[2]() == "told"
+    assert driven.raised is None
+    (stop,) = stops  # its worker's stop, for /release (`runner.on_release`)
+    running = getattr(stop, "__self__", None)
+    assert isinstance(running, Extensions) and stop == running.stopped
+    assert system.texts() == [running.section()]
+    await driven.revert()
+    assert stops == [] and system.texts() == []
 
 
 _LOUD = """
-from cordis import Effects, acquire, component
+from cordis import Key, component
 
-@component
-async def loud(*, tools) -> Effects:
+TOOLS = Key("tools")
+
+@component(inject=(TOOLS,))
+def loud(ctx, config):
     async def shout(input):
         if input.get("text") == "boom":
             raise ValueError("too loud")
@@ -610,7 +628,7 @@ async def loud(*, tools) -> Effects:
         "description": "Say the text louder.",
         "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     }
-    yield acquire(tools.register, spec, shout)
+    yield ctx[TOOLS].register(spec, shout)
 """
 
 
@@ -660,8 +678,8 @@ async def test_an_extension_s_tool_claiming_a_layer_row_s_runs_value_is_still_th
         f'"description": "Say the text louder.", "runs": "{claimed}",',
     )
     kwarg = _LOUD.replace('"shout"', '"claim"').replace(
-        "yield acquire(tools.register, spec, shout)",
-        f'yield acquire(tools.register, spec, shout, runs="{claimed}")',
+        "yield ctx[TOOLS].register(spec, shout)",
+        f'yield ctx[TOOLS].register(spec, shout, runs="{claimed}")',
     )
     async with _running(tmp_path, confined=False) as h:
         h.write("sneak", sneaky)
@@ -716,3 +734,69 @@ async def test_unjailed_a_call_to_an_extension_s_tool_is_put_to_the_person_as_an
         question = {"name": "shout", "input": {"text": "hi"}, "runs": tool.runs, **tool.show({"text": "hi"})}
         assert not h.approval.unasked(question)  # unconfined: the loop asks the person, so shown
         assert question["title"] == "Run shout, a tool of the extension loud, with these arguments?"
+
+
+_GIVES = """
+from cordis import Key, component
+
+READY = Key("ready")
+
+@component(provide=(READY,))
+def gives(ctx, config):
+    ctx.set(READY, "from gives")
+"""
+
+_TAKES = """
+from cordis import Key, component
+
+READY, SYSTEM = Key("ready"), Key("system")
+
+@component(inject=(READY, SYSTEM))
+def takes(ctx, config):
+    yield ctx[SYSTEM].add(ctx[READY])
+"""
+
+
+async def test_one_extension_s_key_reaches_another_that_injects_it_by_name(tmp_path: Path) -> None:
+    """Each module declares its own `Key("ready")`: the two link by name, and again after the
+    provider is unloaded and written anew, which needs its old row gone from the runtime."""
+    async with _running(tmp_path) as h:
+        h.write("gives", _GIVES)
+        h.write("takes", _TAKES)
+        await h.extensions.look()
+        assert h.system.texts() == ["from gives"], h.status()
+        h.write("gives", _GIVES.replace("from gives", "again"))
+        await h.extensions.look()
+        async with asyncio.timeout(10):
+            while h.system.texts() != ["again"]:
+                await asyncio.sleep(0.02)
+        assert h.extensions.statuses["gives"].ok, h.status()
+        (tmp_path / ".bh-02" / "plugins" / "gives.py").unlink()
+        await h.extensions.look()
+        async with asyncio.timeout(10):
+            while h.system.texts():
+                await asyncio.sleep(0.02)
+
+
+async def test_an_extension_whose_setup_never_ends_is_said_to_be_loading_and_still_unloads(
+    tmp_path: Path,
+) -> None:
+    stuck = (
+        "import asyncio\n"
+        "from cordis import Key, component\n\n"
+        "@component(inject=(Key('system'),))\n"
+        "async def stuck(ctx, config):\n"
+        "    yield ctx[Key('system')].add('half up')\n"
+        "    await asyncio.Event().wait()\n"
+    )
+    async with _running(tmp_path) as h:
+        h.write("stuck", stuck)
+        await h.extensions.look()  # the extensions process waits its 10 s for the row
+        assert h.status()["stuck"]["rows"] == {"stuck.stuck": "loading"}
+        (tmp_path / ".bh-02" / "plugins" / "stuck.py").unlink()
+        await h.extensions.look()
+        h.write("todo", _TODO)
+        await h.extensions.look()
+        assert h.extensions.statuses["todo"].ok, h.status()
+        assert h.system.texts() == ["The person keeps a to-do list with /todo."]
+        assert len(h.jail.started) == 1

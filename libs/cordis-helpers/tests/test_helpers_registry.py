@@ -1,9 +1,13 @@
-"""The two helpers on their own, and once as rows on a runtime with `acquire`."""
+"""The two helpers on their own, and once as rows on a runtime."""
+
+from collections.abc import Iterator
 
 import pytest
 
-from cordis import Effects, Runtime, State, acquire, bind, component
+from cordis import Component, Context, Fiber, FiberState, Inverse, Key, Runtime, component
 from cordis_helpers import Hooks, Registry
+
+THINGS: Key[Registry[str]] = Key("things", commutative=True)
 
 
 def test_each_registration_is_its_own_entry_and_its_remover_takes_only_that() -> None:
@@ -59,23 +63,27 @@ def test_the_same_hook_added_twice_is_two_registrations() -> None:
 
 
 async def test_contributors_come_and_go_without_reloading_the_broker_or_each_other() -> None:
-    @component
-    async def broker() -> Effects:
-        yield bind("things", Registry[str]("thing"))
+    @component(provide=(THINGS,))
+    def broker(ctx: Context, config: None) -> None:
+        ctx.set(THINGS, Registry[str]("thing"))
 
-    def contributor(name: str) -> object:
-        @component
-        async def row(*, things: Registry[str]) -> Effects:
-            yield acquire(things.register, name, name.upper())
+    def contributor(name: str) -> Component[None]:
+        @component(inject=(THINGS,))
+        def row(ctx: Context, config: None) -> Iterator[Inverse]:
+            yield ctx[THINGS].register(name, name.upper())
 
         return row
 
     rt = Runtime()
-    b = rt.mount(broker, id="things")
-    a, c = rt.mount(contributor("a"), id="a"), rt.mount(contributor("c"), id="c")
+    b = rt.root.use(broker)
+    a = rt.root.use(contributor("a"))
+    await rt.settle()  # siblings that start together register in no set order
+    c = rt.root.use(contributor("c"))
     await rt.settle()
-    registry: Registry[str] = rt.root.get("things")
-    assert registry.names == ["a", "c"]
-    await a.retire()
-    assert registry.names == ["c"] and c.state is State.ACTIVE and b.state is State.ACTIVE
+    assert isinstance(a, Fiber)
+    registry = rt.root.get(THINGS)
+    assert registry is not None and registry.names == ["a", "c"]
+    a.retire()
+    await a
+    assert registry.names == ["c"] and c.state is FiberState.ACTIVE and b.state is FiberState.ACTIVE
     await rt.shutdown()

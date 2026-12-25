@@ -1,8 +1,49 @@
 """What every test of the jail starts from."""
 
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from cordis import Component, Context, Fiber, Key, Runtime, component
+from runner_cordis_plugin.testing import BroughtUp
+
+
+def _providing(key: Key[Any], value: object) -> Component[None]:
+    @component(provide=(key,), name=f"given:{key.name}")
+    def given(ctx: Context, config: None) -> None:
+        ctx.set(key, value)
+
+    return given
+
+
+@pytest.fixture
+async def brought_up() -> AsyncIterator[BroughtUp]:
+    """Bring a row up in a runtime of its own, over the values given for the keys it reads, and
+    answer what it bound under `made`; a row that failed raises what it failed with. The runtimes
+    are shut down when the test ends."""
+    runtimes: list[Runtime] = []
+
+    async def up(
+        row: Component[Any], made: Key[Any], given: Mapping[Key[Any], object], config: object = None
+    ) -> Any:
+        rt = Runtime()
+        runtimes.append(rt)
+        for key, value in given.items():
+            rt.root.use(_providing(key, value))
+        fiber = rt.root.use(row, config)
+        await rt.settle()
+        assert isinstance(fiber, Fiber)
+        if fiber.outcome is not None:
+            raise fiber.outcome
+        bound = rt.root.get(made)
+        assert bound is not None, f"{row.name} bound nothing under {made.name!r}"
+        return bound
+
+    yield up
+    for rt in runtimes:
+        await rt.shutdown()
 
 
 @pytest.fixture(autouse=True)

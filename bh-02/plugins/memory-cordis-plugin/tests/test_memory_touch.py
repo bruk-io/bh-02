@@ -5,6 +5,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from bh_02_keys import COMMANDS, HOST, MEMORY, SYSTEM
+from cordis import Component, Context, Fiber, Key, Runtime, component
 from cordis.testing import drive
 from cordis_helpers import Hooks
 from memory_cordis_plugin import Memory, MemoryConfig, OnTouch, Transcript, files, on_touch
@@ -193,10 +195,13 @@ async def test_the_on_touch_row_adds_its_function_to_asides_and_asks_before_a_wr
     asides: Hooks[Callable[[Mapping[str, Any]], str]] = Hooks()
     access = _Access()
     found = Memory(MemoryConfig(root=str(tmp_path), home=str(tmp_path)))
-    effects = await drive(on_touch(memory=found, asides=asides, transcript=_Kept(), access=access))
-    assert [e.name for e in effects] == ["acquire", "acquire"]
-    assert effects[0].args[0] == asides.add and isinstance(told := effects[0].args[1], OnTouch)
-    assert effects[1].args == (access.before_write, told.before_write)
+    driven = await drive(on_touch, memory=found, asides=asides, transcript=_Kept(), access=access)
+    assert driven.raised is None
+    [told] = asides
+    assert isinstance(told, OnTouch)
+    assert list(access.writes) == [told.before_write]
+    await driven.revert()
+    assert list(asides) == [] and list(access.writes) == []
 
 
 def test_the_first_write_to_a_file_with_untold_instructions_is_refused_until_they_are_told(
@@ -225,9 +230,11 @@ def test_the_first_write_to_a_file_with_untold_instructions_is_refused_until_the
 
 class _Prompt:
     def __init__(self) -> None:
+        self.names: list[str] = []
         self.sections: list[Callable[[], str]] = []
 
     def add(self, name: str, section: Callable[[], str]) -> Callable[[], None]:
+        self.names.append(name)
         self.sections.append(section)
         return lambda: self.sections.remove(section)
 
@@ -238,25 +245,44 @@ class _Commands:
 
     def register(self, spec: Mapping[str, Any], run: Callable[[str], Awaitable[Any]]) -> Callable[[], None]:
         self.runs[spec["name"]] = run
-        return lambda: None
+
+        def remove() -> None:
+            del self.runs[spec["name"]]
+
+        return remove
 
 
 class _NoAuto:
     auto_memory = ""
 
 
+def _given(key: Key[Any, Any], value: object) -> Component[None]:
+    """A row that provides `value` under `key`."""
+
+    @component(provide=(key,), name=f"given:{key.name}")
+    def given(ctx: Context, config: None) -> None:
+        ctx.set(key, value)
+
+    return given
+
+
 async def test_the_memory_row_binds_memory_adds_its_section_and_offers_slash_memory(tmp_path: Path) -> None:
     _write(tmp_path / "CLAUDE.md", "Project.")
     prompt, commands = _Prompt(), _Commands()
     config = MemoryConfig(root=str(tmp_path), home=str(tmp_path / "home"), managed=str(tmp_path / "none"))
-    effects = await drive(files(system=prompt, commands=commands, host=_NoAuto(), config=config))
-    assert [(e.name, e.args[0]) for e in effects] == [
-        ("bind", "memory"),
-        ("acquire", prompt.add),
-        ("acquire", commands.register),
-    ]
-    found = effects[0].args[1]
-    assert isinstance(found, Memory) and effects[1].args[1:] == ("memory", found.text)
+    runtime = Runtime()
+    for key, value in ((SYSTEM, prompt), (COMMANDS, commands), (HOST, _NoAuto())):
+        runtime.root.use(_given(key, value))
+    row = runtime.root.use(files, config)
+    await runtime.settle()
+    assert isinstance(row, Fiber) and row.outcome is None
+    found = runtime.root.get(MEMORY)
+    assert isinstance(found, Memory)
+    assert prompt.names == ["memory"] and prompt.sections == [found.text]
     assert "Contents of CLAUDE.md (project instructions" in found.text()
-    run = effects[2].args[2]
+    [run] = commands.runs.values()
     assert "  ✓ CLAUDE.md: project instructions, checked into the codebase" in await run("")
+    row.retire()
+    await row
+    assert runtime.root.get(MEMORY) is None and prompt.sections == [] and commands.runs == {}
+    await runtime.shutdown()

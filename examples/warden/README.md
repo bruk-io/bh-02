@@ -23,14 +23,14 @@ uv run warden --tray                # a macOS menu bar app instead of running un
 
 `processes` is the paper's service broker (section 6.2), the same pattern `bh-02`'s `commands` row
 uses: one row binds it, and every managed process is its own `warden:supervised` contributor
-that `acquire`s a registration under `config.name`, undone (unregistered, then the process
+that yields the remover of its registration under `config.name`, undone (unregistered, then the process
 terminated) when its row leaves. Nothing depends on a contributor, only on the registry, so
 adding, removing or reconfiguring one managed process never reloads another. Add another
 process by adding another `[[plugin]]` block to a layer file with a unique row id, `use =
 "warden:supervised"` and its own `config.name`/`config.command` — see `supervisor.toml`.
 
 Iteration 1 (a single hardcoded process, no registry) is superseded by this; nothing about
-`enter`/undo as start/stop changed, only that it is now a contributor instead of the whole
+enter/undo as start/stop changed, only that it is now a contributor instead of the whole
 composition.
 
 ## Running the tray (macOS)
@@ -41,10 +41,10 @@ composition.
 which `warden` would otherwise be using for cordis's asyncio loop, so `--tray` inverts the
 usual arrangement:
 
-- The composition (`boot` + wait-until-cancelled + `shutdown`) runs on a **background
+- The composition (load + wait-until-cancelled + shutdown) runs on a **background
   thread**, in its own event loop.
 - The main thread constructs the tray app from the factory bound under `tray`
-  (`booted.runtime.root.get("tray")`) and blocks on its `.run()` — the AppKit run loop.
+  (`booted.runtime.root.get(TRAY)`) and blocks on its `.run()` — the AppKit run loop.
 - Quitting the tray is what ends everything: the tray's `on_quit` hook (set by
   `warden.bootstrap.run_with_tray` before calling `.run()`) cancels the background thread's
   task and joins it, which unwinds the composition through the same `Runtime.shutdown()`

@@ -1,17 +1,19 @@
-"""The rows: memory, bound under `memory`, which adds what loads at launch to the system prompt
+"""The rows: memory, provided under `memory`, which adds what loads at launch to the system prompt
 (`system.add`) and offers `/memory`; what loads on demand for the files an input opened, added
 to `asides`; and auto memory, a section of the system prompt for each conversation, and the
 `memory` tool that keeps it."""
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from cordis import Effects, acquire, bind, component
+from bh_02_keys import ACCESS, ASIDES, COMMANDS, HOST, MEMORY, SYSTEM, TOOLS, TRANSCRIPT
+from cordis import Context, Inverse, component
+from cordis_helpers import configured, require
 from memory_cordis_plugin.auto import AutoMemory
 from memory_cordis_plugin.directory import call
-from memory_cordis_plugin.keeping import MEMORY
+from memory_cordis_plugin.keeping import MEMORY as MEMORY_TOOL
 from memory_cordis_plugin.listing import SPEC, listing
 from memory_cordis_plugin.memory import Memory, MemoryConfig
 from memory_cordis_plugin.touch import Asides, OnTouch, Transcript
@@ -60,22 +62,26 @@ class _Registrar(Protocol):
     ) -> Callable[[], None]: ...
 
 
-@component(provides=("memory",))
-async def files(*, system: _System, commands: _Registrar, host: _Host, config: MemoryConfig) -> Effects:
+@component(inject=(SYSTEM, COMMANDS, HOST), provide=(MEMORY,))
+def files(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `memory` row: `use = "memory:files"`. Claude Code's memory: the CLAUDE.md files
     (and AGENTS.md, imports and rules) that load at launch, a section of the system prompt read
     fresh before each message the model reads; and `/memory`, which lists them, the auto memory
     index among them. It depends on `system`, `commands` and `host`, none of which a new
     conversation reloads."""
-    found = Memory(config, host.auto_memory)
-    yield bind("memory", found)
-    yield acquire(system.add, "memory", found.text)
+    settings = configured(config, MemoryConfig, "memory")
+    system = require(ctx[SYSTEM], _System, "memory: system")
+    commands = require(ctx[COMMANDS], _Registrar, "memory: commands")
+    host = require(ctx[HOST], _Host, "memory: host")
+    found = Memory(settings, host.auto_memory)
+    ctx.set(MEMORY, found)
+    yield system.add("memory", found.text)
 
     async def run(args: str) -> str:
         root, home = found.places()
         return listing(found.listed(), root, home, found.instruction_files)
 
-    yield acquire(commands.register, SPEC, run)
+    yield commands.register(SPEC, run)
 
 
 @runtime_checkable
@@ -86,8 +92,8 @@ class _Access(Protocol):
     def before_write(self, fn: Callable[[str], str | None]) -> Callable[[], None]: ...
 
 
-@component
-async def on_touch(*, memory: Touched, asides: Asides, transcript: Transcript, access: _Access) -> Effects:
+@component(inject=(MEMORY, ASIDES, TRANSCRIPT, ACCESS))
+def on_touch(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills an `on-touch` row: `use = "memory:on_touch"`. After each input, what loads on demand
     for the files it opened (a subdirectory's CLAUDE.md, a rule whose `paths` match) goes to the
     model as an aside to its result, each once a conversation (`OnTouch`). Before a write (`access`), a file
@@ -97,13 +103,17 @@ async def on_touch(*, memory: Touched, asides: Asides, transcript: Transcript, a
     each again, and a resumed one is not told again what its transcript says it was told. A row
     of its own, not the memory row, so a new conversation never takes the memory section out of
     the prompt and puts it back."""
+    memory = require(ctx[MEMORY], Touched, "on-touch: memory")
+    asides = require(ctx[ASIDES], Asides, "on-touch: asides")
+    transcript = require(ctx[TRANSCRIPT], Transcript, "on-touch: transcript")
+    access = require(ctx[ACCESS], _Access, "on-touch: access")
     told = OnTouch(memory, transcript)
-    yield acquire(asides.add, told)
-    yield acquire(access.before_write, told.before_write)
+    yield asides.add(told)
+    yield access.before_write(told.before_write)
 
 
-@component
-async def auto(*, system: _System, host: _Host, transcript: Transcript, tools: _Tools) -> Effects:
+@component(inject=(SYSTEM, HOST, TRANSCRIPT, TOOLS))
+def auto(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `memory-auto` row: `use = "memory:auto"`. Claude Code's auto memory: how the model
     keeps memories of its own across conversations, in the project's auto memory directory
     (`host.auto_memory`), and its MEMORY.md index, a section of the system prompt read at a
@@ -115,10 +125,13 @@ async def auto(*, system: _System, host: _Host, transcript: Transcript, tools: _
     `transcript` for the index's lifetime: a new conversation (`/clear`, `/compact`) starts a new
     row, which reads the index afresh, and registers the tool again, the same one. Disabling the
     row turns auto memory off; with no directory it adds nothing."""
-    del transcript  # its lifetime is this row's; nothing of it is read
+    system = require(ctx[SYSTEM], _System, "memory-auto: system")
+    host = require(ctx[HOST], _Host, "memory-auto: host")
+    require(ctx[TRANSCRIPT], Transcript, "memory-auto: transcript")  # its lifetime is this row's
+    tools = require(ctx[TOOLS], _Tools, "memory-auto: tools")
     if host.auto_memory:
         directory = Path(host.auto_memory)
         home = Path.home()
         named = f"~/{directory.relative_to(home)}" if directory.is_relative_to(home) else str(directory)
-        yield acquire(system.add, "memory: auto", AutoMemory(directory, named))
-        yield acquire(tools.register, MEMORY, partial(call, directory), runs="memory")
+        yield system.add("memory: auto", AutoMemory(directory, named))
+        yield tools.register(MEMORY_TOOL, partial(call, directory), runs="memory")

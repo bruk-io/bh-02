@@ -7,14 +7,17 @@ confines or not, while another tool run in bh-02's own process (`runs="host"`) i
 and the next conversation's prompt lists what was saved."""
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from cordis import Effects, Row, acquire, bind, component
+from bh_02_keys import HOST, LOOP, MODEL, OUTPUT, RUNNER, SYSTEM, TOOLS
+from cordis import Context, FiberState, Inverse, Key, component
+from cordis.composition import Entry, Tree
 from cordis.loader import Booted, boot
+from cordis_helpers import PluginResolver
 
 type Json = Mapping[str, Any]
 
@@ -63,35 +66,35 @@ class _Host:
         self.auto_memory = auto_memory
 
 
-@component(provides=("model",))
-async def fake_model(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("model", config["model"])
+@component(provide=(MODEL,))
+def fake_model(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(MODEL, config["model"])
 
 
-@component(provides=("output",))
-async def fake_output(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("output", config["screen"])
+@component(provide=(OUTPUT,))
+def fake_output(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(OUTPUT, config["screen"])
 
 
-@component(provides=("runner",))
-async def fake_runner(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("runner", _Runner(config["grades"]))
+@component(provide=(RUNNER,))
+def fake_runner(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(RUNNER, _Runner(config["grades"]))
 
 
-@component(provides=("host",))
-async def fake_host(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("host", _Host(config["auto_memory"]))
+@component(provide=(HOST,))
+def fake_host(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(HOST, _Host(config["auto_memory"]))
 
 
 async def _elsewhere(input: Json) -> Json:
     return {"content": "ran in bh-02's own process"}
 
 
-@component
-async def host_tool(*, tools: Any) -> Effects:
+@component(inject=(TOOLS,))
+def host_tool(ctx: Context, config: object) -> Iterator[Inverse]:
     """Another tool that runs in bh-02's own process: `runs="host"`, which is always asked."""
     spec = {"name": "elsewhere", "description": "Runs on the host.", "parameters": {"type": "object"}}
-    yield acquire(tools.register, spec, _elsewhere, runs="host")
+    yield ctx[TOOLS].register(spec, _elsewhere, runs="host")
 
 
 def _call(id: str, tool: str, input: Json | None = None) -> Json:
@@ -114,32 +117,44 @@ async def _booted(
     """The composition; `memory` is the host's `auto_memory` (None: it names none), and `auto` is
     whether the `memory-auto` row is in it."""
     rows = [
-        Row("loop", "agent:loop"),
-        Row("tools", "agent:tools"),
-        Row("transcript", "agent:transcript", {"path": None}),
-        Row("model", f"{__name__}:fake_model", {"model": model}),
-        Row("system", "agent:system", {"root": "."}),
-        Row("asides", "agent:asides"),
-        Row("access", "agent:access"),
-        Row("executor", "agent:executor"),
-        Row("output", f"{__name__}:fake_output", {"screen": screen}),
-        Row("runner", f"{__name__}:fake_runner", {"grades": grades}),
-        Row("approval", "runner:approval"),
-        Row("host", f"{__name__}:fake_host", {"auto_memory": str(memory) if memory else ""}),
-        Row("elsewhere", f"{__name__}:host_tool"),
-        *([Row("memory-auto", "memory:auto")] if auto else []),
+        Entry("loop", "agent:loop"),
+        Entry("tools", "agent:tools"),
+        Entry("transcript", "agent:transcript", config={"path": None}),
+        Entry("model", f"{__name__}:fake_model", config={"model": model}),
+        Entry("system", "agent:system", config={"root": "."}),
+        Entry("asides", "agent:asides"),
+        Entry("access", "agent:access"),
+        Entry("executor", "agent:executor"),
+        Entry("output", f"{__name__}:fake_output", config={"screen": screen}),
+        Entry("runner", f"{__name__}:fake_runner", config={"grades": grades}),
+        Entry("approval", "runner:approval"),
+        Entry("host", f"{__name__}:fake_host", config={"auto_memory": str(memory) if memory else ""}),
+        Entry("elsewhere", f"{__name__}:host_tool"),
+        *([Entry("memory-auto", "memory:auto")] if auto else []),
     ]
     async with asyncio.timeout(30):
-        booted = await boot([], rows, watch=None)
+        booted = await boot(Tree(tuple(rows), frozendict()), resolver=PluginResolver())
         await booted.runtime.settle()
-    assert all(state == "active" for state in booted.loader.status().values()), booted.loader.status()
+    states = {}
+    for row in rows:
+        fiber = booted.loader.fiber_of(row.id)
+        assert fiber is not None
+        states[row.id] = (fiber.state, fiber.outcome)
+    assert all(state is FiberState.ACTIVE for state, _ in states.values()), states
     return booted
+
+
+def _held(booted: Booted, key: Key[Any, Any]) -> Any:
+    """What the composition holds under `key`."""
+    value = booted.runtime.root.get(key)
+    assert value is not None, key.name
+    return value
 
 
 async def _reply(booted: Booted, message: str) -> list[str]:
     """What the tools answered to the message, in order."""
     async with asyncio.timeout(30):
-        events = [event async for event in booted.runtime.root.get("loop").reply(message)]
+        events = [event async for event in _held(booted, LOOP).reply(message)]
     return [str(e["content"]) for e in events if e.get("type") == "tool_result"]
 
 
@@ -177,14 +192,14 @@ async def test_the_next_conversation_s_prompt_lists_a_saved_memory_in_the_index(
     memory.mkdir()
     model = _Model([_call("1", "memory", _SAVE)], _END)
     booted = await _booted(model, _Screen(), _ENFORCED, memory)
-    system = booted.runtime.root.get("system")
+    system = _held(booted, SYSTEM)
     before = system.text()
     assert "MEMORY.md is not there yet" in before
     [saved] = await _reply(booted, "remember that I like tabs")
     assert saved.startswith("saved")
     assert "prefers-tabs" not in system.text()  # this conversation's prompt is fixed
     async with asyncio.timeout(30):
-        await booted.loader.restart("memory-auto")  # `/clear`: a new conversation
+        await booted.loader.revise(Entry("memory-auto", "memory:auto"))  # `/clear`: a new conversation
         await booted.runtime.settle()
     assert "Auto memory:" in system.text()
     assert "- [prefers-tabs](prefers-tabs.md): Tabs, not spaces" in system.text()
@@ -198,5 +213,5 @@ async def test_without_the_memory_auto_row_or_a_directory_for_it_there_is_no_mem
     """The tool is the row's: a composition without the row (a sub-agent's is one, always) has
     none, and so has one whose host names no auto memory directory."""
     booted = await _booted(_Model(_END), _Screen(), _ENFORCED, tmp_path if named else None, auto=auto)
-    assert booted.runtime.root.get("tools").get("memory") is None
+    assert _held(booted, TOOLS).get("memory") is None
     await booted.runtime.shutdown()

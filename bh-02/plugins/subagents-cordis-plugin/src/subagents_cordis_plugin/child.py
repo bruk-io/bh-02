@@ -77,12 +77,12 @@ PREFIX = "agents/"
 
 
 class Entry(Protocol):
-    """A parent row as its loader mounted it (cordis's `Entry`)."""
+    """A parent row as its loader mounted it (cordis's `composition.Entry`)."""
 
     @property
     def id(self) -> str: ...
     @property
-    def use(self) -> str: ...
+    def url(self) -> str: ...
     @property
     def config(self) -> Mapping[str, Any]: ...
     @property
@@ -100,11 +100,11 @@ _COMMANDS_USE = "commands:registry"
 
 
 def _is_agents(entry: Entry | None) -> bool:
-    return entry is not None and entry.use == _AGENTS_USE
+    return entry is not None and entry.url == _AGENTS_USE
 
 
 def _is_auto(entry: Entry | None) -> bool:
-    return entry is not None and entry.use == _AUTO_USE
+    return entry is not None and entry.url == _AUTO_USE
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +197,7 @@ def child_rows(
                 config["state"] = str(place / "claude") if place is not None else None
             if kind.model is not None:
                 config["default"] = kind.model
-        rows.append(ChildRow(prefixed(name, rid), entry.use, config))
+        rows.append(ChildRow(prefixed(name, rid), entry.url, config))
     uses = {row.use for row in rows}
     if _MEMORY_USE in uses and _COMMANDS_USE not in uses:
         rows.append(ChildRow(prefixed(name, "commands"), _COMMANDS_USE, {}))

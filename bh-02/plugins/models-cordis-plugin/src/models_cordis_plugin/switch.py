@@ -13,6 +13,7 @@ model row, which a ui names in what such a line says it waits for.
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from cordis_helpers import Job
@@ -24,9 +25,11 @@ type Answer = str | Sequence[Mapping[str, Any]]
 
 @runtime_checkable
 class Reloads(Protocol):
-    """What `/model` needs of the `loader` value (cordis.loader.Loader): which rows are running,
-    and the layers read again now."""
+    """What `/model` needs of the `loader` value: which rows are running, the layer files they
+    are composed from, in order, and those layers read again now."""
 
+    @property
+    def layers(self) -> Sequence[str | Path]: ...
     def status(self) -> dict[str, str]: ...
     async def reload(self) -> None: ...
 

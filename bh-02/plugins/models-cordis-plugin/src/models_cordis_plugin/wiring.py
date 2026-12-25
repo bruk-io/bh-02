@@ -1,15 +1,14 @@
 """The rows: the model itself, bound under `model`; the models there are, under `models`; and
 `/model`, which lists them and switches by name."""
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from cordis import Effects, Row, acquire, bind, component, enter
-from cordis.composition import format_layer
-from cordis.loader import Loader as _Mounting
-from cordis.loader import read_layer
+from bh_02_keys import COMMANDS, JOBS, LOADER, MODEL, MODELS
+from cordis import Context, Inverse, component
+from cordis_helpers import Row, configured, format_layer, read_layer, require
 from models_cordis_plugin.catalog import Catalog, Entries
 from models_cordis_plugin.named import ModelConfig
 from models_cordis_plugin.providers import opened
@@ -27,8 +26,8 @@ class _Registrar(Protocol):
     ) -> Callable[[], None]: ...
 
 
-@component(provides=("model",))
-async def model(*, config: ModelConfig) -> Effects:
+@component(provide=(MODEL,))
+async def model(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     """Fills a `model` row: `use = "models:model"`. The model `config.default` names, on its
     provider, entered for as long as the row is up (`/model` changes `default`, which reloads
     this row alone and whatever depends on `model`).
@@ -38,8 +37,14 @@ async def model(*, config: ModelConfig) -> Effects:
     each step says what is missing. A model that can't be used (an unknown name, a table
     with a problem) binds too, and each step says what is wrong with it.
     """
-    value = yield enter(opened(config))
-    yield bind("model", value)
+    manager = opened(configured(config, ModelConfig, "model"))
+    value = await manager.__aenter__()
+
+    async def leave() -> None:
+        await manager.__aexit__(None, None, None)
+
+    yield leave
+    ctx.set(MODEL, value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,27 +54,36 @@ class CatalogConfig:
     model_row: str = "model"
 
 
-@component(provides=("models",))
-async def catalog(*, loader: Entries, config: CatalogConfig) -> Effects:
+@component(inject=(LOADER,), provide=(MODELS,))
+def catalog(ctx: Context, config: object) -> None:
     """Fills a `models` row: `use = "models:catalog"`. The models there are and which one the
     model row names, read fresh from the layers and the models file each time; it depends on
     the loader, which a `/model` does not replace, so a switch never reloads it, nor `/model` itself,
     nor the status bar."""
-    yield bind("models", Catalog(loader, config.model_row))
+    settings = configured(config, CatalogConfig, "models")
+    found: Any = ctx[LOADER]
+    loader: Entries = require(found, Entries, "models: loader")
+    ctx.set(MODELS, Catalog(loader, settings.model_row))
 
 
-@component
-async def switch(
-    *, commands: _Registrar, loader: Reloads, models: Models, jobs: Queue, config: SwitchConfig
-) -> Effects:
+@component(inject=(COMMANDS, LOADER, MODELS, JOBS))
+def switch(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `switch` row: `use = "models:switch"`. `/model` lists the models (`models`), the
     current one marked, and `/model NAME` names NAME as the model row's `default` in the
     session's layer (`layer`, on the row `model_row`) and reloads the layers. The reload is
     queued in `jobs`, run after the command has answered, and one that fails is told to the
     person there. It depends on `models`, not `model`, so a switch never reloads it."""
-    files = [str(path) for path in loader.config.layers] if isinstance(loader, _Mounting) else []
-    chosen = Switch(loader, models, config, jobs, set_model, lambda layer, rid: shadowing(files, layer, rid))
-    yield acquire(commands.register, chosen.spec(), chosen.run)
+    settings = configured(config, SwitchConfig, "switch")
+    commands: _Registrar = require(ctx[COMMANDS], _Registrar, "switch: commands")
+    found: Any = ctx[LOADER]
+    loader: Reloads = require(found, Reloads, "switch: loader")
+    models: Models = require(ctx[MODELS], Models, "switch: models")
+    jobs: Queue = require(ctx[JOBS], Queue, "switch: jobs")
+    files = [str(path) for path in loader.layers]
+    chosen = Switch(
+        loader, models, settings, jobs, set_model, lambda layer, rid: shadowing(files, layer, rid)
+    )
+    yield commands.register(chosen.spec(), chosen.run)
 
 
 def set_model(layer: str, rid: str, model: str) -> None:

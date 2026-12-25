@@ -5,11 +5,13 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from cordis.loader import resolve
+from bh_02_keys import COMMANDS, RUNNER
 from cordis.testing import drive
-from runner_cordis_plugin import UNENFORCED, Runner, Unjailed, release, unconfined
+from cordis_helpers import resolve
+from runner_cordis_plugin import UNENFORCED, Mechanism, Runner, Unjailed, release, unconfined
+from runner_cordis_plugin.testing import BroughtUp
 
 
 class _Start:
@@ -58,7 +60,7 @@ class _Mechanism:
 
 async def test_release_asks_each_owner_to_stop_its_own_then_the_mechanism_and_says_what_each_said() -> None:
     log: list[str] = []
-    runner = Runner(_Mechanism(log))
+    runner = Runner(cast(Mechanism, _Mechanism(log)))
 
     def owner(name: str, said: str) -> Any:
         async def stop() -> str:
@@ -78,7 +80,7 @@ async def test_release_asks_each_owner_to_stop_its_own_then_the_mechanism_and_sa
 
 async def test_a_start_ends_a_release_and_is_told_to_each_watcher() -> None:
     mechanism = _Mechanism([])
-    runner = Runner(mechanism)
+    runner = Runner(cast(Mechanism, mechanism))
     assert runner.report() == UNENFORCED and runner.notice() == ""  # before any start: the mechanism's
     seen: list[int] = []
     stop_watching = runner.on_start(lambda started: seen.append(started.n))  # type: ignore[attr-defined]
@@ -94,7 +96,7 @@ async def test_a_start_ends_a_release_and_is_told_to_each_watcher() -> None:
 
 async def test_the_runner_hands_the_command_the_endpoint_it_started_the_program_on() -> None:
     mechanism = _Mechanism([])
-    started = await Runner(mechanism).start(lambda endpoint: ["x", endpoint], cwd="/w")
+    started = await Runner(cast(Mechanism, mechanism)).start(lambda endpoint: ["x", endpoint], cwd="/w")
     assert mechanism.argvs == [["x", "/s/1"]] and started.endpoint == "/s/1"
 
 
@@ -132,37 +134,38 @@ async def test_an_unconfined_start_chooses_a_short_socket_in_a_directory_of_its_
 
 async def test_the_runner_stops_no_program_itself() -> None:
     mechanism = _Mechanism([])
-    runner = Runner(mechanism)
+    runner = Runner(cast(Mechanism, mechanism))
     await runner.start(lambda endpoint: ["x", endpoint], cwd="/w")
     await runner.release()
     assert not mechanism.starts[0].stopped  # its owner registered no stop: it is the owner's
 
 
-async def test_an_unconfined_runner_holds_nothing_to_release() -> None:
+async def test_an_unconfined_runner_holds_nothing_to_release(brought_up: BroughtUp) -> None:
     assert await Unjailed().release() == ""
-    effects = await drive(unconfined())
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "runner")]
-    runner = effects[0].args[1]
+    runner = await brought_up(unconfined, RUNNER, {})
     assert isinstance(runner, Runner) and runner.report() == UNENFORCED
 
 
 async def test_the_release_row_offers_slash_release_over_the_runner() -> None:
     registered: list[tuple[Mapping[str, Any], Any]] = []
+    removed: list[str] = []
 
     class Commands:
         def register(self, spec: Mapping[str, Any], run: Any) -> Any:
             registered.append((spec, run))
-            return lambda: None
+            return lambda: removed.append(spec["name"])
 
-    runner = Runner(_Mechanism([]))
-    effects = await drive(release(runner=runner, commands=Commands()))
-    assert [e.name for e in effects] == ["acquire"]
-    effects[0].args[0](*effects[0].args[1:])
+    runner = Runner(cast(Mechanism, _Mechanism([])))
+    driven = await drive(release, runner=runner, commands=Commands())
+    assert driven.raised is None and len(driven.inverses) == 1
     ((spec, run),) = registered
     assert spec["name"] == "release" and "path the jail holds" in spec["help"]
     assert await run("") == "Nothing holds /w/private.txt."
     assert await Runner(Unjailed()).release() == ""
-    assert resolve("runner:release").inject == {"runner", "commands"}
+    assert set(resolve("runner:release").inject) == {RUNNER, COMMANDS}
+    assert not removed
+    await driven.revert()
+    assert removed == ["release"]
 
 
 async def test_nothing_running_and_nothing_held_is_said_so() -> None:
@@ -173,6 +176,6 @@ async def test_nothing_running_and_nothing_held_is_said_so() -> None:
             registered.append(run)
             return lambda: None
 
-    effects = await drive(release(runner=Runner(Unjailed()), commands=Commands()))
-    effects[0].args[0](*effects[0].args[1:])
+    driven = await drive(release, runner=Runner(Unjailed()), commands=Commands())
+    assert driven.raised is None
     assert await registered[0]("") == "Nothing runs in the runner, and it holds nothing."

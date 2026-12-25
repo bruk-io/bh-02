@@ -5,14 +5,18 @@ description = "A Textual app as the ui: input, output (whose confirm asks in a m
 requires-python = ">=3.15"
 dependencies = [
     "cordis",
+    "cordis-helpers",
     "textual>=8.2",
+    "bh-02-keys",
 ]
 
 [project.entry-points."cordis.plugins"]
 tui = "tui_cordis_plugin"
 
 [tool.uv.sources]
+bh-02-keys = { workspace = true }
 cordis = { workspace = true }
+cordis-helpers = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

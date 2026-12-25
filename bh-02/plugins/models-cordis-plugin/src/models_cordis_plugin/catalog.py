@@ -87,7 +87,7 @@ class Catalog:
         """The model row's config, when the row is `models:model` (None for another component,
         such as a fake a `--patch` names)."""
         entry = self._entry()
-        if entry is None or (entry.use is not None and entry.use != _MODELS):
+        if entry is None or (entry.url is not None and entry.url != _MODELS):
             return None
         raw: Mapping[str, Any] = entry.config or {}
         return ModelConfig(**{k: v for k, v in raw.items() if k in _FIELDS})
@@ -216,7 +216,7 @@ class Catalog:
         entry = self._entry()
         config = self._config()
         if config is None:
-            return {"name": str(getattr(entry, "use", "") or "none"), "provider": ""}
+            return {"name": str(getattr(entry, "url", "") or "none"), "provider": ""}
         try:
             name, outcome = resolution(config)
         except ModelsError as error:  # the row's own config is wrong: a layer's default is still its name
@@ -234,7 +234,7 @@ class Catalog:
         if config is None:
             entry = self._entry()
             return (
-                f"the {self._row!r} row is {getattr(entry, 'use', None) or 'not in the composition'}, not "
+                f"the {self._row!r} row is {getattr(entry, 'url', None) or 'not in the composition'}, not "
                 f"{_MODELS}, so it has no models to switch between"
             )
         try:

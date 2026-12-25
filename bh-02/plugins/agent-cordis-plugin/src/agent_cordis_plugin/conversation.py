@@ -189,7 +189,8 @@ class Kept(Protocol):
 
 @runtime_checkable
 class Rows(Protocol):
-    """What /compact needs of the `loader` value (cordis.loader.Loader): the rows' states, each
+    """What /compact needs of the `loader` value (the host's wrapper of
+    cordis.loader.Loader): the rows' states, each
     row as the loader mounted it (`rows`: its `entry`, so the transcript row's file is the one
     the running row writes, whatever the layer files say now), and a restart of several
     together."""
@@ -243,9 +244,9 @@ def kept_in(row: str, mounted: object, state: str | None) -> str:
         raise Unchanged(
             f"no {row!r} row is running, so there is no conversation to compact; /rows lists the rows"
         )
-    if (use := getattr(entry, "use", None)) != _TRANSCRIPT:
+    if (url := getattr(entry, "url", None)) != _TRANSCRIPT:
         raise Unchanged(
-            f"the {row!r} row is filled by {use}, not {_TRANSCRIPT}, so /compact can't write the "
+            f"the {row!r} row is filled by {url}, not {_TRANSCRIPT}, so /compact can't write the "
             "new conversation to its file; nothing changed"
         )
     config = getattr(entry, "config", None)

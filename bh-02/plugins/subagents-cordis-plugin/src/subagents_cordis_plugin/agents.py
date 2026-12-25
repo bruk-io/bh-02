@@ -1,6 +1,6 @@
 """The agents row's value: the `agent` and `agent_wait` tools' runs, the `asker` it binds over
 the parent's `output`, and the hand a child's loop is passed to it by. A plain library: the
-wiring gives it a way to mount a child (`Mount`, cordis's performer underneath) and the types
+wiring gives it a way to mount a child (`Mount`, `ctx.use` underneath) and the types
 there are (`Types`, read from bh-02's config directories), and never lets it touch the runtime.
 
 One run is one child: its type found (`kinds`), its start put to the person when it is past the
@@ -201,7 +201,7 @@ class Loop(Protocol):
 
 
 class _Child(Protocol):
-    """A mounted child, as a run ends it (cordis's `Fiber.retire`: idempotent), and why it never
+    """A mounted child, as a run ends it (its realm retired and removed: idempotent), and why it never
     came up: each of its rows that is not, and what it waits on."""
 
     async def retire(self) -> None: ...

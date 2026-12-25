@@ -1,4 +1,4 @@
-"""The rows driven by hand (what each binds or acquires, performed by nobody), and the ui row
+"""The rows driven by hand (what each registers, on a real frame) and, for what a row provides,
 booted for real, headless, under a runtime."""
 
 import asyncio
@@ -7,12 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from cordis import Effects, Runtime, bind, component
+from bh_02_keys import APPROVAL, FRAME, INPUT, LIFECYCLE, LOADER, MODELS, OUTPUT, RUNNER, SESSION
+from cordis import Component, Context, Key, Runtime, component
 from cordis.testing import drive
+from cordis_helpers import Hooks
 from tui_cordis_plugin import (
-    BhApp,
     Frame,
     History,
+    ModelField,
     StatusConfig,
     TuiConfig,
     TuiInput,
@@ -117,17 +119,43 @@ class _Sessions:
     resumed: bool = False
 
 
+def _providing(key: Key[Any, Any], value: object) -> Component[None]:
+    """A row that provides `key` as `value`."""
+
+    @component(provide=(key,), name=f"given:{key.name}")
+    def given(ctx: Context, config: None) -> None:
+        ctx.set(key, value)
+
+    return given
+
+
+async def _up_with_the_app(rt: Runtime, hooks: Hooks[Any], config: TuiConfig) -> Any:
+    """The ui row mounted over the host's lifecycle hooks; its fiber once everything settled."""
+    rt.root.use(_providing(LIFECYCLE, hooks))
+    row: Any = rt.root.use(ui, config)
+    await rt.settle()
+    assert row.outcome is None
+    return row
+
+
 async def test_the_app_row_binds_input_output_and_frame_from_the_app_it_runs() -> None:
-    app = BhApp()
-    effects = await drive(ui(config=TuiConfig(headless=True)), replies=[app])
-    assert [e.name for e in effects] == ["enter", "acquire", "observe", "bind", "bind", "bind"]
-    assert [e.args[0] for e in effects[3:]] == ["input", "output", "frame"]
-    output = effects[4].args[1]
-    assert isinstance(effects[3].args[1], TuiInput) and isinstance(output, TuiOutput)
-    assert effects[5].args[1] is app.frame
-    assert effects[1].args[0] == output.usage_field  # the usage field is the output's own
-    assert effects[2].args[0] == output.lifecycle  # it hears the composition change
-    assert hasattr(effects[0].args[0], "__aenter__")  # the app, run for as long as the row is up
+    rt, hooks = Runtime(), Hooks[Any]()
+    row = await _up_with_the_app(rt, hooks, TuiConfig(headless=True))
+    input, output, frame = rt.root.get(INPUT), rt.root.get(OUTPUT), rt.root.get(FRAME)
+    assert isinstance(input, TuiInput) and isinstance(output, TuiOutput) and isinstance(frame, Frame)
+    assert list(hooks) == [output.lifecycle]  # it hears the composition change
+    assert frame.fields() == {}  # no usage yet
+
+    async def events() -> AsyncIterator[Mapping[str, Any]]:
+        yield {"type": "usage", "input_tokens": 5, "output_tokens": 2}
+
+    await output.show(events())
+    assert frame.fields() == {"usage": "5 in · 2 out"}  # the usage field is the output's own
+    row.retire()
+    await row
+    assert frame.fields() == {} and list(hooks) == []
+    assert await asyncio.wait_for(input.read(), 2) is None  # the app ran only while the row was up
+    await rt.shutdown()
 
 
 async def test_with_a_history_the_app_row_enters_it_first_then_the_app(tmp_path: Path) -> None:
@@ -135,40 +163,56 @@ async def test_with_a_history_the_app_row_enters_it_first_then_the_app(tmp_path:
     path.write_text(
         '{"type": "user", "text": "hi"}\n{"type": "usage", "input_tokens": 5, "output_tokens": 2}\n'
     )
-    app = BhApp()
     async with History(str(path)) as history:
         assert history.recorded[0] == {"type": "user", "text": "hi"}  # entering reads it
-        effects = await drive(ui(config=TuiConfig(headless=True, history=str(path))), replies=[history, app])
-    assert [e.name for e in effects] == ["enter", "enter", "acquire", "observe", "bind", "bind", "bind"]
-    entered = effects[0].args[0]
-    assert isinstance(entered, History) and entered.path == str(path)
-    remove = effects[2].args[0]()  # the usage field starts from the session's history
-    assert app.frame.fields() == {"usage": "5 in · 2 out"}
-    remove()
-    assert app.frame.fields() == {}
+    rt = Runtime()
+    row = await _up_with_the_app(rt, Hooks[Any](), TuiConfig(headless=True, history=str(path)))
+    frame = rt.root.get(FRAME)
+    assert isinstance(frame, Frame)
+    assert frame.fields() == {"usage": "5 in · 2 out"}  # the usage field starts from the history
+    row.retire()
+    await row
+    assert frame.fields() == {}
+    await rt.shutdown()
 
 
 async def test_the_status_row_pushes_the_session_and_the_model_and_hears_the_model_row() -> None:
-    frame = Frame(lambda message: True)
+    frame, hooks = Frame(lambda message: True), Hooks[Any]()
     sessions = _Sessions("20260923-011910-58d9", resumed=True)
-    effects = await drive(
-        status(loader=_Loader(), models=_Models(), session=sessions, frame=frame, config=StatusConfig())
+    driven = await drive(
+        status,
+        StatusConfig(),
+        loader=_Loader(),
+        models=_Models(),
+        session=sessions,
+        frame=frame,
+        lifecycle=hooks,
     )
-    assert [e.name for e in effects] == ["acquire", "acquire", "observe"]
-    assert effects[0].args == (frame.status, "session", "20260923-011910-58d9 (resumed)", "58d9 ↻")
-    shown, heard = effects[1].args[0], effects[2].args[0]
-    assert heard.__self__ is shown.__self__  # the model field, shown and moved by its row's events
-    remove = shown()
-    assert frame.fields() == {"model": "haiku (claude-code)"}
-    remove()
+    assert driven.raised is None
+    assert frame.forms() == {
+        "session": ("20260923-011910-58d9 (resumed)", "58d9 ↻"),
+        "model": ("haiku (claude-code)", "haiku"),
+    }
+    (heard,) = hooks
+    assert isinstance(getattr(heard, "__self__", None), ModelField)  # moved by its row's events
+    await driven.revert()
+    assert frame.fields() == {} and list(hooks) == []
 
 
 async def test_with_no_session_the_status_row_shows_no_session_field() -> None:
     frame = Frame(lambda message: True)
-    effects = await drive(
-        status(loader=_Loader(), models=_Models(), session=_Sessions(), frame=frame, config=StatusConfig())
+    driven = await drive(
+        status,
+        StatusConfig(),
+        loader=_Loader(),
+        models=_Models(),
+        session=_Sessions(),
+        frame=frame,
+        lifecycle=Hooks[Any](),
     )
-    assert [e.name for e in effects] == ["acquire", "observe"]  # the model field alone
+    assert driven.raised is None
+    assert list(frame.fields()) == ["model"]  # the model field alone
+    await driven.revert()
 
 
 async def test_the_grades_row_shows_each_start_s_grades_and_tells_a_new_notice_once() -> None:
@@ -179,14 +223,10 @@ async def test_the_grades_row_shows_each_start_s_grades_and_tells_a_new_notice_o
     process's did."""
     frame, output = Frame(lambda message: True), _Output()
     runner = _Runner({"fs_write": "unenforced"})
-    effects = await drive(grades(runner=runner, approval=_Rule(runner), frame=frame, output=output))
-    assert [e.name for e in effects] == ["background", "acquire", "acquire"]
-    telling = effects[0].args[0]
-    told = asyncio.ensure_future(telling)
+    driven = await drive(grades, runner=runner, approval=_Rule(runner), frame=frame, output=output)
     try:
-        remove = effects[1].args[0]()
+        assert driven.raised is None
         assert frame.fields() == {"jail": "unjailed fs_write ✗"}  # before any start: the runner's
-        stop_watching = effects[2].args[0](*effects[2].args[1:])
         held = "The jail keeps inputs from reading /w/private.txt"
         runner.started(_Start(_CONFINED, held))
         assert frame.fields() == {"jail": render.jail_forms(True, _CONFINED)[0]}
@@ -194,14 +234,11 @@ async def test_the_grades_row_shows_each_start_s_grades_and_tells_a_new_notice_o
         runner.started(_Start(_CONFINED, held))  # the extensions process: the same notice
         runner.started(_Start({**_CONFINED, "network": "best_effort"}))  # nothing to say
         assert frame.fields()["jail"].startswith("unjailed")
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.01)
         assert output.shown == [{"type": "note", "text": held}]
-        stop_watching()
-        remove()
-        assert frame.fields() == {}
     finally:
-        told.cancel()
-        await asyncio.gather(told, return_exceptions=True)
+        await driven.revert()
+    assert frame.fields() == {} and runner.watches == []
 
 
 async def test_the_grades_row_tells_what_a_runner_says_before_any_start() -> None:
@@ -210,47 +247,46 @@ async def test_the_grades_row_tells_what_a_runner_says_before_any_start() -> Non
     said = "runner:confined cannot jail here: use `runner:unconfined` (or `bh-02 --no-jail`)"
     frame, output = Frame(lambda message: True), _Output()
     runner = _Runner({"fs_write": "unenforced"}, said)
-    effects = await drive(grades(runner=runner, approval=_Rule(runner), frame=frame, output=output))
-    told = asyncio.ensure_future(effects[0].args[0])
+    driven = await drive(grades, runner=runner, approval=_Rule(runner), frame=frame, output=output)
     try:
-        await asyncio.sleep(0)
+        assert driven.raised is None
+        await asyncio.sleep(0.01)
         assert output.shown == [{"type": "note", "text": said}]
     finally:
-        told.cancel()
-        await asyncio.gather(told, return_exceptions=True)
+        await driven.revert()
 
 
 async def test_the_app_row_under_a_runtime_and_a_row_over_frame_leaving_first() -> None:
-    """Booted for real (headless): the ports and frame are bound, a row that acquires a status
+    """Booted for real (headless): the ports and frame are bound, a row that registers a status
     field shows in the app, and retiring the ui unbinds everything and ends its input."""
 
     runner = _Runner({"fs_write": "unenforced"})
-
-    @component(provides=("runner", "approval", "loader", "models", "session"))
-    async def reported() -> Effects:
-        yield bind("runner", runner)
-        yield bind("approval", _Rule(runner))
-        yield bind("loader", _Loader())
-        yield bind("models", _Models())
-        yield bind("session", _Sessions("20260924-1"))
-
     rt = Runtime()
-    app_row = rt.mount(ui, config={"headless": True}, id="ui")
-    rt.mount(reported, id="reported")
-    rt.mount(status, id="status")
-    rt.mount(grades, id="grades")
+    for key, value in (
+        (RUNNER, runner),
+        (APPROVAL, _Rule(runner)),
+        (LOADER, _Loader()),
+        (MODELS, _Models()),
+        (SESSION, _Sessions("20260924-1")),
+    ):
+        rt.root.use(_providing(key, value))
+    app_row = await _up_with_the_app(rt, Hooks[Any](), TuiConfig(headless=True))
+    rt.root.use(status)
+    rt.root.use(grades)
     await rt.settle()
-    frame = rt.root.get("frame")
+    frame = rt.root.get(FRAME)
     assert isinstance(frame, Frame)
     assert frame.fields() == {
         "session": "20260924-1",
         "jail": "unjailed fs_write ✗",
         "model": "haiku (claude-code)",
     }
-    input = rt.root.get("input")
+    input = rt.root.get(INPUT)
+    assert isinstance(input, TuiInput)
     reading = asyncio.ensure_future(input.read())
-    await app_row.retire()
+    app_row.retire()
+    await app_row
     await rt.settle()
     assert await asyncio.wait_for(reading, 2) is None
-    assert rt.root.get("frame") is None and frame.fields() == {}  # status left before the app
+    assert rt.root.get(FRAME) is None and frame.fields() == {}  # status left before the app
     await rt.shutdown()

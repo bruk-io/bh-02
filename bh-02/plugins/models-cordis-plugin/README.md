@@ -186,7 +186,7 @@ own text when it is a name, else `default`.
 `/model NAME` switches by name, across providers: it asks `models.check(NAME)` first, so a name
 that is no model, or a model whose table has a problem, is said and changes nothing; then it
 names NAME as the model row's `default` in the session's layer (`layer`, on the row
-`model_row`) with cordis's `read_layer`/`format_layer` (`set_model`) and queues a `reload` of
+`model_row`) with `cordis_helpers`' `read_layer`/`format_layer` (`set_model`) and queues a `reload` of
 the layers (the watcher would notice too, half a second later), so the choice is composition
 and a resumed session keeps it. A NAME the row already names changes nothing; a later layer
 that sets the model row's config (a `--patch`, `shadowing`) would replace the session's whole,

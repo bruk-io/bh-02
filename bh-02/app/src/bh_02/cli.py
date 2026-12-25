@@ -38,7 +38,7 @@ from bh_02.bootstrap import (
     run,
     unreadable,
 )
-from cordis.loader import read_layer
+from cordis_helpers import read_layer
 from host_paths import config_home
 
 __all__ = ["main"]

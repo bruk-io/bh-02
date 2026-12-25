@@ -282,7 +282,7 @@ def _toml(key: Mapping[str, Any]) -> str:
 
 class _Entry:
     def __init__(self, config: dict[str, Any]) -> None:
-        self.id, self.use, self.config = "model", "models:model", config
+        self.id, self.url, self.config = "model", "models:model", config
 
 
 class _Loader:

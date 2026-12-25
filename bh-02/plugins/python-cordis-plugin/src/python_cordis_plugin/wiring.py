@@ -2,10 +2,12 @@
 tool that sends it inputs, registered with `tools`, with what the model is told about it added to
 `system`, and the process's stop registered for `/release`."""
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any, Protocol, runtime_checkable
 
-from cordis import Effects, acquire, component, enter
+from bh_02_keys import ACCESS, APPROVAL, CARRIED, RUNNER, SYSTEM, TOOLS
+from cordis import Context, Inverse, component
+from cordis_helpers import configured, require
 from python_cordis_plugin.client import Access, Calls, PythonProcess, PythonProcessConfig, Rule, Runner
 from python_cordis_plugin.python import PYTHON, shown_call
 
@@ -56,17 +58,8 @@ class _Keeps(Protocol):
     def add(self, fn: Callable[[], str]) -> Callable[[], None]: ...
 
 
-@component
-async def tool(
-    *,
-    runner: _Runs,
-    approval: Rule,
-    tools: _Tools,
-    system: _Sections,
-    access: Access,
-    carried: _Keeps,
-    config: PythonProcessConfig,
-) -> Effects:
+@component(inject=(RUNNER, APPROVAL, TOOLS, SYSTEM, ACCESS, CARRIED))
+async def tool(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     """Fills a `python` row: `use = "python:tool"`. Starts a persistent Python process in the
     runner and registers the `python(code)` tool with `tools` (each call runs as an input in it;
     the loop asks the `approval` rule first, shown as its code), and adds what the model is told
@@ -85,8 +78,22 @@ async def tool(
     model or the ui keeps the namespace, and so does a reload of the loop; swapping the runner
     starts a new process, which is the honest thing for a new runner to mean. A restart
     (`/clear`) registers the same tool again, so the loop reloads with nothing."""
-    started = yield enter(PythonProcess(runner, config, access, rule=approval, tools=tools))
-    yield acquire(runner.on_release, started.stopped)
-    yield acquire(tools.register, PYTHON, started.call, show=shown_call)
-    yield acquire(system.add, "python", started.instructions)
-    yield acquire(carried.add, started.carried)
+    settings = configured(config, PythonProcessConfig, "python")
+    runner = require(ctx[RUNNER], _Runs, "python: runner")
+    approval = require(ctx[APPROVAL], Rule, "python: approval")
+    tools = require(ctx[TOOLS], _Tools, "python: tools")
+    system = require(ctx[SYSTEM], _Sections, "python: system")
+    access = require(ctx[ACCESS], Access, "python: access")
+    carried = require(ctx[CARRIED], _Keeps, "python: carried")
+
+    process = PythonProcess(runner, settings, access, rule=approval, tools=tools)
+    started = await process.__aenter__()
+
+    async def leave() -> None:
+        await process.__aexit__(None, None, None)
+
+    yield leave
+    yield runner.on_release(started.stopped)
+    yield tools.register(PYTHON, started.call, show=shown_call)
+    yield system.add("python", started.instructions)
+    yield carried.add(started.carried)

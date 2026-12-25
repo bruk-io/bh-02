@@ -2,6 +2,6 @@
 
 from warden_cordis_plugin.process import Process, ProcessConfig, managed_process
 from warden_cordis_plugin.registry import Processes
-from warden_cordis_plugin.wiring import registry, supervised
+from warden_cordis_plugin.wiring import PROCESSES, registry, supervised
 
-__all__ = ["Process", "ProcessConfig", "Processes", "managed_process", "registry", "supervised"]
+__all__ = ["PROCESSES", "Process", "ProcessConfig", "Processes", "managed_process", "registry", "supervised"]

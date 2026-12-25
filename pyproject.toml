@@ -66,7 +66,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RET"]
 strict = true
 python_version = "3.15"
 # docs/hooks: the documentation site's MkDocs hook
-files = ["bh-02/app/src", "bh-02/plugins/*/src", "libs/cordis/src", "libs/cordis-helpers/src", "libs/host-paths/src", "examples/*/app/src", "examples/*/plugins/*/src", "docs/hooks"]
+files = ["bh-02/app/src", "bh-02/plugins/*/src", "libs/cordis/src", "libs/cordis-helpers/src", "libs/host-paths/src", "libs/bh-02-keys/src", "libs/warden-keys/src", "examples/*/app/src", "examples/*/plugins/*/src", "docs/hooks"]
 
 # bruk-io/brig ships no py.typed marker (at the commit the runner plugin pins), so mypy would skip
 # it as untyped; the runner plugin's jail and brig_spec are the only modules that import it.
@@ -211,6 +211,9 @@ allow = [
 [tool.pypeeker.no-impure-functions]
 include = ["bh_02.*", "warden.*", "*_cordis_plugin.*"]
 exclude = [
+    # rows that hold an async context manager for as long as they are up: a cordis effect is an
+    # inverse, so the row enters it itself and yields the exit
+    "extensions_cordis_plugin.wiring:process", "python_cordis_plugin.wiring:tool", "tui_cordis_plugin.wiring:ui",
     # the session's history: read once when the ui row enters it, appended to as the transcript draws
     "tui_cordis_plugin.history:History.read", "tui_cordis_plugin.history:History.record",
     "tui_cordis_plugin.history:History.__aenter__",

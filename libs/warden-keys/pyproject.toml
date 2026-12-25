@@ -1,0 +1,34 @@
+[project]
+name = "warden-keys"
+version = "0.1.0"
+description = "The keys warden's plugins wire themselves by: one Key object per name"
+requires-python = ">=3.15"
+dependencies = ["cordis"]
+
+[tool.uv.sources]
+cordis = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/warden_keys"]
+
+# warden-keys' own gate, run by scripts/arch-check from this directory.
+[tool.pypeeker]
+src = ["src"]
+plugins = ["pypeeker_rules.apps"]
+rules = [
+    "init-reexport-only",
+    "import-time-side-effects",
+    "no-hidden-global-mutation",
+    "no-impure-functions",
+    "under-exposed-access",
+]
+
+[tool.pypeeker.visibility]
+mode = "library"
+
+[tool.pypeeker.no-impure-functions]
+include = ["warden_keys.*"]

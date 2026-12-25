@@ -4,8 +4,8 @@ Two rows. `warden:registry` binds `Processes`, a broker (the paper's service bro
 6.2, the same pattern bh-02's `commands` row, `commands_cordis_plugin`'s `Commands`, uses) under the `processes` key, depending
 on nothing. `warden:supervised` spawns `config.command` as a subprocess when it activates,
 registers the resulting `Process` (its `pid`) into `processes` under `config.name`, and — on
-the way out — unregisters it and terminates it, in that order (an `acquire` effect over
-`enter`, undone last-acquired-first). `config` is a `ProcessConfig` (`name: str`, `command:
+the way out — unregisters it and terminates it, in that order (the registration's remover is yielded
+after the process's exit, and inverses run newest first). `config` is a `ProcessConfig` (`name: str`, `command:
 tuple[str, ...]`, default `("sleep", "100")`).
 
 One `warden:supervised` row per managed process; each depends only on `processes`, never on

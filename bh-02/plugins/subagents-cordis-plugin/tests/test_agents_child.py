@@ -33,7 +33,7 @@ from subagents_cordis_plugin import (
 @dataclass(frozen=True)
 class _Entry:
     id: str
-    use: str
+    url: str
     config: Mapping[str, Any] = field(default_factory=dict)
     disabled: bool = False
 
@@ -103,7 +103,7 @@ def test_a_type_naming_a_model_sets_it_and_a_parent_in_memory_has_children_in_me
 
 
 def test_the_report_is_the_last_step_s_text_its_stop_and_the_usage_summed() -> None:
-    events = [
+    events: list[dict[str, Any]] = [
         {"type": "text", "text": "Let me look."},
         {"type": "tool_call", "id": "1", "name": "python", "input": {}},
         {"type": "usage", "input_tokens": 100, "output_tokens": 10, "cost_usd": 0.01},

@@ -37,6 +37,10 @@ exclude = [
     # the registry mutates itself by design: each registration is an entry with its own remover
     "cordis_helpers.registry:Registry.register", "cordis_helpers.registry:Registry.register.remove",
     "cordis_helpers.registry:Hooks.add", "cordis_helpers.registry:Hooks.add.remove",
+    # while_up's report: it asks the ended task for its error and calls the row's `failed`
+    "cordis_helpers.jobs:_ended",
+    # the one read of a layer file; parsing and composing it are pure
+    "cordis_helpers.layers:read_layer",
 ]
 
 [tool.pypeeker.over-exposed-module-symbol]

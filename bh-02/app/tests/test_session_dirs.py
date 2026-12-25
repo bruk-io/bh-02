@@ -24,8 +24,7 @@ from bh_02.sessions import (
     state_root,
     with_model,
 )
-from cordis import Row
-from cordis.loader import read_layer
+from cordis_helpers import Row, read_layer
 from models_cordis_plugin import ModelConfig, ModelsError, opened, resolved
 from models_cordis_plugin.openai.testing import StubServer
 

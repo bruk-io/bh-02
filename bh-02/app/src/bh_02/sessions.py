@@ -39,9 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, assert_never
 
-from cordis import Row
-from cordis.composition import format_layer
-from cordis.loader import read_layer
+from cordis_helpers import Row, format_layer, read_layer
 from host_paths import Link, config_home, passes, read_beneath, roots, state_home
 
 __all__ = [

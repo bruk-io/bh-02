@@ -25,10 +25,13 @@ __all__ = [
 
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 
-_EXAMPLE = """    from cordis import Effects, acquire, component
+_EXAMPLE = """    from cordis import Key, component
 
-    @component
-    async def todo(*, commands, system) -> Effects:
+    COMMANDS = Key("commands")
+    SYSTEM = Key("system")
+
+    @component(inject=(COMMANDS, SYSTEM))
+    def todo(ctx, config):
         items: list[str] = []
 
         async def run(args: str) -> str:
@@ -37,8 +40,8 @@ _EXAMPLE = """    from cordis import Effects, acquire, component
             return "\\n".join(items) or "nothing to do"
 
         spec = {"name": "todo", "help": "Keep a to-do list", "usage": "/todo [ITEM]"}
-        yield acquire(commands.register, spec, run)
-        yield acquire(system.add, "The person keeps a to-do list with /todo.")"""
+        yield ctx[COMMANDS].register(spec, run)
+        yield ctx[SYSTEM].add("The person keeps a to-do list with /todo.")"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,25 +160,29 @@ def instructions(
         f"session here. {consent}",
         "",
         "An extension is cordis components, the same kind of part bh-02 itself is made of. A "
-        "component is an async generator function marked @component: its keyword-only "
-        "parameters are the keys it needs, and it yields effects. It runs only while every key "
-        "it needs is bound, and starts again when one is replaced. When it leaves (its module "
-        "changed or was deleted, a key it needs went), its effects are undone in reverse; a "
-        "setup that raises undoes what it had done. So what it keeps in memory starts afresh "
-        "then: keep what must last in a file. For example:",
+        "component is a function of `(ctx, config)` marked `@component(...)`: `inject` names "
+        "the keys it needs, read as `ctx[KEY]`, and `provide` the keys it sets. A `Key` is "
+        "matched by its name. It runs only while every key it needs is provided, and starts "
+        "again when one is replaced. What it yields are inverses (functions of no arguments, "
+        "such as a remover), called newest first when it leaves (its module changed or was "
+        "deleted, a key it needs went); a setup that raises undoes what it had done. So what it "
+        "keeps in memory starts afresh then: keep what must last in a file. It may be a plain "
+        "function, a generator, or async. For example:",
         "",
         _EXAMPLE,
         "",
-        "The effects, all from cordis, each yielded:",
-        "- `acquire(fn, *args)` calls `fn` and keeps the remover it returns, called when the "
-        "component leaves: how you register anything.",
-        "- `bind(key, value)` provides `value` under `key`, for another extension's component to "
-        "depend on by naming a parameter `key`.",
-        "- `enter(cm)` enters an async context manager and holds it while the component lives.",
-        "- `background(coro)` runs work the component owns, cancelled when it leaves: anything "
-        "that keeps going, such as a status field it updates.",
-        "Annotate a parameter with a typing Protocol and cordis checks the value against it "
-        "before the component starts.",
+        "What a component does:",
+        "- `yield ctx[KEY].register(...)` (or `add`, `status`): each registration returns its "
+        "remover; yield it, and it is called when the component leaves.",
+        "- `ctx.set(KEY, value)` provides `value` under `KEY`, for another extension's "
+        "component to inject; name `KEY` in `provide`, and do not yield what `set` returns.",
+        "- an async context manager is held with `value = await cm.__aenter__()`, then by "
+        "yielding an async function that calls `await cm.__aexit__(None, None, None)`.",
+        "- `yield while_up(coro, failed)` (`from cordis_helpers import while_up`) runs work the "
+        "component owns, cancelled when it leaves: anything that keeps going, such as a status "
+        "field it updates. `failed` is called with the error that ends it, and is the only "
+        "report of one: pass `lost(ctx)` (`from cordis_helpers import lost`) to have status.json "
+        "say the component's work failed, and with what.",
         "",
         "What an extension reaches of bh-02, each only to add to it, each call returning its remover:",
         "- `commands.register(spec, run)`: a slash command for the person. `spec` has `name` "
@@ -193,14 +200,15 @@ def instructions(
         "is added, changed or removed; whether a tool added mid-conversation can be called "
         "before the next conversation (/clear, /compact) is your model's, and the aside says. "
         "One bh-02 refuses is in status.json's `problems`, saying why.",
-        "Whatever an extension added leaves with it, through `acquire` or not.",
+        "Whatever an extension added leaves with it, its remover yielded or not.",
         "",
         "Try a component in your REPL before you write its file: cordis is importable there "
         "(`import asyncio, cordis.testing`), and "
-        "`asyncio.run(cordis.testing.drive(todo(commands=fake, system=fake)))` runs it with the "
-        "fakes you pass (any object with the methods it calls: a types.SimpleNamespace will do) "
-        "and returns the effects it yielded, unperformed (an effect's `.name` and `.args`). "
-        f"{more}help(cordis.background) and the like say more. Whether each extension "
+        "`asyncio.run(cordis.testing.drive(todo, commands=fake, system=fake))` runs it with a "
+        "fake for each key it injects, by name (any object with the methods it calls: a "
+        "types.SimpleNamespace will do). The result's `.raised` is what it raised (None when it "
+        "worked: drive does not raise it) and `.inverses` what it yielded. "
+        f"{more}help(cordis.component) and the like say more. Whether each extension "
         f"loaded, and each component's traceback when one failed, is in {where}/status.json a "
         "moment after your write.",
     ]

@@ -3,15 +3,16 @@ they ask for; the operator's commands registered into the broker; and `!`, a she
 the prefix claimed in it."""
 
 import functools
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
+from bh_02_keys import COMMANDS, HOST, JOBS, LOADER, OUTPUT
 from commands_cordis_plugin.jobs import Jobs
 from commands_cordis_plugin.operations import Loader, Operator, Queue
 from commands_cordis_plugin.registry import Commands, CommandSpec, Run
 from commands_cordis_plugin.shell_command import ShellCommandConfig, run_line
-from cordis import Effects, acquire, background, bind, component
-from cordis_helpers import perform
+from cordis import Context, Inverse, component
+from cordis_helpers import configured, lost, perform, require, while_up
 
 __all__ = ["jobs", "operator", "registry", "shell_command"]
 
@@ -37,22 +38,24 @@ class _Notices(Protocol):
     async def notice(self, message: str) -> None: ...
 
 
-@component(provides=("jobs",))
-async def jobs(*, output: _Notices) -> Effects:
+@component(inject=(OUTPUT,), provide=(JOBS,))
+def jobs(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `jobs` row: `use = "commands:jobs"`. The restarts commands queue (`put`), run one
     at a time in this row's own work, a failure told to the person (`output.notice`); and
     whether any is pending (`settled`), which the chat row waits on before it reads a line. It
     depends on `output` alone, which never reloads, so no restart it runs reloads it."""
+    output = require(ctx[OUTPUT], _Notices, "jobs: output")
     value = Jobs(output.notice)
-    yield background(perform(value.queue, lambda why: output.notice(why)))
-    yield bind("jobs", value)
+    # a job's own failure is told by `perform`; `lost` records the loop's own, should it die
+    yield while_up(perform(value.queue, output.notice), lost(ctx))
+    ctx.set(JOBS, value)
 
 
-@component(provides=("commands",))
-async def registry() -> Effects:
+@component(provide=(COMMANDS,))
+def registry(ctx: Context, config: object) -> None:
     """Fills a `commands` row: `use = "commands:registry"`. Rows register commands into it, and
     rows in a layer claim line prefixes."""
-    yield bind("commands", Commands())
+    ctx.set(COMMANDS, Commands())
 
 
 @runtime_checkable
@@ -64,8 +67,8 @@ class _Keyed(Protocol):
     def key_envs(self) -> Mapping[str, Sequence[str]]: ...
 
 
-@component
-async def shell_command(*, commands: _Claimant, config: ShellCommandConfig, host: _Keyed) -> Effects:
+@component(inject=(COMMANDS, HOST))
+def shell_command(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `shell-command` row: `use = "commands:shell_command"`. A line starting with `!`
     (`prefix`) runs as a shell command, as the person, in the project (`cwd`), its output
     captured and stopped at its `timeout`; what it printed is shown, and the model reads it with
@@ -73,21 +76,27 @@ async def shell_command(*, commands: _Claimant, config: ShellCommandConfig, host
     keys read (`host.key_envs`), as it lacks `ANTHROPIC_*` and `CLAUDE*`. It claims the prefix in
     `commands`, which only a layer's row can: an extension reaches `commands` through its
     `register` alone."""
+    settings = configured(config, ShellCommandConfig, "shell-command")
+    commands = require(ctx[COMMANDS], _Claimant, "shell-command: commands")
+    host = require(ctx[HOST], _Keyed, "shell-command: host")
     spec: CommandSpec = {
         "name": "shell",
         "help": "run COMMAND in your shell, here, as you; the model reads its output with your next message",
         "usage": "COMMAND",
     }
-    run = functools.partial(run_line, config=config, withheld=frozenset(host.key_envs))
-    yield acquire(commands.claim, config.prefix, spec, run)
+    run = functools.partial(run_line, config=settings, withheld=frozenset(host.key_envs))
+    yield commands.claim(settings.prefix, spec, run)
 
 
-@component
-async def operator(*, commands: _Registrar, loader: Loader, jobs: Queue) -> Effects:
+@component(inject=(COMMANDS, LOADER, JOBS))
+def operator(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills an `operator` row: `use = "commands:operator"`. /rows, /explain and /restart, over
     the loader that mounted it. A restart is queued in `jobs`, run after the command has
     answered, and one that fails is told to the person there. It depends on neither `model` nor
     `models`, so a composition without them keeps these commands, and a switch never reloads
     it."""
-    for spec, run in Operator(loader, jobs).specs:
-        yield acquire(commands.register, spec, run)
+    commands = require(ctx[COMMANDS], _Registrar, "operator: commands")
+    loader: Loader = require(ctx[LOADER], Loader, "operator: loader")
+    queue: Queue = require(ctx[JOBS], Queue, "operator: jobs")
+    for spec, run in Operator(loader, queue).specs:
+        yield commands.register(spec, run)

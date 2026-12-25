@@ -6,6 +6,7 @@ immediate quit by calling `on_quit()` itself and returning, so these tests call
 `run_with_tray` directly rather than driving anything interactively.
 """
 
+import importlib
 import os
 import shutil
 import sys
@@ -15,14 +16,15 @@ from typing import Any
 
 import pytest
 
-from cordis import Row
+from cordis_helpers import Row
 from warden import CompositionError, layers
 from warden.bootstrap import run_with_tray
 
 # An importable module of a fake `tray` row: binds a factory the same shape `warden-systray:
 # tray` does, but `run()` fires `on_quit` itself instead of opening a menu bar.
 _FAKE_TRAY = """
-from cordis import Effects, bind, component
+from cordis import Context, component
+from warden_keys import PROCESSES, TRAY
 
 captured: dict[str, object] = {}
 
@@ -39,9 +41,10 @@ class FakeApp:
             self.on_quit()
 
 
-@component(provides=("tray",))
-async def app(*, processes):
-    yield bind("tray", lambda: FakeApp(processes))
+@component(inject=(PROCESSES,), provide=(TRAY,))
+def app(ctx: Context, config: object) -> None:
+    processes = ctx[PROCESSES]
+    ctx.set(TRAY, lambda: FakeApp(processes))
 """
 
 
@@ -50,9 +53,7 @@ def fake_tray(tmp_path: Path) -> Iterator[Any]:
     (tmp_path / "faketray.py").write_text(_FAKE_TRAY)
     sys.path.insert(0, str(tmp_path))
     try:
-        import faketray
-
-        yield faketray
+        yield importlib.import_module("faketray")
     finally:
         sys.path.remove(str(tmp_path))
         sys.modules.pop("faketray", None)

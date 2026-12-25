@@ -3,14 +3,17 @@ layer, and the row that registers it on a runtime."""
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from cordis import Effects, Row, Runtime, bind, component
-from cordis.loader import read_layer
+from bh_02_keys import COMMANDS, JOBS, LOADER, MODELS
+from cordis import Context, Fiber, Runtime, component
+from cordis_helpers import Row, read_layer
 from models_cordis_plugin import Switch, SwitchConfig, model_list, set_model, shadowing, switch
 
 
 class _Loader:
+    layers: tuple[str, ...] = ()
+
     def __init__(self) -> None:
         self.reloads = 0
         self.rows = {"loop": "active", "model": "active"}
@@ -223,17 +226,18 @@ async def test_the_switch_row_registers_model_and_queues_the_reload_in_jobs(tmp_
     layer.write_text('[[plugin]]\nid = "model"\nconfig = { default = "haiku" }\n')
     commands, jobs, loader = _Commands(), _Jobs(), _Failing()
 
-    @component(provides=("commands", "loader", "models", "jobs"))
-    async def around() -> Effects:
-        yield bind("commands", commands)
-        yield bind("loader", loader)
-        yield bind("models", _Models())
-        yield bind("jobs", jobs)
+    @component(provide=(COMMANDS, LOADER, MODELS, JOBS))
+    def around(ctx: Context, config: None) -> None:
+        ctx.set(COMMANDS, commands)
+        ctx.set(LOADER, cast(Any, loader))  # the key is typed for the host's loader
+        ctx.set(MODELS, _Models())
+        ctx.set(JOBS, jobs)
 
     rt = Runtime()
-    rt.mount(around, id="around")
-    rt.mount(switch, id="switch", config=SwitchConfig(layer=str(layer)))
+    rt.root.use(around)
+    row = cast(Fiber, rt.root.use(switch, {"layer": str(layer)}))
     await rt.settle()
+    assert row.outcome is None
     answer: Sequence[Any] = await commands.runs["model"]("sonnet")
     assert answer[0]["text"].startswith("switching to sonnet")
     assert read_layer(layer) == [Row("model", config={"default": "sonnet"})]

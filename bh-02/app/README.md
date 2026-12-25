@@ -90,9 +90,9 @@ and the loader's error, which names the row, the `use` it wrote and the plugins 
 the layer is the one to change. After a pull that renames a plugin, install again with
 `--reinstall`, since plugins are read from what is installed.
 
-`run()` says that before it mounts a row, because the ui row depends on nothing and would draw the
+`run()` says that before it mounts a row, because the ui row waits on no other row and would draw the
 app first: it reads the layers, refuses a row with no `use` that no layer below it added (a
-`LayerError` naming the file, the row and what to add; cordis's `compose` would raise a
+`LayerError` naming the file, the row and what to add; `cordis_helpers.compose` would raise a
 ValueError), and resolves every enabled row's `use` (a `NotStarted`, in the words the loader gives
 an unresolved row). A row that is waiting on a key no row binds, or whose component fails, is
 known only by starting rows, so the ui may draw before that error: holding the ui until the chat
@@ -138,8 +138,8 @@ runner:unconfined       binds Runner                       depends on nothing
 runner:approval         binds Approval                     depends on Runner
 runner:release          registers /release                 depends on Runner, Commands
 python:tool             registers python, its stop         depends on Runner, Approval, Tools, System, Access, Carried
-tui:ui                  binds Input, Output, Frame         depends on nothing (its config)
-tui:status              pushes session and model fields    depends on Loader, Models, Session, Frame
+tui:ui                  binds Input, Output, Frame         depends on Lifecycle (the shell's; no row of a layer)
+tui:status              pushes session and model fields    depends on Loader, Lifecycle, Models, Session, Frame
 tui:grades              pushes the jail field              depends on Runner, Approval, Frame, Output
 tui:palette             pushes the palette's commands      depends on Commands, Frame
 chat:converse           runs the chat, binds Done          depends on Loop, Input, Output, Commands, Jobs
@@ -184,7 +184,7 @@ is, a pure core and a thin shell:
   first `at`, else their modification time), each with its replies, their steps and calls, and
   each sub-agent under the call that started it, or after the conversations by its own times when no
   call names it, and its row reloads by time, each marked `first` when its row id is not in the records
-  before it in its run (cordis has no first-load event, so a row's first load is recorded as a `reload`;
+  before it in its run (there is no first-load event, so a row's first load is recorded as a `reload`;
   a run is the records from the file's start or a `run` line to the next, and the `run` line is no
   reload, so a resumed session's boot, all rows seen in the run before, is `first` again). `rendered`
   lays it out as lines, in local time, with every control character stripped, each row reload a line of
@@ -210,14 +210,14 @@ is, a pure core and a thin shell:
 What it does not show yet: the raw request, which needs the agent plugin's pure projection functions
 in a library both may import.
 
-The row reloads are kept by the shell, not read from the transcript: `run()` appends a listener to the
-runtime beside `--trace`'s (`_row_log`), which hears every row's lifecycle event, sub-agents' rows
+The row reloads are kept by the shell, not read from the transcript: `run()` adds a listener to the
+`lifecycle` events (`cordis_helpers.Watched`) beside `--trace`'s (`_row_log`), which hears every row's lifecycle event, sub-agents' rows
 (`agents/NAME/...`) included, and for the two that count queues a line to `host_paths.Appender`, which
 writes it on a thread at 0600, so the event loop never waits on a disk. The first line it writes, when
 it opens the log, is `{at, kind: "run"}` and names no row: a session resumed goes on in the same file
 (the appender appends), and the line is where one run's rows end and the next one's begin. `reload` is a row's setup
 beginning (it came up, was restarted, or a dependency was replaced) and `failed` its setup raising,
-with the error; cordis emits no `restart`, a restarted row's old fiber ends `unloading` and `inactive`
+with the error; there is no `restart` event, a restarted row's old fiber ends `unloading` and `inactive`
 and the new one begins with a `reload`; so does a row's first load, which the file does not mark, and
 the trajectory tells it by the row id (a row's first record in its run). A write that fails ends the
 log and not the run, and the shell says so once after the app has exited: the file, when its first

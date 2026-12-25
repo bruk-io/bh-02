@@ -23,11 +23,13 @@ _KEY = "sk-live-0123456789abcdef"
 @dataclass
 class _Entry:
     id: str
-    use: str | None
+    url: str | None
     config: dict[str, Any]
 
 
 class _Loader:
+    layers: tuple[str, ...] = ()
+
     def __init__(self, *entries: _Entry) -> None:
         self.entries_now = list(entries)
 

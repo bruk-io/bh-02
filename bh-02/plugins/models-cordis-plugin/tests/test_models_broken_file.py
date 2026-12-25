@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from cordis.loader import read_layer
+from cordis_helpers import read_layer
 from models_cordis_plugin import (
     Catalog,
     ModelConfig,
@@ -57,7 +57,7 @@ _BAD_DEFAULTS = {
 @dataclass
 class _Entry:
     id: str
-    use: str | None
+    url: str | None
     config: dict[str, Any]
 
 
@@ -215,6 +215,8 @@ async def _switch(path: Path, tmp_path: Path, name: str, **config: Any) -> tuple
             queued.append(job)
 
     class _Reloads:
+        layers: tuple[str, ...] = ()
+
         def status(self) -> dict[str, str]:
             return {"model": "active"}
 

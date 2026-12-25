@@ -1,13 +1,15 @@
 """The chat row on a runtime: a port swap, a failure reaching the bootstrap."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any, cast
 
 import pytest
 
+from bh_02_keys import COMMANDS, DONE, INPUT, JOBS, LOOP, OUTPUT
 from chat_cordis_plugin.testing import Echo, Noted, Queued, Screen, Typed
 from chat_cordis_plugin.wiring import converse
-from cordis import Effects, Inspection, Runtime, State, bind, component
+from cordis import Component, Context, Fiber, FiberState, Runtime, component
 
 
 async def _until(condition: Callable[[], bool]) -> None:
@@ -18,38 +20,62 @@ async def _until(condition: Callable[[], bool]) -> None:
             await asyncio.sleep(0.01)
 
 
-def model_row(what: object) -> object:
-    @component
-    async def loop() -> Effects:
-        yield bind("loop", what)
+def model_row(what: object) -> Component[None]:
+    @component(provide=(LOOP,), name="loop")
+    def loop(ctx: Context, config: None) -> None:
+        ctx.set(LOOP, what)
 
     return loop
 
 
-def ui_row(input: object, output: object) -> object:
-    @component
-    async def ui() -> Effects:
-        yield bind("input", input)
-        yield bind("output", output)
+def ui_row(input: object, output: object) -> Component[None]:
+    @component(provide=(INPUT, OUTPUT), name="ui")
+    def ui(ctx: Context, config: None) -> None:
+        ctx.set(INPUT, input)
+        ctx.set(OUTPUT, output)
 
     return ui
 
 
-@component
-async def commands_row() -> Effects:
+def commands_row(commands: object, jobs: object) -> Component[None]:
     """The commands and jobs a session also needs, a row of its own as in a real composition."""
-    yield bind("commands", Noted())
-    yield bind("jobs", Queued())
+
+    @component(provide=(COMMANDS, JOBS), name="commands")
+    def rows(ctx: Context, config: None) -> None:
+        ctx.set(COMMANDS, commands)
+        ctx.set(JOBS, jobs)
+
+    return rows
+
+
+def mounted[C](rt: Runtime, row: Component[C]) -> Fiber:
+    fiber = rt.root.use(row)
+    assert isinstance(fiber, Fiber)
+    return fiber
+
+
+async def removed(rt: Runtime, fiber: Fiber) -> None:
+    """Take a row out, so another may provide its keys."""
+    fiber.retire()
+    await fiber
+    rt.remove(fiber)
+    await rt.settle()
+
+
+async def ended(rt: Runtime) -> None:
+    """Wait for the chat to end, as the shell does: by `done`."""
+    await rt.settle()
+    await asyncio.wait_for(cast("asyncio.Task[None]", rt.root.get(DONE)), 2)
 
 
 async def test_the_session_ends_when_the_input_runs_out() -> None:
     echo, screen = Echo(), Screen()
     rt = Runtime()
-    rt.mount(model_row(echo), id="loop")
-    rt.mount(ui_row(Typed("hello", None), screen), id="ui")
-    rt.mount(commands_row, id="commands")
-    rt.mount(converse, id="chat")
-    await asyncio.wait_for(rt.idle(), 2)  # returns when the loop has ended: nothing left running
+    mounted(rt, model_row(echo))
+    mounted(rt, ui_row(Typed("hello", None), screen))
+    mounted(rt, commands_row(Noted(), Queued()))
+    mounted(rt, converse)
+    await ended(rt)  # `done` resolves when the loop has ended
     assert screen.shown == ["hello "]
     await rt.shutdown()
 
@@ -58,23 +84,24 @@ async def test_replacing_the_ui_restarts_the_loop_and_keeps_the_conversation() -
     echo = Echo()
     first, second = Screen(), Screen()
     rt = Runtime()
-    loop = rt.mount(model_row(echo), id="loop")
-    ui = rt.mount(ui_row(Typed("to the first"), first), id="ui")
-    rt.mount(commands_row, id="commands")
-    chat = rt.mount(converse, id="chat")
+    loop = mounted(rt, model_row(echo))
+    ui = mounted(rt, ui_row(Typed("to the first"), first))
+    mounted(rt, commands_row(Noted(), Queued()))
+    chat = mounted(rt, converse)
     await rt.settle()
     await _until(lambda: first.shown == ["to the first "])
 
-    await ui.retire()  # the chat row waits: its ports are gone
-    await rt.settle()
-    assert chat.state is State.INACTIVE
-    assert Inspection(rt).waiting_on(chat) == ["input", "output"]
+    kept = loop.committed
+    await removed(rt, ui)  # the chat row waits: its ports are gone
+    assert chat.state is FiberState.INACTIVE
+    context = cast("Context", chat.ctx)
+    assert [key.name for key in chat.inject if context.get(key) is None] == ["input", "output"]
 
-    rt.mount(ui_row(Typed("to the second", None), second), id="ui")
-    await asyncio.wait_for(rt.idle(), 2)
+    mounted(rt, ui_row(Typed("to the second", None), second))
+    await ended(rt)
     assert second.shown == ["to the second "]
     assert echo.seen == ["to the first", "to the second"]  # one conversation, two interfaces
-    assert Inspection(rt).fiber("loop") is loop  # the model never restarted
+    assert loop.state is FiberState.ACTIVE and loop.committed is kept  # the model never restarted
     await rt.shutdown()
 
 
@@ -84,25 +111,19 @@ async def test_what_a_command_left_for_the_model_survives_the_chat_row_s_restart
     commands, typed, screen = Noted(), Typed("!git diff"), Screen()
     first, second = Echo(), Echo()
 
-    @component
-    async def held_commands() -> Effects:
-        yield bind("commands", commands)
-        yield bind("jobs", Queued())
-
     rt = Runtime()
-    loop = rt.mount(model_row(first), id="loop")
-    rt.mount(ui_row(typed, screen), id="ui")
-    rt.mount(held_commands, id="commands")
-    chat = rt.mount(converse, id="chat")
+    loop = mounted(rt, model_row(first))
+    mounted(rt, ui_row(typed, screen))
+    mounted(rt, commands_row(commands, Queued()))
+    chat = mounted(rt, converse)
     await rt.settle()
     await _until(lambda: commands.ran == ["!git diff"])
-    await loop.retire()  # a model switch: the chat row goes down with the loop
-    await rt.settle()
-    assert chat.state is State.INACTIVE
-    rt.mount(model_row(second), id="loop")
+    await removed(rt, loop)  # a model switch: the chat row goes down with the loop
+    assert chat.state is FiberState.INACTIVE
+    mounted(rt, model_row(second))
     typed.type("review this")
     typed.type(None)
-    await asyncio.wait_for(rt.idle(), 2)
+    await ended(rt)
     assert first.seen == []
     assert second.seen == ["(the person ran git diff)\n\nreview this"]
     await rt.shutdown()
@@ -120,24 +141,24 @@ async def test_an_unexpected_failure_in_the_loop_reaches_the_bootstrap() -> None
             await asyncio.Event().wait()
 
     rt = Runtime()
-    rt.mount(model_row(Echo()), id="loop")
-    rt.mount(ui_row(Broken(), Screen()), id="ui")
-    rt.mount(commands_row, id="commands")
-    rt.mount(converse, id="chat")
+    mounted(rt, model_row(Echo()))
+    mounted(rt, ui_row(Broken(), Screen()))
+    mounted(rt, commands_row(Noted(), Queued()))
+    mounted(rt, converse)
     with pytest.raises(RuntimeError, match="the terminal fell over"):
-        await asyncio.wait_for(rt.idle(), 2)
+        await ended(rt)
     await rt.shutdown()
 
 
 async def test_a_row_bound_to_the_wrong_shape_fails_the_chat_at_load_with_a_message() -> None:
     rt = Runtime()
-    rt.mount(model_row("not a model"), id="loop")
-    rt.mount(ui_row(Typed(), Screen()), id="ui")
-    rt.mount(commands_row, id="commands")
-    chat = rt.mount(converse, id="chat")
+    mounted(rt, model_row("not a model"))
+    mounted(rt, ui_row(Typed(), Screen()))
+    mounted(rt, commands_row(Noted(), Queued()))
+    chat = mounted(rt, converse)
     await rt.settle()
-    assert chat.state is State.FAILED
-    assert "chat: loop is bound to a str, which is missing reply" in str(chat.error)
+    assert chat.outcome is not None
+    assert "chat: loop is bound to a str, which is missing reply" in str(chat.outcome)
     await rt.shutdown()
 
 
@@ -149,29 +170,24 @@ async def test_a_line_typed_during_a_restart_a_command_queued_reaches_the_new_lo
     pending = Queued()
 
     class Restarting(Noted):
-        async def run(self, line: str) -> str | list[dict[str, object]]:
+        async def run(self, line: str) -> str | list[Mapping[str, Any]]:
             pending.hold()  # the command queued a restart
             return await super().run(line)
 
-    @component
-    async def commands_and_jobs() -> Effects:
-        yield bind("commands", Restarting())
-        yield bind("jobs", pending)
-
     typed, screen, first, second = Typed("/clear", "again"), Screen(), Echo(), Echo()
     rt = Runtime()
-    loop = rt.mount(model_row(first), id="loop")
-    rt.mount(ui_row(typed, screen), id="ui")
-    rt.mount(commands_and_jobs, id="commands")
-    rt.mount(converse, id="chat")
+    loop = mounted(rt, model_row(first))
+    mounted(rt, ui_row(typed, screen))
+    mounted(rt, commands_row(Restarting(), pending))
+    mounted(rt, converse)
     await rt.settle()
     await _until(lambda: {"type": "note", "text": "cleared"} in screen.events)  # /clear answered
     assert first.seen == []  # waiting on the restart, not reading `again`
-    await loop.retire()  # the restart: the chat row goes down with the loop, holding no line
-    rt.mount(model_row(second), id="loop")
+    await removed(rt, loop)  # the restart: the chat row goes down with the loop, holding no line
+    mounted(rt, model_row(second))
     await rt.settle()
     pending.done()
     typed.type(None)
-    await asyncio.wait_for(rt.idle(), 2)
+    await ended(rt)
     assert first.seen == [] and second.seen == ["again"]
     await rt.shutdown()

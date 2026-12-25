@@ -566,7 +566,8 @@ def test_the_palette_runs_a_command_and_the_status_bar_follows_the_model(launch:
     ready = app.wait_for(_READY, 60)
     app.wait_for("model: e/fake", after=0)
     app.press(b"\x10")  # Ctrl-P
-    opened = app.wait_for("/restart", after=ready)  # an operator command, offered in the palette
+    # an operator command, offered in the palette, which lists by name: /restart is below the fold
+    opened = app.wait_for("/explain", after=ready)
     app.type("rows")  # the palette's search, then Enter on the hit
     ran = app.wait_for("tui:palette", after=opened)  # /rows's table names the palette's own row
     app.press(b"\x10")  # Ctrl-P again: a model by name is an entry of its own

@@ -24,6 +24,8 @@ import cordis
 import memory_cordis_plugin
 from agent_cordis_plugin import ToolBroker
 from bh_02.bootstrap import (
+    Booted,
+    booted,
     code_directories,
     code_packages,
     config_directories,
@@ -32,8 +34,7 @@ from bh_02.bootstrap import (
     run,
     unreadable,
 )
-from cordis import Row
-from cordis.loader import boot
+from cordis_helpers import Row
 from extensions_cordis_plugin import Extensions, ExtensionsConfig
 from python_cordis_plugin import PythonProcess, PythonProcessConfig, worker_argv
 from runner_cordis_plugin import (
@@ -159,7 +160,7 @@ async def test_unjailed_an_input_and_an_extension_are_both_put_to_the_person_by_
     project = tmp_path / "project"
     plugins = project / ".bh-02" / "plugins"
     plugins.mkdir(parents=True)
-    source = "from cordis import Effects, component\n"
+    source = "from cordis import component\n"
     (plugins / "todo.py").write_text(source)
     extensions = f'[[plugin]]\nid = "extensions"\nconfig = {{ root = "{project}" }}\n'
     patch = _inputs(composition, "6 * 7", extra=extensions)
@@ -663,14 +664,16 @@ def _code() -> tuple[str, ...]:
 
 
 _HELLO = """
-from cordis import Effects, acquire, component
+from cordis import Key, component
 
-@component
-async def hello(*, commands) -> Effects:
+COMMANDS = Key("commands")
+
+@component(inject=(COMMANDS,))
+def hello(ctx, config):
     async def run(args: str) -> str:
         return f"hello {args}"
 
-    yield acquire(commands.register, {"name": "hello", "help": "Say hello", "usage": "/hello NAME"}, run)
+    yield ctx[COMMANDS].register({"name": "hello", "help": "Say hello", "usage": "/hello NAME"}, run)
 """
 
 
@@ -1156,8 +1159,7 @@ async def test_on_linux_a_layer_file_saved_by_rename_reloads_and_no_later_input_
         return f'[[plugin]]\nid = "{name}"\nuse = "nowhere:{name}"\ndisabled = true\n'
 
     mine.write_text(row("one"))
-    booted = await boot([mine], watch=0.05)
-    try:
+    async with booted([mine], watch=0.05) as up:
         jail = BrigJail(BrigConfig(), _Host(paths=(str(mine.resolve()),)))
         async with _python(jail, PythonProcessConfig(root=str(project))) as process:
             rewrite = _append_to(mine, "w", row("planted"))
@@ -1168,16 +1170,14 @@ async def test_on_linux_a_layer_file_saved_by_rename_reloads_and_no_later_input_
             saved.replace(mine)  # the person's save
             await _ended(group)
             for _ in range(100):
-                if set(booted.loader.rows) == {"two"}:
+                if set(up.loader.rows) == {"two"}:
                     break
                 await asyncio.sleep(0.02)
-            assert set(booted.loader.rows) == {"two"}  # the person's edit applies
+            assert set(up.loader.rows) == {"two"}  # the person's edit applies
             out = await process.run(rewrite)
             assert "DENIED" in out, out
             await asyncio.sleep(0.3)  # the loader looks every 0.05 s
-            assert set(booted.loader.rows) == {"two"} and mine.read_text() == row("two")
-    finally:
-        await booted.runtime.shutdown()
+            assert set(up.loader.rows) == {"two"} and mine.read_text() == row("two")
 
 
 @pytest.mark.usefixtures("_needs_a_jail")
@@ -1196,15 +1196,14 @@ async def test_a_layer_file_in_a_directory_of_the_project_can_t_be_swapped_by_mo
     def row(name: str) -> str:
         return f'[[plugin]]\nid = "{name}"\nuse = "nowhere:{name}"\ndisabled = true\n'
 
-    async def until(rows: set[str]) -> set[str]:
+    async def until(up: Booted, rows: set[str]) -> set[str]:
         for _ in range(100):
-            if set(booted.loader.rows) == rows:
+            if set(up.loader.rows) == rows:
                 break
             await asyncio.sleep(0.02)
-        return set(booted.loader.rows)
+        return set(up.loader.rows)
 
     mine.write_text(row("one"))
-    booted = await boot([mine], watch=0.05)
     swap = (
         "import os\n"
         "for step in ('rename', 'mkdir', 'write'):\n"
@@ -1219,21 +1218,19 @@ async def test_a_layer_file_in_a_directory_of_the_project_can_t_be_swapped_by_mo
         "    except OSError as error:\n"
         "        print(step, 'DENIED', type(error).__name__)\n"
     )
-    try:
+    async with booted([mine], watch=0.05) as up:
         jail = BrigJail(BrigConfig(), _Host(paths=(str(mine.resolve()),)))
         async with _python(jail, PythonProcessConfig(root=str(project))) as process:
             saved = project / "conf" / "mine.toml.tmp"
             saved.write_text(row("two"))
             saved.replace(mine)  # the person's save, by rename
-            assert await until({"two"}) == {"two"}  # applies
+            assert await until(up, {"two"}) == {"two"}  # applies
             out = await process.run(swap)
             assert "write DENIED" in out, out
             await asyncio.sleep(0.3)  # the loader looks every 0.05 s
-            assert set(booted.loader.rows) == {"two"}, out  # nothing of the input's applied
+            assert set(up.loader.rows) == {"two"}, out  # nothing of the input's applied
             if sys.platform == "linux":
                 assert "rename DENIED" in out and mine.read_text() == row("two"), out
-    finally:
-        await booted.runtime.shutdown()
 
 
 @pytest.mark.usefixtures("_needs_a_jail")

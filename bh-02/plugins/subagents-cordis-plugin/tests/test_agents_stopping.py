@@ -1,4 +1,4 @@
-"""`Agents` itself, with a child mounted by a fake (the cordis performer is the boundary): what
+"""`Agents` itself, with a child mounted by a fake (the cordis mount is the boundary): what
 `/agents stop` does about a child that ends on its own meanwhile, and what a background run that
 failed and was never waited for leaves behind."""
 

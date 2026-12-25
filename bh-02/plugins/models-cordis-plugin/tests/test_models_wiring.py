@@ -1,14 +1,15 @@
 """The rows driven by hand: the model row binds its named model's provider, entered, and starts
 nothing; one it can't use still binds, saying why at each step; the catalog binds `models`."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from cordis.testing import drive
-from models_cordis_plugin import Catalog, CatalogConfig, ModelConfig, ModelsError, Unusable, catalog, model
+from bh_02_keys import LOADER, MODEL, MODELS
+from cordis import Context, Fiber, Key, Runtime, component
+from models_cordis_plugin import Catalog, ModelConfig, ModelsError, Unusable, catalog, model
 from models_cordis_plugin.claude_code import ClaudeCodeError, ClaudeCodeModel
 from models_cordis_plugin.openai import OpenAIModel
 
@@ -18,15 +19,13 @@ def _own_models_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
 
 
-async def _bound(config: ModelConfig) -> Any:
-    """What the row binds under `model`, entered as the runtime would enter it."""
-    first = await drive(model(config=config))
-    manager = first[0].args[0]  # the provider's value, to be entered
-    entered = await manager.__aenter__()
-    effects = await drive(model(config=config), [entered])  # the runtime sends back what it entered
-    assert [e.name for e in effects] == ["enter", "bind"] and effects[1].args[0] == "model"
-    assert effects[1].args[1] is entered
-    return entered, manager
+async def _bound(config: ModelConfig) -> tuple[Any, Runtime]:
+    """What the row binds under `model`, on a runtime, and the runtime: shut it down to leave."""
+    rt = Runtime()
+    fiber = cast(Fiber, rt.root.use(model, {f.name: getattr(config, f.name) for f in fields(config)}))
+    await rt.settle()
+    assert fiber.outcome is None
+    return rt.root.get(MODEL), rt
 
 
 _SUB = {"sub": {"provider": "claude-code", "models": {"sonnet": {"id": "sonnet"}, "haiku": {"id": "haiku"}}}}
@@ -36,12 +35,12 @@ async def test_a_claude_code_model_binds_and_the_credential_is_read_at_the_first
     tmp_path: Path,
 ) -> None:
     config = ModelConfig(default="sub/sonnet", extra=_SUB, state=str(tmp_path / "state"))
-    bound, manager = await _bound(config)
+    bound, rt = await _bound(config)
     assert isinstance(bound, ClaudeCodeModel)  # an async context manager: left with the row
     with pytest.raises(ClaudeCodeError, match="the endpoint has no `key`"):
         async for _ in bound.complete([{"role": "user", "content": "hi"}], []):
             pass
-    await manager.__aexit__(None, None, None)
+    await rt.shutdown()
 
 
 async def test_a_model_from_the_models_file_on_an_openai_endpoint(tmp_path: Path) -> None:
@@ -49,9 +48,9 @@ async def test_a_model_from_the_models_file_on_an_openai_endpoint(tmp_path: Path
     models.write_text(
         '[local]\nprovider = "openai"\nbase_url = "http://127.0.0.1:9/v1"\nmodels.llama.id = "llama3.2"\n'
     )
-    bound, manager = await _bound(ModelConfig(default="local/llama", models=str(models)))
+    bound, rt = await _bound(ModelConfig(default="local/llama", models=str(models)))
     assert isinstance(bound, OpenAIModel)
-    await manager.__aexit__(None, None, None)
+    await rt.shutdown()
 
 
 _M = {"m": {"id": "y"}}  # one model, `x/m`
@@ -85,21 +84,21 @@ _M = {"m": {"id": "y"}}  # one model, `x/m`
 async def test_a_model_that_can_t_be_used_still_binds_and_each_step_says_why(
     config: ModelConfig, said: str
 ) -> None:
-    bound, manager = await _bound(config)
+    bound, rt = await _bound(config)
     assert isinstance(bound, Unusable)
     for _ in range(2):  # every step, not only the first
         with pytest.raises(ModelsError) as raised:
             async for _ in bound.complete([{"role": "user", "content": "hi"}], []):
                 pass
         assert said in raised.value.message
-    await manager.__aexit__(None, None, None)
+    await rt.shutdown()
 
 
 async def test_a_factory_provider_is_given_the_model_s_table() -> None:
     endpoint = {"provider": f"{__name__}:_factory", "shared": 1, "models": {"f": {"id": "f1", "own": 2}}}
-    bound, manager = await _bound(ModelConfig(default="fake/f", extra={"fake": endpoint}))
+    bound, rt = await _bound(ModelConfig(default="fake/f", extra={"fake": endpoint}))
     assert bound == {"provider": f"{__name__}:_factory", "shared": 1, "id": "f1", "own": 2}
-    await manager.__aexit__(None, None, None)
+    await rt.shutdown()
 
 
 def _factory(table: Any) -> Any:
@@ -113,7 +112,7 @@ def _failing(table: Any) -> Any:
 @dataclass
 class _Entry:
     id: str
-    use: str | None
+    url: str | None
     config: dict[str, Any]
 
 
@@ -123,7 +122,17 @@ class _Loader:
 
 
 async def test_the_catalog_row_binds_the_models_over_the_loader() -> None:
-    effects = await drive(catalog(loader=_Loader(), config=CatalogConfig()))
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "models")]
-    bound = effects[0].args[1]
+    loader: Key[Any] = LOADER
+
+    @component(provide=(loader,))
+    def host(ctx: Context, config: None) -> None:
+        ctx.set(loader, _Loader())
+
+    rt = Runtime()
+    rt.root.use(host)
+    fiber = cast(Fiber, rt.root.use(catalog))
+    await rt.settle()
+    assert fiber.outcome is None
+    bound = rt.root.get(MODELS)
     assert isinstance(bound, Catalog) and bound.current() == {"name": "sub/haiku", "provider": "claude-code"}
+    await rt.shutdown()

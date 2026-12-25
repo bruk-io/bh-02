@@ -9,6 +9,7 @@ from tui_cordis_plugin.app import BhApp, running
 from tui_cordis_plugin.history import History, Replay, replayable
 from tui_cordis_plugin.ports import AppCrashed, Bridge, Frame, TuiInput, TuiOutput
 from tui_cordis_plugin.status import (
+    Changes,
     CommandSink,
     CommandSource,
     Confinement,
@@ -29,6 +30,7 @@ __all__ = [
     "AppCrashed",
     "BhApp",
     "Bridge",
+    "Changes",
     "Frame",
     "CommandSink",
     "CommandSource",

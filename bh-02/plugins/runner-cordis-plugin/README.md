@@ -117,7 +117,7 @@ The modules:
   jail). Not when the project is that directory or inside it: the deny would leave the project
   read-only, so bh-02 run in its own config lets the model write there, as in any project.
   Nor bh-02's own code (`host.code`: the directory of every package bh-02 runs, its own,
-  cordis's, cordis_helpers's, brig's, host_paths's and each installed plugin's, as installed, as
+  cordis's, cordis_helpers's, bh_02_keys's, brig's, host_paths's and each installed plugin's, as installed, as
   named and as resolved, found by name with `importlib.util.find_spec`, which imports nothing)
   where one is under a writable root: bh-02 working on its own checkout (`uv run` in
   it, `uv tool install --editable`), or run from a home the checkout is in. bh-02 imports
