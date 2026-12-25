@@ -55,6 +55,7 @@ _NOT_RUN = (
     "error: python takes",
     "error: python needs",
     "error: the python tool",
+    "error: the REPL could not be started again (",
 )
 # The marker `python_cordis_plugin/worker.py` puts where it cut an output (`_Repl._capped`).
 _CUT = re.compile(r"\n\.\.\. \[([0-9]+) characters cut here(?:; all of it is in [^\n]*)?\] \.\.\.\n")
