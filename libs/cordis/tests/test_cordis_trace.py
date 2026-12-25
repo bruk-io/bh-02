@@ -20,12 +20,13 @@ from collections.abc import Iterator
 from typing import Any, get_args
 
 import pytest
-from libs.cordis.tests.conftest import CACHE, COUNTER, DB, PORT
+from libs.cordis.tests.conftest import CACHE, COUNTER, DB, IDS, PORT
 
 from cordis import FiberState, Impl, Key, KeyEq
 from cordis.calculus import (
     NINE,
     EqLookup,
+    Invertible,
     Root,
     Row,
     Rule,
@@ -617,6 +618,68 @@ def test_transpose_refuses_a_registry_that_is_not_well_formed() -> None:
     assert isinstance(refused, Violation)
     assert refused.claim == "Lemma 78(1)"
     assert "not well formed" in refused.detail
+
+
+def _operators(key: Key[Any, Any], start: object, first: Stage, second: Stage, /) -> Trace:
+    """A provider of `key` and two consumers that each operate on it once, their L-Finish steps
+    adjacent at indices 7 and 8."""
+    consumes = frozendict({key: None})
+    return _trace(
+        Step(
+            "O-Insert",
+            1,
+            insert=Spec(provide=frozenset({key}), apply=(Stage("provide", key=key, value=start),)),
+        ),
+        Step("L-Begin", 1),
+        Step("L-Finish", 1),
+        Step("O-Insert", 2, insert=Spec(inject=consumes, apply=(first,))),
+        Step("O-Insert", 3, insert=Spec(inject=consumes, apply=(second,))),
+        Step("L-Begin", 2),
+        Step("L-Begin", 3),
+        Step("L-Finish", 2),
+        Step("L-Finish", 3),
+    )
+
+
+@pytest.mark.parametrize(
+    "key",
+    [DB, IDS],
+    ids=["a key with no witness", "constant writes, which commute at no key"],
+)
+def test_transpose_refuses_operations_that_are_not_independent(key: Key[Any, Any]) -> None:
+    """Lemma 78(1) takes `e_m` and `e_n` independent, and two fibers operating at one key are
+    so only where its operations commute (Definition 65, Definition 46). Swapped all the same,
+    the last write would differ."""
+    trace = _operators(
+        key,
+        "start",
+        Stage("operate", key=key, value="two", restore="start"),
+        Stage("operate", key=key, value="three", restore="two"),
+    )
+    assert states(trace)[-1].fibers[1].table[key.own_realm].value == "three"
+    for index in (5, 7):  # their L-Begins, which write nothing, are the same two effect functions
+        refused = transpose(trace, index)
+        assert isinstance(refused, Violation)
+        assert refused.claim == "Lemma 78(1)"
+        assert key.name in refused.detail and "Definition 65" in refused.detail
+
+
+def test_transpose_swaps_operations_that_commute() -> None:
+    """Definition 46's witness together with operations that are relative to the value they
+    meet: both orders reach the same state."""
+
+    def tag(entry: str, /) -> Stage:
+        add = Invertible(
+            forward=lambda held, one: held | {one},
+            backward=lambda held, one: held - {one},
+        )
+        return Stage("operate", key=IDS, value=entry, op=add)
+
+    trace = _operators(IDS, frozenset(), tag("two"), tag("three"))
+    swapped = transpose(trace, 7)
+    assert isinstance(swapped, Trace)
+    assert state_equiv(states(trace)[-1], states(swapped)[-1], EQ)
+    assert states(swapped)[-1].fibers[1].table[IDS.own_realm].value == frozenset({"two", "three"})
 
 
 # --- canonicalise ---------------------------------------------------------------------------

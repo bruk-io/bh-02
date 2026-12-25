@@ -75,7 +75,8 @@ No package imports another (`plugin-layering`: the units are every package under
   `wiring.py` is the components, which `ctx.set` a value or yield a registration's remover.
 - **Brokers stay commutative** (`commands`, `frame`, `system`, `tools`, `asides`, `access`, the
   paper's section 6.2): one row binds the key; each contributor registers an entry of its own and
-  yields its remover, so it leaves with the row, never a place in an ordered chain.
+  yields its remover, so it leaves with the row, never a place in an ordered chain. What a reader
+  makes of a `Hooks` broker it sorts, rows coming up in no set order.
 - **What every package must compute alike is a library function, not a key**: in `host_paths`,
   where config and state are (`config_home`, `state_home`), every place reading a file goes
   through (`walked`, `passes`), the opener, writer and remover beneath a root through no link

@@ -257,6 +257,11 @@ class Accumulator:
     It lives here and not in `engine` so that `model.FiberLike` can type `dispose: Accumulator`
     without `model` importing a shell module.
 
+    `disarms` counts the teardowns that have halted the effects armed on this cell
+    (`disarm`). `engine.arm` reads it when an effect is armed and stops stepping once it has
+    moved, so an effect armed **after** a teardown began, by a step still in flight, is not
+    halted by it.
+
     **Keep `eq=False`.** The cell compares by identity and stays hashable, which is what the
     plain class §1.3 prints gives and what §1.10a rests on: "`fiber.dispose` is provably the
     same slot `ctx.effect` writes and Algorithm 5 Line 26 applies" is a claim about identity,
@@ -268,6 +273,7 @@ class Accumulator:
 
     chain: Chain = EMPTY
     epoch: int = 0
+    disarms: int = 0
 
     def push(self, inverse: Inverse | None, /, *, epoch: int | None = None) -> None:
         """`fold` — a prepend (R-A). A push carrying a stale `epoch` raises `DeadContext`.
@@ -321,6 +327,16 @@ class Accumulator:
     async def run(self) -> None:
         """`await lifo(self.chain)` — an iterative loop, so teardown cost is linear."""
         await lifo(self.chain)
+
+    def disarm(self) -> None:
+        """Halt the iteration of every effect armed on this cell so far.
+
+        "`fiber.dispose` initiates a fiber's effects concurrently" (paper line 3296), and
+        initiating one disarms it (Algorithm 1 Line 14). The inverses are still applied one at
+        a time, LIFO, so without this an earlier effect went on stepping while a later one was
+        being reverted. A step in flight is not interrupted.
+        """
+        self.disarms += 1
 
     def reset(self) -> None:
         """Algorithm 5 Line 27 (`chain = EMPTY`) **and bump `epoch`**."""
