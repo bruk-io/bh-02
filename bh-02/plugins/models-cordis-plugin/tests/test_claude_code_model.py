@@ -772,6 +772,59 @@ async def test_a_missing_api_key_says_where_it_looked(
     assert raised.value.kind == "authentication_failed" and "BH_TEST_API_KEY" in raised.value.message
 
 
+_SUBSCRIPTION_ADVICE = ("setup-token", TOKEN_VARIABLE, "subscription", "claude.ai")
+
+
+def _api_key_model(tmp_path: Path, token: KeySpec | None, *steps: FakeStep) -> ClaudeCodeModel:
+    config = ClaudeCodeConfig(
+        state=str(tmp_path / "state"),
+        token=token,
+        cwd=str(tmp_path),
+        api_key=True,
+        name="api/sonnet",
+    )
+    return ClaudeCodeModel(config, lambda options: FakeClaudeCode(options, list(steps)))
+
+
+async def _failure(model: ClaudeCodeModel) -> ClaudeCodeError:
+    with pytest.raises(ClaudeCodeError) as raised:
+        async for _ in model.complete([_SYSTEM, {"role": "user", "content": "hi"}], [_SPEC]):
+            pass
+    await model.close()
+    return raised.value
+
+
+@pytest.mark.parametrize(
+    ("token", "said"),
+    [
+        (None, "has no `key`"),
+        (KeySpec("env", "BH_TEST_API_KEY"), "BH_TEST_API_KEY"),
+        (KeySpec("cmd", "true"), "`true`"),
+    ],
+)
+async def test_a_missing_api_key_is_never_answered_with_the_subscription_token_s_advice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: KeySpec | None, said: str
+) -> None:
+    """TASK-0171: an `api-key` endpoint's messages name the endpoint and speak of its API key."""
+    monkeypatch.delenv("BH_TEST_API_KEY", raising=False)
+    error = await _failure(_api_key_model(tmp_path, token))
+    assert error.kind == "authentication_failed" and said in error.message
+    assert "'api" in error.message and "`key`" in error.message
+    assert not [word for word in _SUBSCRIPTION_ADVICE if word in error.message]
+
+
+@pytest.mark.parametrize("kind", ["authentication_failed", "billing_error"])
+async def test_a_refused_api_key_or_its_billing_is_said_of_the_endpoint_s_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Any
+) -> None:
+    monkeypatch.setenv("BH_TEST_API_KEY", FAKE_TOKEN)
+    model = _api_key_model(tmp_path, KeySpec("env", "BH_TEST_API_KEY"), FakeStep([], error=kind))
+    error = await _failure(model)
+    assert error.kind == kind and FAKE_TOKEN not in error.message
+    assert "the endpoint 'api'" in error.message and "API key" in error.message
+    assert not [word for word in _SUBSCRIPTION_ADVICE if word in error.message]
+
+
 async def test_a_credential_set_after_a_failed_step_is_read_at_the_next_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -71,14 +71,13 @@ put to you the same way before each loads. The `memory` tool is not asked about,
 
 !!! warning
     An input you approve can do anything you can. Its environment has no `CLAUDE*` or
-    `ANTHROPIC_*` variables, but **every other variable of bh-02's environment reaches the model's
-    code, your providers' keys among them**: an `OPENAI_API_KEY` or `OPENROUTER_API_KEY` that a
-    model's `key = { env = ... }` reads, exported in the shell that started bh-02, is in the
-    environment of the Python process, and the code can read it, print it or send it. Only the
-    jail keeps a key out. An input could also rewrite bh-02's config directory or its own code, or
-    read the environment of a process you own (the Claude Code process's, which holds the
-    subscription token, among them). Read an input before you answer `y`, and don't use
-    `--no-jail` with a key you can't afford to expose.
+    `ANTHROPIC_*` variables, and none that a `key = { env = ... }` in your models file names, but
+    **every other variable of bh-02's environment reaches the model's code**, secrets no endpoint
+    names among them, as does one that only a `cmd` key reads. That is hygiene, not a boundary:
+    only the jail keeps a key out. An input could read the environment of a process you own
+    (bh-02's own, which holds your keys, or the Claude Code process's, which holds its
+    credential), or rewrite bh-02's config directory or its own code. Read an input before you
+    answer `y`, and don't use `--no-jail` with a key you can't afford to expose.
 
 A session keeps the jail it started with: `--resume` refuses `--no-jail`.
 
@@ -131,7 +130,10 @@ env = ["GITHUB_TOKEN", "AWS_PROFILE"]
   variable, the endpoint and both files: the jail would hand that key to the model's code. Remove
   it from `runner.toml` (or the layer), or change the key. (The models file checked is the default
   one; a model row `models` setting naming another is not.)
-- `--no-jail` ignores the file: the unconfined runner passes bh-02's environment, as above.
+- `--no-jail` ignores `runner.toml`: the unconfined runner passes bh-02's environment less what is
+  said above. It reads the models file at each start for the variables to drop (the default file; a
+  model row `models` setting naming another is not), and one it has dropped stays dropped until
+  bh-02 ends.
 
 The model's code cannot write the file: bh-02's config directory is not writable in the jail.
 

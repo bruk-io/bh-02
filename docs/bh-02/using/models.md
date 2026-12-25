@@ -220,7 +220,9 @@ and you can have one of each side by side (`/model api/sonnet`, `/model claude/o
 the key each time it starts the Claude Code CLI and gives it to that CLI alone, as
 `ANTHROPIC_API_KEY`, with the subscription token's variable set empty; on the subscription it is the
 other way round, so a key or token your shell exports never reaches the CLI by accident. There is no
-`ttl_ms` here.
+`ttl_ms` here. The variable an `env` key names, whatever you call it, is not passed to the Python
+process or `!COMMAND`, under `--no-jail` too ([the jail](jail.md#without-the-jail-no-jail)). A
+missing, refused or billing error names the endpoint and speaks of its API key.
 
 To say explicitly where the key goes, give the endpoint a `base_url`: Anthropic's own API, or another
 Anthropic-compatible one.
@@ -307,8 +309,9 @@ never the key itself. bh-02 reads it for each request and sends it only as the r
 `Authorization` header. A variable that isn't set is said, with
 its name and that bh-02 looks in the environment it was started with; export it in the shell that
 starts bh-02 and start it again. The jail gives the model's code only the variables on its
-allow-list, so the key is not among them; under `--no-jail` nothing is scrubbed and the model's code
-sees it ([the jail](jail.md)). A key may not read
+allow-list, so the key is not among them; under `--no-jail` the variable is dropped from what the
+runner starts too ([the jail](jail.md#without-the-jail-no-jail), which says what that does not
+cover). A key may not read
 `CLAUDE_CODE_OAUTH_TOKEN`: that token is for Claude Code alone, and a model whose key reads it is
 refused. A key holds printable ASCII, as a key is issued: one that a request header can't carry (an
 accented letter, say) is said in a line under `/model`'s list, and not sent.

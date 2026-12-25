@@ -76,8 +76,9 @@ bh-02 reads no credential file: a model's key and the Claude token come from the
 bh-02 was started with, through the endpoint's `key`, and the token goes only to the Claude Code CLI
 it starts. The jail hides the sessions' state, where Claude Code keeps its own config. The Python
 process's environment is scrubbed to an allow-list, so a provider key exported in your shell is not
-in it. Without the jail, `runner:unconfined` drops only every `CLAUDE*` and `ANTHROPIC_*` variable
-and tmux's, and passes the rest: a provider key then reaches the model's code
+in it. Without the jail, `runner:unconfined` drops only every `CLAUDE*` and `ANTHROPIC_*` variable,
+tmux's, and the variables the models file's keys name, and passes the rest, though an input can then
+still read the environment of another of your processes
 ([the jail](../using/jail.md#without-the-jail-no-jail)). The models plugin's README has the credential's rules in
 full: [models-cordis-plugin](../reference/plugins/models.md#the-credential).
 
