@@ -29,12 +29,15 @@ from bh_02.bootstrap import (
     Recoverable,
     code_directories,
     code_packages,
+    composed,
     config_directories,
+    graphed,
     layers,
     memory_directory,
     project_of,
     read_layers,
     run,
+    shell_rows,
     unreadable,
 )
 from cordis_helpers import read_layer
@@ -162,6 +165,34 @@ def sessions_command() -> None:
         click.echo(f"{session.id}  {session.created[:19]}  {session.stack}{patched}")  # to the second
     for record in broken:
         click.echo(f"warning: skipped {record.message}", err=True)
+
+
+@main.command("graph")
+@click.pass_context
+def graph_command(ctx: click.Context) -> None:
+    """Print the composition a new session here would start, without starting any row: each row
+    with what it provides, what it injects (and from which row) and what restarting it reloads.
+    It is read from the layers and the components' declarations, so it needs no model and writes
+    nothing. `--patch` and `--no-jail` go before `graph`, as before a session
+    (`bh-02 --patch mine.toml graph`); for a session's own layer, pass its session.toml as a
+    `--patch`."""
+    options = ctx.find_root().params
+    if options["resume"] is not None:
+        raise click.UsageError(
+            "graph prints what a new session would start; for a session's own layer, pass its "
+            "session.toml with --patch"
+        )
+    run_layer = sessions.session_layer(Path(), model=None, no_jail=options["no_jail"])
+    try:
+        read = read_layers([*layers(), *options["patches"]])
+        entries = composed(
+            [read[0], ("the session's layer", run_layer), *read[1:], ("bh-02's own rows", shell_rows())]
+        )
+    except LayerError as error:
+        click.echo(f"error: {error.message}", err=True)
+        sys.exit(1)
+    for line in graphed(entries):
+        click.echo(line)
 
 
 @main.command("check-examples")
