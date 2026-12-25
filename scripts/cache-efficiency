@@ -7,12 +7,13 @@ carries the step's `usage` (CONTRACTS.md: step record, usage total), whose `inpu
 whole of what the model read (uncached, cache read and cache written together). It reports, per
 session and then per model: the steps, the input, cache read and cache written tokens, the hit rate
 (cache read over input) and the write share (cache written over input), both weighted by tokens,
-the cache breaks by class, the cost, and the latest breaks as examples. A sub-agent's transcripts
+the cache breaks by class, the cost and the cost
+per step (over the steps that carry one), and the latest breaks as examples. A sub-agent's transcripts
 (`agents/NAME/`) are reported apart from the session's own, in the session list and in the model list.
 
     scripts/cache-efficiency                  # every session here
     scripts/cache-efficiency --model local/qwen    # only the sessions that started on one model
-    scripts/cache-efficiency --ttl 3600       # judge expiry against a one-hour cache
+    scripts/cache-efficiency --ttl 300        # judge expiry against a five-minute cache (an API key)
     scripts/cache-efficiency --examples 10    # more breaks shown
     scripts/cache-efficiency --json           # every figure, as one JSON object
 
@@ -38,16 +39,26 @@ shows as a break caused by the seed. The first step of a file with no seed (afte
 conversation. A step with no `usage`, or a `partial` one (its output count never arrived), is left out
 of every figure and counted as left out; the step after it cannot be judged.
 
-The cache lifetime (`--ttl SECONDS`, default 300, from the code of the claude-code provider):
-- The provider drives the Claude Code CLI through the Claude Agent SDK and sets nothing that chooses
-  a cache lifetime: the child's environment is a fixed list (`claude_code/credential.py:46-53`,
-  `_FIXED`) and `claude_code/detach.py:31,47` removes every `ANTHROPIC_*` and `CLAUDE_*` variable
-  bh-02's own environment had, bar the credentials, so no `ENABLE_PROMPT_CACHING_1H` or
-  `FORCE_PROMPT_CACHING_5M` reaches it. bh-02's `cost_usd` prices a write at 1.25x, a 5-minute write
-  (`claude_code/stream.py:36-37,52`). So the lifetime is the CLI's own default, which the code can't
-  settle: this script assumes 5 minutes, and `--ttl 3600` re-judges the same data for one hour. The
-  OpenAI-compatible provider (`openai/wire.py`) fills only cache read and has a lifetime of its
-  server's choosing. A cache read refreshes the lifetime, so the gap is taken from the previous step's end.
+The cache lifetime (`--ttl SECONDS`, default 3600). Claude Code's documentation
+(https://code.claude.com/docs/en/prompt-caching, "Which TTL each request gets", read 2026-12-24)
+says it depends on how the CLI is billed, for the main conversation and Agent SDK turns:
+- one hour on a Claude subscription within the plan's included usage: the default here, since that is
+  how a claude-code endpoint signs in unless its models file says otherwise;
+- five minutes with an API key (`auth = "api-key"`), with usage credits past the plan's limit, or with
+  a cloud provider: judge those sessions with `--ttl 300`. A gateway endpoint (`base_url` with a `key`
+  of `cmd` or `op`) gives the CLI an API key from a helper, so take `--ttl 300` there too.
+The transcripts don't record which of these a step was, so one value judges them all. bh-02's
+requests, a sub-agent's included, come from the Agent SDK; the documentation's five minutes for
+subagents is for those Claude Code spawns itself, which bh-02 gives no tool to do.
+- The provider (`claude_code/`) sets nothing that chooses a lifetime, and `detach.py` drops every
+  `ANTHROPIC_*` and `CLAUDE_*` variable but the ones it keeps, so `CLAUDE_CODE_PROMPT_CACHE_TTL`
+  never reaches the CLI. `ENABLE_PROMPT_CACHING_1H` and `FORCE_PROMPT_CACHING_5M` are neither, so
+  one set in bh-02's environment does reach it and changes the lifetime: pass the matching `--ttl`.
+- bh-02's `cost_usd` prices every cache write at 1.25x input, the five-minute price
+  (`claude_code/stream.py`), so on a one-hour cache the costs here are below the API's list price.
+- The OpenAI-compatible provider (`openai/wire.py`) fills only cache read and its lifetime is its
+  server's choosing. A cache read refreshes the lifetime, so the gap is taken from the previous
+  step's end.
 - One step can hold several API requests. The CLI closes a stream that stalled or dropped and
   streams it again (`claude_code/provider.py:29-31`, `claude_code/stream.py:13-17`), and one it
   could not stream is asked for again without streaming and arrives whole (`provider.py:25-27`,
@@ -447,19 +458,23 @@ def _percent(value: float | None) -> str:
     return "-" if value is None else f"{100 * value:.1f}%"
 
 
+def _dollars(value: float | None) -> str:
+    return "-" if value is None else f"{value:.4f}"
+
+
 def _row(label: str, f: Mapping[str, Any]) -> str:
     breaks = f["breaks"]
     return (
         f"{label:<36}{f['steps']:>6}{f['left_out']:>5}{f['input_tokens']:>12}"
         f"{f['cache_read_input_tokens']:>12}{f['cache_creation_input_tokens']:>12}"
         f"{_percent(f['hit_rate']):>8}{_percent(f['write_share']):>8}"
-        f"{breaks['expiry']:>7}{breaks['inside']:>7}{f['cost_usd']:>10.4f}"
+        f"{breaks['expiry']:>7}{breaks['inside']:>7}{f['cost_usd']:>10.4f}{_dollars(f['cost_per_step']):>10}"
     )
 
 
 _HEADER = (
     f"{'':<36}{'steps':>6}{'out':>5}{'input':>12}{'read':>12}{'written':>12}{'hit':>8}{'write':>8}"
-    f"{'expiry':>7}{'inside':>7}{'cost $':>10}"
+    f"{'expiry':>7}{'inside':>7}{'cost $':>10}{'$/step':>10}"
 )
 
 
@@ -496,7 +511,12 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--model", help="only the sessions that started on this model (by its name, ENDPOINT/MODEL)"
     )
-    parser.add_argument("--ttl", type=float, default=300.0, help="cache lifetime in seconds (default 300)")
+    parser.add_argument(
+        "--ttl",
+        type=float,
+        default=3600.0,
+        help="cache lifetime in seconds (default 3600, a subscription's; 300 for an API key)",
+    )
     parser.add_argument(
         "--threshold",
         type=float,

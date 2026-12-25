@@ -102,19 +102,25 @@ def test_the_first_step_of_a_conversation_cannot_break(tmp_path: Path) -> None:
 
 
 def test_a_long_gap_is_an_expiry(tmp_path: Path) -> None:
-    entries = [step(0, total=1000, read=0, written=1000), step(1000, total=1100, read=0, written=1100)]
+    entries = [step(0, total=1000, read=0, written=1000), step(4000, total=1100, read=0, written=1100)]
     found = _one(tmp_path, entries)
     assert found["breaks"] == {"expiry": 1, "inside": 0}
     (broke,) = found["break_list"]
     assert broke["kind"] == "expiry"
-    assert broke["gap_seconds"] == 995  # from the end of the first step (5s) to the second
+    assert broke["gap_seconds"] == 3995  # from the end of the first step (5s) to the second
     assert broke["cause"] is None
+
+
+def test_the_default_lifetime_is_the_subscription_hour(tmp_path: Path) -> None:
+    entries = [step(0, total=1000, read=0, written=1000), step(1000, total=1100, read=0, written=1100)]
+    found = _one(tmp_path, entries)
+    assert found["breaks"] == {"expiry": 0, "inside": 1}
 
 
 def test_the_lifetime_is_a_flag(tmp_path: Path) -> None:
     entries = [step(0, total=1000, read=0, written=1000), step(1000, total=1100, read=0, written=1100)]
-    found = _one(tmp_path, entries, "--ttl", "3600")
-    assert found["breaks"] == {"expiry": 0, "inside": 1}
+    found = _one(tmp_path, entries, "--ttl", "300")  # an API key's five minutes
+    assert found["breaks"] == {"expiry": 1, "inside": 0}
 
 
 def test_a_read_just_under_the_threshold_breaks_and_one_over_does_not(tmp_path: Path) -> None:
@@ -246,7 +252,7 @@ def test_json_has_every_figure_and_per_model_totals(tmp_path: Path) -> None:
     ]
     _write(tmp_path / "s1" / "transcript.jsonl", entries)
     data = _run(tmp_path)
-    assert data["ttl_seconds"] == 300
+    assert data["ttl_seconds"] == 3600
     assert data["threshold"] == 0.9
     figures = {
         "steps",
@@ -283,6 +289,38 @@ def test_the_text_report_lists_the_latest_breaks(tmp_path: Path) -> None:
     assert "per model" in ran.stdout
     assert "cache breaks, the latest:" in ran.stdout
     assert "inside: none found (the provider?)" in ran.stdout
+
+
+def test_the_text_report_shows_the_cost_per_step(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "s1" / "transcript.jsonl",
+        [step(0, total=1000, read=0, cost=0.5), step(10, total=1100, read=1000, cost=0.1)],
+    )
+    ran = subprocess.run(
+        [sys.executable, str(_SCRIPT), "--sessions", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = ran.stdout.splitlines()
+    for heading, label in (("per session", "s1"), ("per model", "m1")):
+        header = next(line for line in lines if line.startswith(heading))
+        row = next(line for line in lines if line.startswith(f"{label} "))
+        assert header.endswith("$/step")
+        assert row.split()[-2:] == ["0.6000", "0.3000"]
+
+
+def test_the_cost_per_step_of_steps_with_no_cost_is_a_dash(tmp_path: Path) -> None:
+    usage = {"input_tokens": 1000, "output_tokens": 10}
+    _write(tmp_path / "s1" / "transcript.jsonl", [step(0, total=1000, read=0, usage=usage)])
+    ran = subprocess.run(
+        [sys.executable, str(_SCRIPT), "--sessions", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    row = next(line for line in ran.stdout.splitlines() if line.startswith("s1 "))
+    assert row.split()[-1] == "-"
 
 
 def _listing(root: Path) -> dict[str, tuple[int, int]]:
