@@ -548,7 +548,9 @@ async def test_a_summary_step_cancelled_is_closed() -> None:
     provider stops, and nothing is said."""
     model = Scripted([text("x holds")], hang=True)
     step = asyncio.create_task(summarise(model, asked(CONVERSATION, at=NOW), [PYTHON], 60))
-    await asyncio.sleep(0.01)
+    async with asyncio.timeout(60):
+        while not model.requests:  # the step began
+            await asyncio.sleep(0.01)
     step.cancel()
     with pytest.raises(asyncio.CancelledError):
         await step

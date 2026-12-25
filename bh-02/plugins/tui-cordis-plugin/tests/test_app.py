@@ -10,6 +10,7 @@ from textual.widgets import Static
 
 from tui_cordis_plugin import AppCrashed, BhApp, running, theme
 from tui_cordis_plugin.messages import Asked, Noted, ReplyEnded, Shown
+from tui_cordis_plugin.testing import until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Composer, StatusBar
 
 _SIZE = (120, 36)
@@ -46,7 +47,7 @@ async def test_enter_sends_the_message_and_shows_it() -> None:
     app = BhApp()
     async with app.run_test(size=_SIZE) as pilot:
         await pilot.press(*"hello", "enter")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "hello"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "hello"
         assert ("user", "› hello") in _blocks(app)
         assert app.query_one(Composer).text == ""
 
@@ -57,7 +58,7 @@ async def test_ctrl_j_starts_a_new_line_instead_of_sending() -> None:
         await pilot.press("a", "ctrl+j", "b")
         assert app.query_one(Composer).text == "a\nb"
         await pilot.press("enter")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "a\nb"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "a\nb"
 
 
 async def test_exit_in_the_composer_leaves_without_sending_anything() -> None:
@@ -78,7 +79,7 @@ async def test_ctrl_c_stops_the_running_reply_and_otherwise_says_how_to_leave() 
         reply_task = asyncio.ensure_future(app.bridge.interrupted())
         await pilot.pause()
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
 
 
 async def test_ctrl_c_while_a_command_runs_says_it_does_not_stop_one_and_a_starting_reply_hears_it() -> None:
@@ -88,18 +89,18 @@ async def test_ctrl_c_while_a_command_runs_says_it_does_not_stop_one_and_a_start
     app = BhApp()
     async with app.run_test(size=_SIZE) as pilot:
         await pilot.press(*"!sleep 600", "enter")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "!sleep 600"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "!sleep 600"
         await pilot.press("ctrl+c")
-        await pilot.pause(0.5)
+        await until(pilot, lambda: any(text.startswith("A command is running") for _, text in _blocks(app)))
         said = [text for _, text in _blocks(app) if text.startswith("A command is running")]
         assert said == [
             "A command is running, and Ctrl-C stops only a reply: a `!` command or /compact runs until "
             "it ends or its timeout stops it. Ctrl-Q, /exit or /quit leaves, and stops it too."
         ]
         await pilot.press(*"hello", "enter")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "hello"  # a reply starts
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "hello"  # a reply starts
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(app.bridge.interrupted(), 1)  # and hears the held Ctrl-C
+        await asyncio.wait_for(app.bridge.interrupted(), 60)  # and hears the held Ctrl-C
         await pilot.pause(0.5)
         assert len([text for _, text in _blocks(app) if text.startswith("A command is running")]) == 1
 
@@ -139,13 +140,12 @@ async def test_a_question_is_a_modal_and_its_answer_goes_back() -> None:
         answer = app.bridge.question()
         assert answer is not None
         app.post_message(Asked({"name": "python", "input": {"code": "print(1)"}}, answer))
-        await pilot.pause()
+        # it answers nothing for a moment after it is shown
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         assert isinstance(app.screen, ApprovalScreen)
-        while not app.screen.armed:  # it answers nothing for a moment after it is shown
-            await pilot.pause(0.05)
         await pilot.press("y")
-        assert await asyncio.wait_for(answer, 1) is True
-        await pilot.pause()
+        assert await asyncio.wait_for(answer, 60) is True
+        await until(pilot, lambda: not isinstance(app.screen, ApprovalScreen))
         assert not isinstance(app.screen, ApprovalScreen)
 
 
@@ -202,14 +202,14 @@ async def test_running_enters_once_the_app_is_up_and_leaving_ends_its_input() ->
         assert up is app and app.is_running
         reading = asyncio.ensure_future(app.bridge.line())
         await asyncio.sleep(0)
-    assert await asyncio.wait_for(reading, 1) is None
+    assert await asyncio.wait_for(reading, 60) is None
 
 
 async def test_exit_while_running_ends_the_input() -> None:
     app = BhApp()
     async with running(app, headless=True):
         await Pilot(app).press(*"/exit", "enter")
-        assert await asyncio.wait_for(app.bridge.line(), 2) is None
+        assert await asyncio.wait_for(app.bridge.line(), 60) is None
 
 
 class _Unprintable:
@@ -224,7 +224,7 @@ async def test_a_crash_ends_the_app_and_reaches_whoever_reads_next(
     async with running(app, headless=True):
         app.post_message(Shown({"type": "text", "text": _Unprintable()}))
         with pytest.raises(AppCrashed) as raised:
-            await asyncio.wait_for(app.bridge.line(), 2)
+            await asyncio.wait_for(app.bridge.line(), 60)
     assert "crashed (exit code 1)" in raised.value.message
     assert "cannot draw this" in capsys.readouterr().err  # Textual's own traceback
 
@@ -243,12 +243,12 @@ async def test_a_message_typed_while_the_model_comes_back_up_says_it_waits_and_i
             ("note", "⧗ waiting for loop to start; this message is sent once it is up"),
         ]
         app.bridge.row_changed("active", "loop")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "hello"  # read once the chat is back
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "hello"  # read once the chat is back
 
         reading = asyncio.ensure_future(app.bridge.line())  # a reader waits: no note
         await pilot.pause()
         await pilot.press(*"again", "enter")
-        assert await asyncio.wait_for(reading, 1) == "again"
+        assert await asyncio.wait_for(reading, 60) == "again"
         await pilot.pause()
         assert _blocks(app)[-1] == ("user", "› again")
 
@@ -272,7 +272,7 @@ async def test_a_message_waiting_on_restarted_rows_does_not_name_a_status_bar_ro
         assert app.bridge.waiting_on == {"loop"}
         app.bridge.row_changed("active", "loop")
         assert app.bridge.waiting_on == frozenset()  # only the status-bar row still coming up
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "hello"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "hello"
 
 
 async def test_a_removed_status_field_goes_at_once_whatever_is_coming_up() -> None:
@@ -296,11 +296,11 @@ async def test_a_line_typed_after_clear_and_not_read_yet_stays_on_screen_after_t
     app = BhApp()
     async with app.run_test(size=_SIZE) as pilot:
         app.send("before")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "before"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "before"
         app.send("/clear")  # nobody reads yet: kept, with the line typed after it
         app.send("again")
         assert app.bridge.kept == ("/clear", "again")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "/clear"  # the command runs
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "/clear"  # the command runs
         app.post_message(Shown({"type": "cleared"}, {"type": "note", "text": "cleared"}))
         await pilot.pause()
         assert _blocks(app) == [("user", "› again"), ("note", "cleared")]
