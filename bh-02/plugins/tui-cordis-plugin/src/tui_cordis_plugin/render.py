@@ -80,17 +80,28 @@ _HEADING_LINE = re.compile(r"^#{1,6}\s+(.*)$")
 _BULLET = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$")
 _QUOTE = re.compile(r"^>\s?(.*)$")
 _INLINE = re.compile(r"`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<![\w*])\*([^*\s][^*\n]*)\*(?![\w*])")
+# A table: lines starting with `|` whose second is only dashes (with `:` for alignment).
+_TABLE_LINE = re.compile(r"^\s*\|")
+_TABLE_RULE = re.compile(r"^\s*\|(\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$")
+_CELL_BREAK = re.compile(r"(?<!\\)\|")
+# How many times `most` characters a table may hold a streaming piece open for.
+_TABLE_ROOM = 4
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
 
 
 def markdown(text: str, fence: Fence = None) -> Content:
     """Streamed reply text as Content: headings, bullets, quotes, `code`, **bold**, *italic*,
-    and fenced code blocks highlighted. Line breaks are kept as they came (no reflow), so a
-    reply can be split at any line and drawn in pieces; `fence` is the fence the piece starts
-    inside (see `fence_after`)."""
+    tables with their columns lined up, and fenced code blocks highlighted. Line breaks are kept
+    as they came (no reflow, a table a line for a line), so a reply can be split at any line
+    outside a table (`settle_point` keeps one whole) and drawn in pieces; `fence` is the fence
+    the piece starts inside (see `fence_after`)."""
     parts: list[Content] = []
     block: list[str] = []
-    for line in text.split("\n"):
+    lines = text.split("\n")
+    drawn = 0  # lines before this one are drawn already, as a table
+    for at, line in enumerate(lines):
+        if at < drawn:
+            continue
         if fence is not None:
             if _CLOSE_FENCE.match(line):
                 parts.extend([code("\n".join(block), fence)] if block else [])
@@ -99,6 +110,11 @@ def markdown(text: str, fence: Fence = None) -> Content:
                 block.append(line)
         elif match := _OPEN_FENCE.match(line):
             fence = match.group(1) or "text"
+        elif _TABLE_LINE.match(line) and at + 1 < len(lines) and _TABLE_RULE.match(lines[at + 1]):
+            drawn = at + 2
+            while drawn < len(lines) and _TABLE_LINE.match(lines[drawn]):
+                drawn += 1
+            parts.extend(_table(lines[at], lines[at + 1], lines[at + 2 : drawn]))
         else:
             parts.append(_markdown_line(line))
     if fence is not None and block:
@@ -117,7 +133,45 @@ def fence_after(text: str, fence: Fence = None) -> Fence:
 
 
 def settle_point(text: str, limit: int, most: int) -> int:
-    """Where a streaming piece of text can be closed, or 0 (keep growing it): past its
+    """Where a streaming piece of text can be closed, or 0 (keep growing it): where
+    `_line_cut` says, moved so as not to split a table (lines starting with `|`), whose columns
+    are as wide as all its rows. A table with text before it is left for the next piece; one
+    at the head is kept until it ends, unless it is longer than `_TABLE_ROOM` times `most`
+    characters: then it is cut like any text, and its later rows show as they were written."""
+    if not (cut := _line_cut(text, limit, most)):
+        return 0
+    start, end, growing = _table_around(text, cut)
+    if start is None:
+        return cut
+    if start:
+        return start
+    if end > most * _TABLE_ROOM:
+        return cut
+    return 0 if growing else end
+
+
+def _table_around(text: str, cut: int) -> tuple[int | None, int, bool]:
+    """The run of table lines that a cut at `cut` would split, as (where it starts, where it
+    ends, whether it may still grow), or (None, 0, False) when it would split none. A cut at
+    the end of a run splits it only while the run may grow."""
+    start: int | None = None
+    end = 0
+    for line in text.splitlines(keepends=True):
+        whole = line.endswith("\n")
+        if _TABLE_LINE.match(line) or (start is not None and not whole and not line.strip()):
+            start = end if start is None else start
+        elif start is not None:
+            if start < cut < end:
+                return start, end, False
+            start = None
+        end += len(line)
+    if start is not None and start < cut:
+        return start, end, True
+    return None, 0, False
+
+
+def _line_cut(text: str, limit: int, most: int) -> int:
+    """Where `text` would be cut were it prose, or 0 (too little to cut): past its
     `limit`-th full line once it holds that many; else, once it is longer than `most`
     characters with too few newlines (a long paragraph), at the last line end or space
     before `most` (a hard cut if there is neither). What is settled is drawn once and never
@@ -234,6 +288,40 @@ def _markdown_line(line: str) -> Content:
     if match := _QUOTE.match(line):
         return Content.assemble(("▎ ", _MUTED), _inline(match.group(1)).stylize("italic"))
     return _inline(line)
+
+
+def _table(header: str, rule: str, rows: list[str]) -> list[Content]:
+    """A table's lines, one for each of its own: the cells padded to their column's width
+    (aligned as `rule`'s colons say), the header bold and `rule` a line under it. A row with
+    too few cells has empty ones; one with more than the header keeps them."""
+    head, *body = [[_inline(cell) for cell in _cells(row)] for row in (header, *rows)]
+    table = [[cell.stylize("bold") for cell in head], *body]
+    columns = max(len(row) for row in table)
+    widths = [max(row[n].cell_length for row in table if n < len(row)) for n in range(columns)]
+    marks = _cells(rule)
+
+    def line(row: list[Content]) -> Content:
+        parts: list[Content | tuple[str, str]] = []
+        for n, width in enumerate(widths):
+            cell = row[n] if n < len(row) else Content()
+            mark = marks[n] if n < len(marks) else ""
+            spare = width - cell.cell_length
+            left = 0 if not mark.endswith(":") else spare // 2 if mark.startswith(":") else spare
+            if n:
+                parts.append((" │ ", _MUTED))
+            parts.extend([Content(" " * left), cell, Content(" " * (spare - left))])
+        return Content.assemble(*parts).rstrip(" ")
+
+    ruled = Content.styled("─┼─".join("─" * width for width in widths), _MUTED)
+    return [line(table[0]), ruled, *(line(row) for row in table[1:])]
+
+
+def _cells(row: str) -> list[str]:
+    """A table line's cells, without the pipes around them; `\\|` is a pipe inside one."""
+    cells = _CELL_BREAK.split(row.strip())[1:]
+    if cells and not cells[-1].strip():
+        cells.pop()
+    return [cell.strip().replace("\\|", "|") for cell in cells]
 
 
 def _inline(text: str) -> Content:
