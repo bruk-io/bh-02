@@ -323,6 +323,87 @@ def test_the_cost_per_step_of_steps_with_no_cost_is_a_dash(tmp_path: Path) -> No
     assert row.split()[-1] == "-"
 
 
+def _compacted(start: float, *, total: int) -> list[Entry]:
+    """The two entries /compact seeds a conversation with (`conversation.seeded`): what it carries
+    on from, then the summary step's record, `total` the old conversation that request read."""
+    summary = step(start, total=total, read=total - 500, written=500)
+    return [
+        {"role": "user", "content": "carried on", "at": summary["step"]["at"], "seed": {"keep": ""}},
+        summary,
+    ]
+
+
+def test_the_step_after_the_two_entry_seed_is_broken_by_the_seed(tmp_path: Path) -> None:
+    old = [step(0, total=50000, read=0, written=50000)]
+    new = [
+        *_compacted(10, total=50600),
+        {"role": "system", "content": "prompt"},
+        {"role": "tools", "tools": [{"name": "python"}]},
+        step(30, total=3000, read=0, written=3000),
+    ]
+    _write(tmp_path / "s1" / "transcript.jsonl.bak", old)
+    _write(tmp_path / "s1" / "transcript.jsonl", new)
+    found = _run(tmp_path)["sessions"][0]
+    assert found["steps"] == 3  # the summary step is a step, and counted once
+    (broke,) = found["break_list"]
+    assert broke["previous_input_tokens"] == 50600
+    assert broke["cause"] == "seed (/compact)"
+
+
+def test_the_summary_step_itself_is_not_broken_by_the_seed_it_wrote(tmp_path: Path) -> None:
+    old = [step(0, total=50000, read=0, written=50000)]
+    seed = _compacted(10, total=50600)
+    seed[1]["step"]["usage"]["cache_read_input_tokens"] = 0
+    _write(tmp_path / "s1" / "transcript.jsonl.bak", old)
+    _write(tmp_path / "s1" / "transcript.jsonl", seed)
+    (broke,) = _run(tmp_path)["sessions"][0]["break_list"]
+    assert broke["cause"] == "none found (the provider?)"
+
+
+def _split(total: int, read: int, written: int, hour: int) -> dict[str, int]:
+    return {
+        "input_tokens": total,
+        "output_tokens": 10,
+        "cache_read_input_tokens": read,
+        "cache_creation_input_tokens": written,
+        "cache_creation_1h_input_tokens": hour,
+    }
+
+
+def test_a_step_that_wrote_five_minute_entries_is_judged_against_five_minutes(tmp_path: Path) -> None:
+    entries = [
+        step(0, total=1000, read=0, usage=_split(1000, 0, 1000, 0)),
+        step(1000, total=1100, read=0, usage=_split(1100, 0, 1100, 0)),
+    ]
+    (broke,) = _one(tmp_path, entries)["break_list"]  # --ttl is its default hour
+    assert (broke["kind"], broke["ttl_seconds"]) == ("expiry", 300)
+
+
+def test_a_step_that_wrote_one_hour_entries_is_judged_against_an_hour_whatever_ttl(tmp_path: Path) -> None:
+    entries = [
+        step(0, total=1000, read=0, usage=_split(1000, 0, 1000, 1000)),
+        step(1000, total=1100, read=0, usage=_split(1100, 0, 1100, 1100)),
+    ]
+    (broke,) = _one(tmp_path, entries, "--ttl", "300")["break_list"]
+    assert (broke["kind"], broke["ttl_seconds"]) == ("inside", 3600)
+
+
+def test_a_step_that_wrote_nothing_keeps_the_lifetime_of_the_one_before(tmp_path: Path) -> None:
+    entries = [
+        step(0, total=1000, read=0, usage=_split(1000, 0, 1000, 0)),
+        step(10, total=1000, read=1000, usage=_split(1000, 1000, 0, 0)),
+        step(1000, total=1100, read=0, usage=_split(1100, 0, 1100, 0)),
+    ]
+    (broke,) = _one(tmp_path, entries)["break_list"]
+    assert (broke["kind"], broke["ttl_seconds"]) == ("expiry", 300)
+
+
+def test_a_step_with_no_split_is_judged_against_ttl(tmp_path: Path) -> None:
+    entries = [step(0, total=1000, read=0, written=1000), step(1000, total=1100, read=0, written=1100)]
+    (broke,) = _one(tmp_path, entries, "--ttl", "900")["break_list"]
+    assert (broke["kind"], broke["ttl_seconds"]) == ("expiry", 900)
+
+
 def _listing(root: Path) -> dict[str, tuple[int, int]]:
     return {
         str(p.relative_to(root)): (p.stat().st_mtime_ns, p.stat().st_size) for p in sorted(root.rglob("*"))

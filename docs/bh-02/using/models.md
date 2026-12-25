@@ -222,7 +222,8 @@ the key each time it starts the Claude Code CLI and gives it to that CLI alone, 
 other way round, so a key or token your shell exports never reaches the CLI by accident. There is no
 `ttl_ms` here. The variable an `env` key names, whatever you call it, is not passed to the Python
 process or `!COMMAND`, under `--no-jail` too ([the jail](jail.md#without-the-jail-no-jail)). A
-missing, refused or billing error names the endpoint and speaks of its API key.
+missing, refused, billing or rate-limit error names the endpoint and speaks of its API key; it points
+to the Claude Console, or to the endpoint's `base_url` when that is another server.
 
 To say explicitly where the key goes, give the endpoint a `base_url`: Anthropic's own API, or another
 Anthropic-compatible one.

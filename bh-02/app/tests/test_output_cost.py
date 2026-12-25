@@ -95,11 +95,13 @@ def test_a_call_that_never_ran_is_not_an_input(tmp_path: Path) -> None:
         "not run: the person stopped the reply before this call started, so none of it ran",
         "interrupted: the person stopped this call before it finished; it may have partly run",
         "error: python needs `code`",
+        "error: the REPL could not be started again (the jail is broken), so this input did not run; "
+        "the next input tries again",
         "error: what a program printed",
     )
     found = _figures(tmp_path)
     assert found["inputs"] == 1
-    assert found["not_run"] == 4
+    assert found["not_run"] == 5
 
 
 def test_cut_inputs_are_counted_by_the_workers_marker(tmp_path: Path) -> None:

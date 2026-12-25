@@ -68,12 +68,18 @@ class Outcome:
 type Planned = Step | Skipped
 
 
+def has_sources(member: Path) -> bool:
+    """Whether the member's src/ holds a file mypy can check: it refuses a directory with none, as a
+    removed member's leftover src/ (only __pycache__) is."""
+    return any(path.suffix in (".py", ".pyi") for path in (member / "src").rglob("*"))
+
+
 def plan(
     member: Path | None, has_src: bool, gates: bool, docs: bool, bh_01_built: bool
 ) -> tuple[Planned, ...]:
     """The steps in the order they report: format, lint, types, tests, then (when asked for) the
     gates and the docs, then the tokens. For a `member` ruff and pytest take its directory and mypy
-    its src/ (`has_src`, when it has one); the rest always see the whole workspace."""
+    its src/ (`has_src`, when it holds a source file); the rest always see the whole workspace."""
     where = (str(member),) if member else (".",)
     types = (str(member / "src"),) if member and has_src else ()
     tests = (str(member),) if member else ()
@@ -151,7 +157,7 @@ def outcomes(steps: tuple[Planned, ...]) -> Iterator[Outcome | None]:
 @click.option("--docs/--no-docs", default=True, help="Build the documentation site, failing on any warning.")
 def main(member: Path | None, gates: bool, docs: bool) -> None:
     """Check the workspace, or one MEMBER directory."""
-    has_src = member is not None and (member / "src").is_dir()
+    has_src = member is not None and has_sources(member)
     steps = plan(member, has_src, gates, docs, (BH_01 / "dist").is_dir())
     results = [report(planned, outcome) for planned, outcome in zip(steps, outcomes(steps))]
     sys.exit(0 if all(results) else 1)

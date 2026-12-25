@@ -2,7 +2,8 @@
 
 A plugin is a Python package that ships cordis components. A layer names one of its components
 for a row, and bh-02 runs it like any of its own: the shipped rows are plugins too. Write one to
-add a part to bh-02, or to replace one.
+add a part to bh-02, or to replace one. For your first, follow
+[Build your first bh-02 plugin](first-plugin.md), then come back here.
 
 ## The shape of a plugin
 

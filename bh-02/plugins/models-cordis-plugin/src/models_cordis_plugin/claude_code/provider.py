@@ -62,6 +62,7 @@ from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callab
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Protocol
+from urllib.parse import urlsplit
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -122,6 +123,7 @@ __all__ = [
 
 type Json = Mapping[str, Any]
 
+_ANTHROPIC_HOST: Final = "api.anthropic.com"
 _PROVIDER: Final = "claude-code"  # what `settings` calls this provider (`named.CLAUDE_CODE`)
 _DETACHED: Final = "claude-code-detached"  # this plugin's console script (detach.py)
 _MAX_TURNS: Final = 100_000  # one query runs a whole reply's steps; the loop decides when it ends
@@ -160,16 +162,21 @@ _ERRORS: Final[Mapping[str, str]] = {
     "server_error": "Claude had a server error. Try again in a moment.",
 }
 # What an endpoint on an API key (`auth = "api-key"`) is told instead of the subscription's advice
-# above; `{where}` is the endpoint.
+# above; `{where}` is the endpoint, `{issuer}` where the key's account is (the Claude Console, or
+# the server the endpoint's `base_url` names).
 _API_KEY_ERRORS: Final[Mapping[str, str]] = {
     "authentication_failed": (
         "The API key that the `key` of {where} gives was refused: it may be mistyped or revoked. Make "
-        "a new one in the Claude Console, put it where that `key` reads it, and send the message again "
+        "a new one {issuer}, put it where that `key` reads it, and send the message again "
         "(for an `env` key, start bh-02 again first), or /model another model."
     ),
     "billing_error": (
         "A billing problem was reported for the API key of {where}. Check the credit balance and "
-        "billing in the Claude Console, then send the message again, or /model another model."
+        "billing {issuer}, then send the message again, or /model another model."
+    ),
+    "rate_limit": (
+        "The API key of {where} has reached a rate or spend limit. Try again later, check its limits "
+        "{issuer}, or /model another model."
     ),
 }
 
@@ -233,16 +240,26 @@ def model_id(name: str, seen: str | None = None) -> str:
 
 
 def failure_of(
-    error: str | None, detail: str, gateway: Gateway | None = None, *, api_key_model: str | None = None
+    error: str | None,
+    detail: str,
+    gateway: Gateway | None = None,
+    *,
+    api_key_model: str | None = None,
+    base_url: str | None = None,
 ) -> ClaudeCodeError:
     """The readable, recoverable error for a step Claude Code reported failed: its error kind
     (`AssistantMessage.error`), and what it said about it. `gateway`: the one the step went through,
     whose key is its command's, not the subscription token. `api_key_model`: the named model
-    (`ENDPOINT/MODEL`, or "") of a step on an Anthropic API key; None on the subscription."""
+    (`ENDPOINT/MODEL`, or "") of a step on an Anthropic API key; None on the subscription.
+    `base_url`: where that key is sent (None: Anthropic)."""
     kind = error or "result_error"
     message = _ERRORS.get(kind, "Claude couldn't finish the step. Send the message again.")
     if api_key_model is not None and (said := _API_KEY_ERRORS.get(kind)) is not None:
-        message = said.format(where=_endpoint(api_key_model))
+        other = _other_server(base_url)
+        message = said.format(
+            where=_endpoint(api_key_model),
+            issuer=f"with the server at {other}" if other else "in the Claude Console",
+        )
     if kind == "authentication_failed" and gateway is not None:
         return ClaudeCodeError(
             kind,
@@ -260,10 +277,19 @@ def _endpoint(model: str) -> str:
     return f"the endpoint {name!r}" if name else "the endpoint"
 
 
-def _no_api_key(model: str, token: KeySpec | None) -> str:
+def _other_server(base_url: str | None) -> str | None:
+    """`base_url` when it names a server other than Anthropic's API, else None."""
+    if base_url is None or urlsplit(base_url).hostname == _ANTHROPIC_HOST:
+        return None
+    return base_url
+
+
+def _no_api_key(model: str, token: KeySpec | None, base_url: str | None) -> str:
     """What to do when an endpoint on an API key (the named model `model`'s) has none: `token` is
     its `key` (None when it has none). Never a value."""
     where = _endpoint(model)
+    other = _other_server(base_url)
+    source = f"for the server at {other}" if other else "from the Claude Console"
     if token is None:
         return (
             f"No Anthropic API key: {where} has no `key`. Write one in its table in your models file, "
@@ -272,8 +298,9 @@ def _no_api_key(model: str, token: KeySpec | None) -> str:
     if token.command is None:
         return (
             f"No Anthropic API key: {token.value}, which the `key` of {where} reads, is not set in "
-            "bh-02's environment (the one it was started with). Set it to an API key from the Claude "
-            'Console, or write another source in that `key` (`{ cmd = "..." }` or '
+            "bh-02's environment (the one it was started with). Set it to an API key "
+            f"{source}, or write another source in that `key` "
+            '(`{ cmd = "..." }` or '
             '`{ op = "op://vault/item/field" }`), then start bh-02 again; or /model another model.'
         )
     return (
@@ -493,7 +520,9 @@ class ClaudeCodeModel:
     def _no_credential(self) -> str:
         """What the person is told when the endpoint's `key` gives no credential."""
         config = self._config
-        return _no_api_key(config.name, config.token) if config.api_key else _no_token(config.token)
+        if config.api_key:
+            return _no_api_key(config.name, config.token, config.base_url)
+        return _no_token(config.token)
 
     def _settings(self) -> str | None:
         """The settings layer of bh-02's own the CLI is given: a gateway's, an API key endpoint's
@@ -783,6 +812,7 @@ class ClaudeCodeModel:
                                 detail,
                                 self._config.gateway,
                                 api_key_model=self._config.name if self._config.api_key else None,
+                                base_url=self._config.base_url,
                             )
         except ClaudeSDKError as error:
             self._held = replace(self._held, ended=FAILED)

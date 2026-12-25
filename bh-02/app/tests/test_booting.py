@@ -15,6 +15,15 @@ from cordis import Context, FiberState, Runtime, component
 from cordis_helpers import Row, configured, read_layer, resolve
 from models_cordis_plugin import ModelConfig
 
+# A patch that adds a row still starting long after the chat row is up: a slow boot.
+_SLOW_BOOT = '[[plugin]]\nid = "slow"\nuse = "fragile:slow_to_start"\n'
+
+# What each wait on a run guards is that it ends at all: what would break it (a `run()` waiting on
+# a heartbeat, a cancel waiting on a row that never starts) never ends. So the deadline only stops
+# a hung test, and is far above what a boot of the shipped stack takes on a loaded machine
+# (up to 8 s a test at a load of 80 on 28 cores; 2 s was not enough at pytest -n 28: TASK-0204).
+_HUNG = 60
+
 
 def test_the_app_depends_on_every_plugin_its_shipped_layer_names() -> None:
     """`uv sync --all-packages` installs every member, so a plugin the shipped layer names but
@@ -94,7 +103,7 @@ async def test_a_composition_that_cannot_start_says_what_it_is_waiting_on(tmp_pa
     layer = tmp_path / "broken.toml"
     layer.write_text('[[plugin]]\nid = "chat"\nuse = "chat:converse"\n')  # no loop, no ui
     with pytest.raises(CompositionError) as raised:
-        await asyncio.wait_for(run([layer]), 2)
+        await asyncio.wait_for(run([layer]), _HUNG)
     assert "could not start" in raised.value.message
     assert "waiting on: commands, input, jobs, loop, output" in raised.value.message
 
@@ -107,7 +116,7 @@ async def test_a_chat_row_that_never_binds_done_fails_the_composition(
     "waiting on" stall, diagnosed the same way a missing `loop`/`input`/`output` is."""
     layer = composition('[[plugin]]\nid = "chat"\nuse = "fragile:echo_model"\n')  # binds loop, not done
     with pytest.raises(CompositionError) as raised:
-        await asyncio.wait_for(run([layer]), 2)
+        await asyncio.wait_for(run([layer]), _HUNG)
     assert "could not start" in raised.value.message
     assert "waiting on: done" in raised.value.message
 
@@ -119,23 +128,26 @@ async def test_a_done_binding_of_the_wrong_shape_is_a_contract_violation(
     check in the bootstrap -- a non-awaitable `done` fails that row."""
     layer = composition('[[plugin]]\nid = "chat"\nuse = "fragile:bad_done_mode"\n')
     with pytest.raises(CompositionError) as raised:
-        await asyncio.wait_for(run([layer]), 2)
+        await asyncio.wait_for(run([layer]), _HUNG)
     assert "could not start" in raised.value.message
     assert "is bound to a int, which" in raised.value.message
 
 
+@pytest.mark.parametrize("also", ["", _SLOW_BOOT], ids=["quick-boot", "slow-boot"])
 async def test_a_row_that_leaves_mid_run_is_reported_rather_than_a_silent_exit(
-    composition: Callable[..., Path],
+    composition: Callable[..., Path], also: str
 ) -> None:
+    """The model leaves once the composition is up, however long the boot took: a row still
+    starting when it left would be a "could not start", which is another diagnosis."""
     layer = composition(
         '[[plugin]]\nid = "loop"\nuse = "fragile:fragile_model"\n'
         '[[plugin]]\nid = "ui"\nuse = "fragile:silent_ui"\n'
         '[[plugin]]\nid = "chat"\nuse = "chat:converse"\n'
         '[[plugin]]\nid = "commands"\nuse = "commands:registry"\n'
-        '[[plugin]]\nid = "jobs"\nuse = "commands:jobs"\n'
+        '[[plugin]]\nid = "jobs"\nuse = "commands:jobs"\n' + also
     )
     with pytest.raises(CompositionError) as raised:
-        await asyncio.wait_for(run([layer]), 2)
+        await asyncio.wait_for(run([layer]), _HUNG)
     assert "stopped early" in raised.value.message
     assert "waiting on: loop" in raised.value.message
 
@@ -143,7 +155,7 @@ async def test_a_row_that_leaves_mid_run_is_reported_rather_than_a_silent_exit(
 async def test_the_shipped_stack_boots_around_a_patched_model(composition: Callable[..., Path]) -> None:
     """The python, commands and frame's rows are real; only the model is a fake. Nothing stalls."""
     patch = composition('[[plugin]]\nid = "loop"\nuse = "fragile:echo_model"\n', one_reply=True)
-    await asyncio.wait_for(run([*layers(), patch], [Row("chat", config={"prompt": "hi"})]), 2)
+    await asyncio.wait_for(run([*layers(), patch], [Row("chat", config={"prompt": "hi"})]), _HUNG)
 
 
 async def test_an_unrelated_providers_background_work_does_not_keep_run_from_returning(
@@ -156,7 +168,7 @@ async def test_an_unrelated_providers_background_work_does_not_keep_run_from_ret
         '[[plugin]]\nid = "extra"\nuse = "fragile:heartbeat"\n',
         one_reply=True,
     )
-    await asyncio.wait_for(run([*layers(), patch], [Row("chat", config={"prompt": "hi"})]), 2)
+    await asyncio.wait_for(run([*layers(), patch], [Row("chat", config={"prompt": "hi"})]), _HUNG)
 
 
 async def test_an_unrelated_providers_background_work_does_not_keep_an_interactive_session_open(
@@ -169,7 +181,7 @@ async def test_an_unrelated_providers_background_work_does_not_keep_an_interacti
         '[[plugin]]\nid = "ui"\nuse = "fragile:one_message_ui"\n'
         '[[plugin]]\nid = "extra"\nuse = "fragile:heartbeat"\n'
     )
-    await asyncio.wait_for(run([*layers(), patch]), 2)
+    await asyncio.wait_for(run([*layers(), patch]), _HUNG)
 
 
 async def test_a_run_cancelled_while_its_rows_start_leaves_no_row_running(
@@ -189,7 +201,7 @@ async def test_a_run_cancelled_while_its_rows_start_leaves_no_row_running(
     running = asyncio.create_task(
         run([*layers(), patch], [Row("chat", config={"prompt": "hi"})], trace=cancel_once_a_row_starts)
     )
-    (outcome,) = await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), 10)
+    (outcome,) = await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), _HUNG)
     assert isinstance(outcome, asyncio.CancelledError)
     assert [task for task in asyncio.all_tasks() if task is not asyncio.current_task()] == []
 
@@ -205,7 +217,7 @@ async def test_caninputing_a_run_while_a_row_starts_cleans_up_promptly() -> None
     @component(provide=(LOOP,))
     async def slow_loop(ctx: Context, config: object) -> None:
         started.set()
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()  # never: a cancel that waited for it would hang
         ctx.set(LOOP, Never())
 
     async def compose() -> None:
@@ -217,9 +229,9 @@ async def test_caninputing_a_run_while_a_row_starts_cleans_up_promptly() -> None
             await rt.shutdown(grace=0.05)
 
     running = asyncio.create_task(compose())
-    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for(started.wait(), _HUNG)
     running.cancel()
-    (outcome,) = await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), 2)
+    (outcome,) = await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), _HUNG)
     assert isinstance(outcome, asyncio.CancelledError)  # cancelled cleanly, not a raising shutdown
 
 
@@ -238,7 +250,7 @@ async def test_editing_a_layer_file_reshapes_the_running_composition(
         chat = fiber_of("chat")
 
         patch.write_text(patch.read_text().replace("echo_model", "angry_model"))
-        async with asyncio.timeout(2):
+        async with asyncio.timeout(_HUNG):
             while fiber_of("loop") in (first, None):
                 await asyncio.sleep(0.01)
         await up.loader.settle()
@@ -260,14 +272,17 @@ async def test_a_session_carries_on_when_its_loop_row_is_reloaded(
     session = asyncio.create_task(run([*layers(), patch]))
     import fragile  # the module the fixture wrote, now imported by the composition
 
-    async with asyncio.timeout(5):
-        while fragile.SHOWN != ["one"]:
+    async with asyncio.timeout(_HUNG):
+        while fragile.SHOWN != ["one"] or len(fragile.READS) < 2:
             await asyncio.sleep(0.02)
     patch.write_text(patch.read_text().replace("echo_model", "upper_model"))
-    await asyncio.sleep(1.2)  # the loader polls the layer files every 0.5s
+    async with asyncio.timeout(_HUNG):
+        while len(fragile.READS) < 3:  # the chat row is back, against the new model
+            await asyncio.sleep(0.02)
+    await asyncio.sleep(1.2)  # time for a run that took the restart for the end to have returned
     assert not session.done(), "the session ended when its model was reloaded"
     fragile.SECOND.set()
-    await asyncio.wait_for(session, 5)
+    await asyncio.wait_for(session, _HUNG)
     assert fragile.SHOWN == ["one", "TWO"]  # the second message went to the new model
 
 
@@ -295,7 +310,7 @@ async def test_stopping_replies_with_a_clear_or_a_model_switch_between_leaves_on
                 await up.loader.settle()
                 reply = up.runtime.root.get(LOOP).reply(f"go {n}")
                 task = asyncio.create_task(anext(reply))
-                async with asyncio.timeout(5):
+                async with asyncio.timeout(_HUNG):
                     while not held.begun:
                         await asyncio.sleep(0.01)
                 await asyncio.sleep(0.05)  # time enough for this reply's own reading to begin, were it to
@@ -311,7 +326,10 @@ async def test_stopping_replies_with_a_clear_or_a_model_switch_between_leaves_on
         assert (held.begun, held.most) == (2, 1)  # read afresh, once the one left behind was done
 
 
-async def test_slash_commands_act_on_the_running_session(composition: Callable[..., Path]) -> None:
+@pytest.mark.parametrize("pause", [0.2, 0], ids=["paced", "at-once"])
+async def test_slash_commands_act_on_the_running_session(
+    composition: Callable[..., Path], pause: float
+) -> None:
     """/rows and /clear go to the operator, not the model; /clear restarts the model and the
     Python process, and the session carries on and answers the next message."""
     patch = composition(
@@ -320,8 +338,9 @@ async def test_slash_commands_act_on_the_running_session(composition: Callable[.
     )
     import fragile
 
-    fragile.script("/rows", "/clear", "after", "/model", "/nope")
-    await asyncio.wait_for(run([*layers(), patch]), 10)
+    # no pause: the first line is there as soon as it is asked for
+    fragile.script("/rows", "/clear", "after", "/model", "/nope", pause=pause)
+    await asyncio.wait_for(run([*layers(), patch]), _HUNG)
     rows, cleared, model, unknown = fragile.NOTES
     assert "python" in rows and "python:tool" in rows and "active" in rows
     assert cleared == "the conversation was cleared; starting afresh: loop, transcript, python, agents"
@@ -340,7 +359,7 @@ async def test_a_patch_row_with_no_use_that_no_layer_added_is_a_layer_error_nami
     patch = composition('[[plugin]]\nid = "nothing_before_me"\ndisabled = true\n')  # a patch row with no use
     heard: list[str] = []
     with pytest.raises(LayerError) as raised:
-        await asyncio.wait_for(run([*layers(), patch], trace=heard.append), 5)
+        await asyncio.wait_for(run([*layers(), patch], trace=heard.append), _HUNG)
     message = raised.value.message
     assert message.startswith(f"{patch}: row 'nothing_before_me' has no `use`"), message
     assert 'add use = "plugin:component"' in message
@@ -356,7 +375,7 @@ async def test_a_row_that_cannot_resolve_stops_the_run_before_any_row_starts(
     stale = composition('[[plugin]]\nid = "loop"\nuse = "nonesuch:loop"\n', one_reply=True)
     heard: list[str] = []
     with pytest.raises(NotStarted) as raised:
-        await asyncio.wait_for(run([*layers(), stale], trace=heard.append), 10)
+        await asyncio.wait_for(run([*layers(), stale], trace=heard.append), _HUNG)
     message = raised.value.message
     assert message.startswith("could not start:\nloop: unresolved: "), message
     assert "use 'nonesuch:loop'" in message and "installed plugins: " in message
@@ -371,7 +390,7 @@ async def test_the_line_for_a_row_that_cannot_resolve_is_the_one_the_loader_give
     once mounted (`/rows` shows them): the two are compared, so a change to one shows in the other."""
     stale = composition('[[plugin]]\nid = "loop"\nuse = "nonesuch:loop"\n')
     with pytest.raises(NotStarted) as raised:
-        await asyncio.wait_for(run([stale]), 10)
+        await asyncio.wait_for(run([stale]), _HUNG)
     async with booted([stale], watch=None) as up:
         assert raised.value.message == f"could not start:\nloop: {up.loader.status()['loop']}"
 
@@ -388,7 +407,7 @@ async def test_a_shipped_layer_naming_a_use_no_plugin_provides_fails_at_boot_wit
     stale = tmp_path / "shipped.toml"
     stale.write_text(text.replace('use = "agent:loop"', 'use = "nonesuch:loop"'))
     with pytest.raises(NotStarted) as raised:
-        await asyncio.wait_for(run([stale, composition("", one_reply=True)]), 10)
+        await asyncio.wait_for(run([stale, composition("", one_reply=True)]), _HUNG)
     assert "could not start" in raised.value.message
     assert "loop: unresolved:" in raised.value.message and "use 'nonesuch:loop'" in raised.value.message
     assert "installed plugins: " in raised.value.message
