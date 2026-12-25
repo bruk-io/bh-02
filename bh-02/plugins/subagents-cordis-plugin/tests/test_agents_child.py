@@ -84,13 +84,21 @@ def test_a_child_s_rows_are_the_parent_s_kept_ones_prefixed_with_what_is_its_own
         ("agents/general-1/agent", "subagents:child"),
     ]
     by_id = {r.id: r.config for r in rows}
-    assert by_id["agents/general-1/loop"] == {"requires": ["python"]}
+    assert by_id["agents/general-1/loop"] == {"requires": ["python"], "max_steps": 0}
     assert by_id["agents/general-1/transcript"] == {"path": "/s/abc/agents/general-1/transcript.jsonl"}
     assert by_id["agents/general-1/model"] == {"state": "/s/abc/agents/general-1/claude", "default": "opus"}
     assert by_id["agents/general-1/output"] == {"name": "general-1", "type": "general"}
     assert by_id["agents/general-1/agent"]["hand"] == "the hand"
     assert "You are agent general-1, of type general" in by_id["agents/general-1/agent"]["section"]
     assert _PARENT[2].config["state"] == "/s/abc/claude"  # the parent's own config is untouched
+
+
+def test_a_child_s_loop_takes_no_step_limit_so_its_type_s_steps_alone_end_it() -> None:
+    """A type may allow more than the 50 steps a reply takes before the person is asked."""
+    rows = _rows(AgentType("long", "{name}", steps=200))
+    loop = next(r for r in rows if r.use == "agent:loop")
+    assert loop.config["max_steps"] == 0
+    assert "max_steps" not in _PARENT[0].config  # the parent's loop keeps its own
 
 
 def test_a_type_naming_a_model_sets_it_and_a_parent_in_memory_has_children_in_memory() -> None:
