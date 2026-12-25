@@ -14,6 +14,10 @@ the auto memory directory, which `approval` never asks about; "host", bh-02's ow
 it always puts to the person) and how a call is put to the person (`show(input) -> {"title", "lines",
 "language"}`; without one, the tool's name and its input as JSON).
 
+A tool whose calls may go on too long registers `seconds`, how long one runs before the loop asks
+the person whether it goes on, and `end`, which stops a call that may not: the call then answers
+with what it has. 0 seconds, the default, is no limit.
+
 The specs are given in name order (`specs`), never in the order rows registered them: a row that
 registers again after a restart (the python row's, on `/clear`) gives the same list, which is the
 start of what a model server caches. A name is one tool; a second registration of it raises.
@@ -50,12 +54,16 @@ _WHERE = (JAIL, HARNESS, MEMORY, HOST)
 @dataclass(frozen=True, slots=True)
 class _Tool:
     """One registration: the spec the model is offered, the function that runs a call, where a
-    call runs (`runs`) and how one is put to the person (`show`, None for the loop's own way)."""
+    call runs (`runs`), how one is put to the person (`show`, None for the loop's own way), and
+    the seconds one runs before the person is asked (`seconds`, 0 for no limit) with what ends one
+    that may not go on (`end`)."""
 
     spec: Json
     run: Callable[[Json], Awaitable[Json]]
     runs: str = JAIL
     show: Callable[[Json], Json] | None = None
+    seconds: float = 0
+    end: Callable[[], None] | None = None
 
 
 type Call = Callable[[str, Json], Awaitable[Json]]
@@ -77,6 +85,8 @@ class ToolBroker:
         *,
         runs: str = JAIL,
         show: Callable[[Json], Json] | None = None,
+        seconds: float = 0,
+        end: Callable[[], None] | None = None,
     ) -> Callable[[], None]:
         """Offer the model a tool: `spec`, a standard tool spec named by its `name`, and `run`,
         which runs a call; returns its remover. A row yields one, so the tool leaves with it."""
@@ -92,7 +102,17 @@ class ToolBroker:
                 f"{MEMORY!r} (bh-02's own tool writing only the auto memory directory, never asked) or "
                 f"{HOST!r} (in bh-02's own process, every call put to the person)"
             )
-        remove = self._tools.register(name, _Tool(spec, run, runs, show))
+        if not seconds >= 0:
+            raise ValueError(
+                f"the tool {name!r} has `seconds` {seconds!r}; give it how long a call runs before the "
+                "person is asked whether it goes on, or 0 for no limit"
+            )
+        if seconds and end is None:
+            raise ValueError(
+                f"the tool {name!r} has a time limit (`seconds`) but no `end`; give it `end`, a function "
+                "that stops the running call, which then answers with what it has"
+            )
+        remove = self._tools.register(name, _Tool(spec, run, runs, show, seconds, end))
         self._now_changed()
 
         def removed() -> None:

@@ -36,7 +36,15 @@ from bh_02_keys import (
     TRANSCRIPT,
 )
 from cordis import Context, Fiber, FiberLike, Inverse, Key, Runtime, UndeclaredAccess, component
-from cordis_helpers import Composition, Row, format_layer, providing, read_layer
+from cordis_helpers import (
+    Allowance,
+    Composition,
+    Row,
+    format_layer,
+    providing,
+    read_layer,
+    under,
+)
 
 type Json = Mapping[str, Any]
 
@@ -1995,4 +2003,183 @@ async def test_agents_watch_says_the_command_that_follows_a_child_s_log_running_
         )
     assert "takes nothing" in await _bounded(commands.run("/agents watch"))
     await _bounded(commands.run("/agents stop"))
+    await _bounded(rt.shutdown())
+
+
+def _timed_rows(model: _Model, screen: _Screen, seconds: float, **more: Any) -> list[Row]:
+    """A parent whose background children are asked about after `seconds`, and can call `echo`."""
+    config = {"rows": [*_KEPT, "echo"], "background_seconds": seconds}
+    agents = Row("agents", "subagents:parent", config)
+    return _rows(model, screen, echo=Row("echo", f"{__name__}:echo_tool"), agents=agents, **more)
+
+
+async def _report(rt: Runtime, name: str = "general-1") -> str:
+    waited = await _bounded(_held(rt, TOOLS).get("agent_wait").run({"names": [name]}))
+    return str(waited["content"])
+
+
+def _limits(screen: _Screen) -> list[Json]:
+    return [question for question in screen.asked if question["name"] == "limit"]
+
+
+class _Answered(_Screen):
+    """A parent's `output` whose limit question stays open until the test answers it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answers: asyncio.Queue[bool] = asyncio.Queue()
+
+    async def confirm(self, question: Json) -> bool:
+        self.asked.append(question)
+        return await self.answers.get() if question["name"] == "limit" else True
+
+
+async def test_a_background_agent_past_its_seconds_is_asked_about_and_ended_on_a_no() -> None:
+    looking = [{"type": "text", "text": "looking"}, _call("c1", "echo", text="hi")]
+    model = _Model(parent=[], child=[[*looking, {"type": "stop", "reason": "tool_use"}], _HANG])
+    screen = _Screen(False)
+    booted = await _booted(_timed_rows(model, screen, 0.3))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    report = await _report(rt)
+    [question] = screen.asked
+    assert question["name"] == "limit" and question["input"] == {"seconds": 0.3}
+    assert question["agent"] == {"name": "general-1", "type": "general"} and "runs" not in question
+    assert "looking" in report and "Its time limit, 0.3 seconds, ended it" in report
+    assert _children(rt) == [] and model.closed == 1
+    await _bounded(rt.shutdown())
+
+
+async def test_while_a_background_agent_is_asked_about_it_starts_no_model_step_and_no_call() -> None:
+    """The question opens while the model is streaming: the call it then asks for waits."""
+    gate = asyncio.Event()
+    model = _Model(parent=[], child=[(gate, [_call("c1", "echo", text="hi")]), _text("done")])
+    screen = _Answered()
+    booted = await _booted(_timed_rows(model, screen, 0.3))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    await _until(lambda: bool(screen.asked))
+    gate.set()
+    await asyncio.sleep(0.2)
+    assert len(model.requests) == 1
+    screen.answers.put_nowait(True)
+    screen.answers.put_nowait(True)
+    report = await _report(rt)
+    assert "done" in report and "time limit" not in report
+    assert len(model.requests) == 2 and "echo: hi" in str(model.requests[1])
+    await _bounded(rt.shutdown())
+
+
+async def test_a_yes_lets_a_background_agent_go_on_and_asks_again_one_allowance_later() -> None:
+    model = _Model(parent=[], child=[_HANG])
+    times: list[float] = []
+
+    def answer(question: Json) -> bool:
+        times.append(asyncio.get_running_loop().time())
+        return len(times) == 1
+
+    screen = _Screen(answer)
+    booted = await _booted(_timed_rows(model, screen, 0.3))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    report = await _report(rt)
+    assert len(_limits(screen)) == 2 and times[1] - times[0] >= 0.29
+    assert "Its time limit" in report
+    await _bounded(rt.shutdown())
+
+
+async def test_time_waiting_for_a_slot_is_not_counted_and_a_foreground_agent_has_no_timer() -> None:
+    gate = asyncio.Event()
+    child = {"general-1": [(gate, _text("first"))], "general-2": [_text("second")]}
+    model = _Model(parent=[], child=child)
+    screen = _Screen(False)
+    agents = Row("agents", "subagents:parent", {"background_seconds": 0.3, "max_running": 1})
+    booted = await _booted(_rows(model, screen, agents=agents))
+    rt = booted.runtime
+    first = asyncio.ensure_future(_background(rt))  # in the foreground: it holds the only slot
+    await _until(lambda: bool(model.requests))
+    await _background(rt, background=True)
+    await asyncio.sleep(0.6)  # longer than the seconds: one waits, one is in the foreground
+    assert screen.asked == []
+    gate.set()
+    assert "first" in await _bounded(first)
+    report = await _report(rt, "general-2")
+    assert "second" in report and screen.asked == []
+    await _bounded(rt.shutdown())
+
+
+async def test_background_seconds_of_0_never_asks() -> None:
+    gate = asyncio.Event()
+    model = _Model(parent=[], child=[(gate, _text("done"))])
+    screen = _Screen(False)
+    booted = await _booted(_timed_rows(model, screen, 0))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    await asyncio.sleep(0.3)
+    gate.set()
+    assert "done" in await _report(rt) and screen.asked == []
+    await _bounded(rt.shutdown())
+
+
+async def test_agent_stop_withdraws_the_open_question_about_a_background_agent() -> None:
+    model = _Model(parent=[], child=[_HANG])
+    screen = _Holding()
+    booted = await _booted(_timed_rows(model, screen, 0.2))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    await _bounded(screen.held.wait())
+    await _bounded(_held(rt, COMMANDS).run("/agents stop general-1"))
+    assert "stopped before it answered" in await _report(rt)
+    assert [question["name"] for question in screen.withdrawn] == ["limit"]
+    await _bounded(rt.shutdown())
+
+
+async def test_a_background_agent_is_under_no_allowance_of_the_call_that_started_it() -> None:
+    """A question it puts pauses nothing of its parent's."""
+    model = _Model(parent=[], child=[[_call("c1", "echo", text="hi")], _text("done")])
+    screen = _Holding()
+    rows = _timed_rows(
+        model, screen, 0, approval=Row("approval", f"{__name__}:fake_rule", {"unasked": False})
+    )
+    booted = await _booted(rows)
+    rt = booted.runtime
+    parent = Allowance(0.2, asyncio.get_running_loop().time, asyncio.sleep)
+    with under(parent):
+        await _background(rt, background=True)
+    await _bounded(screen.held.wait())  # the child's call is being asked about
+    await _bounded(parent.spent(), 5)
+    await _bounded(_held(rt, COMMANDS).run("/agents stop"))
+    await _bounded(rt.shutdown())
+
+
+async def test_a_type_of_more_than_50_steps_asks_no_step_question_and_its_steps_end_it(
+    tmp_path: Path,
+) -> None:
+    step = [_call("c1", "echo", text="hi"), {"type": "stop", "reason": "tool_use"}]
+    model = _Model(parent=[], child=[step] * 56)
+    screen = _Screen(False)
+    host = _types(tmp_path, long=_TYPE.format(kind="long") + "steps = 55\n")
+    booted = await _booted(_timed_rows(model, screen, 0, host=host))
+    rt = booted.runtime
+    report = await _bounded(_background(rt, type="long"), 60)
+    assert "Its step limit, 55 model steps" in report and screen.asked == []
+    assert len(model.requests) == 55
+    await _bounded(rt.shutdown())
+
+
+async def test_a_child_s_python_input_past_its_seconds_asks_with_the_agent_s_label(
+    tmp_path: Path,
+) -> None:
+    code = "import time; time.sleep(60)"
+    model = _Model(parent=[], child=[[_call("c1", "python", code=code)], _text("done")])
+    screen = _Screen(lambda question: question["name"] != "limit")
+    python = Row("python", "python:tool", {"root": str(tmp_path), "startup": [], "seconds": 0.5})
+    rows = _with_python(model, screen, tmp_path)
+    booted = await _booted([python if row.id == "python" else row for row in rows])
+    rt = booted.runtime
+    await _bounded(_background(rt), 60)
+    [question] = _limits(screen)
+    assert question["agent"] == {"name": "general-1", "type": "general"}
+    assert question["input"] == {"seconds": 0.5, "tool": "python"}
+    assert "reached its time limit of 0.5 seconds" in str(model.requests[1])
     await _bounded(rt.shutdown())

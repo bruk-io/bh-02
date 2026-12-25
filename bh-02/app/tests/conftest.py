@@ -35,10 +35,11 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from bh_02_keys import ASIDES, DONE, FRAME, HOST, INPUT, LOADER, LOOP, MODEL, OUTPUT, TOOLS
+from bh_02_keys import APPROVAL, ASIDES, DONE, FRAME, HOST, INPUT, LOADER, LOOP, MODEL, OUTPUT, TOOLS
 from bh_02_keys import SYSTEM as SYSTEM_PROMPT
 from cordis import Context, Inverse, component
 from cordis_helpers import configured, dismiss, mounted, while_up
+from tui_cordis_plugin import Bridge, TuiOutput
 
 
 class Slow(Exception):
@@ -264,6 +265,61 @@ def one_reply(ctx: Context, config: object) -> Iterator[Inverse]:
 def recorded_ui(ctx: Context, config: object) -> None:
     """An output that records, and no input: for a one-shot chat row (`one_reply`)."""
     ctx.set(OUTPUT, Record())
+    ctx.set(FRAME, Pushed())
+
+
+class LetsAll:
+    """An `approval` rule that lets every call run unasked, whatever the runner holds."""
+
+    confined = False
+
+    def unasked(self, question: Mapping[str, Any]) -> bool:
+        return True
+
+
+@component(provide=(APPROVAL,))
+def lets_all_rule(ctx: Context, config: object) -> None:
+    ctx.set(APPROVAL, LetsAll())
+
+
+class Gone(Record):
+    """A recording output whose app has ended: its questions are put to the tui's own `output`,
+    which says no to each then."""
+
+    def __init__(self) -> None:
+        bridge = Bridge()
+        bridge.end()
+        self._ui = TuiOutput(lambda message: None, bridge)
+
+    async def confirm(self, question: Mapping[str, Any]) -> bool:
+        ASKED.append(question)
+        return await self._ui.confirm(question)
+
+
+@component(provide=(OUTPUT, FRAME))
+def gone_ui(ctx: Context, config: object) -> None:
+    ctx.set(OUTPUT, Gone())
+    ctx.set(FRAME, Pushed())
+
+
+class Thinking(Record):
+    """A recording output whose person takes `hold` seconds over each question that is not a
+    limit's, and then says yes; a limit question they answer no at once."""
+
+    def __init__(self, hold: float) -> None:
+        self._hold = hold
+
+    async def confirm(self, question: Mapping[str, Any]) -> bool:
+        ASKED.append(question)
+        if question["name"] == "limit":
+            return False
+        await asyncio.sleep(self._hold)
+        return True
+
+
+@component(provide=(OUTPUT, FRAME))
+def thinking_ui(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(OUTPUT, Thinking(float(config["hold"])))
     ctx.set(FRAME, Pushed())
 
 
