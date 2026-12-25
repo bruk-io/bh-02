@@ -6,6 +6,7 @@ import dataclasses
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import sys
@@ -28,10 +29,32 @@ from python_cordis_plugin import (
     instructions_for,
     names,
     shown_call,
+    startup_check,
     tool,
     worker_argv,
 )
 from runner_cordis_plugin import UNENFORCED, Approval, Mechanism, Runner, Unjailed
+
+# What the first input of each start is told of its interpreter: these projects have no `.venv`, or
+# are this checkout, run on its own. What it says and where is `test_python_venv.py`'s to check.
+_INTERPRETER = (
+    r"(?:there is no \.venv at the project's root, so inputs run on bh-02's own Python [0-9.]+ at "
+    + re.escape(sys.executable)
+    + r"|inputs run on the project's \.venv, Python .*?then `/restart python`)"
+)
+
+
+def _without_interpreter(text: str) -> str:
+    """`text` without that line: alone, or first, between or last among an opening's others."""
+    alone = re.sub(rf"\({_INTERPRETER}\)\n", "", text)
+    return re.sub(rf"\. {_INTERPRETER}\)", ")", re.sub(rf"{_INTERPRETER}\. ", "", alone))
+
+
+class _Process(PythonProcess):
+    """The process under test, its outputs without that line, so each test compares the rest."""
+
+    async def run(self, code: str) -> str:
+        return _without_interpreter(await super().run(code))
 
 
 def _process(
@@ -47,7 +70,7 @@ def _process(
         "BH_TEST_MYPY_CACHE"
     ):  # conftest: one mypy cache for the run, warm after the first
         config = dataclasses.replace(config, mypy_cache=cache)
-    return PythonProcess(runner, config, access, rule=Approval(runner), tools=tools)
+    return _Process(runner, config, access, rule=Approval(runner), tools=tools)
 
 
 # The real worker, run by path as `worker_argv` runs it, with `accept` held back until the file named
@@ -1165,6 +1188,29 @@ def test_the_old_name_for_a_startup_function_is_nowhere_in_what_the_model_is_tol
     kinds = instructions_for(True, mine)
     assert "Your own: what an input defines" in kinds and "The startup files': what a startup file" in kinds
     assert "Tools: bh-02's own, `tools.NAME(arg=...)`" in kinds
+
+
+def test_on_a_venv_the_commands_name_bh_02_s_interpreter_and_the_check_by_its_path() -> None:
+    """A `.venv` need have neither ruff nor mypy, so `python` there is not what runs them; mypy is
+    pointed at the `.venv` for the file's imports."""
+    check = Path(startup_check.__file__)
+    run = f"{shlex.quote(sys.executable)} -I"
+    for confined in (True, False):
+        told = instructions_for(confined, venv="/a project/.venv/bin/python")
+        assert f"`{run} -m ruff check --isolated --no-fix --select D101,D103,D205,D415,D419 FILE`" in told
+        assert f"`{run} {shlex.quote(str(check))} FILE`" in told
+        assert (
+            f"`{run} -m mypy --strict --config-file= --python-executable='/a project/.venv/bin/python' FILE`"
+        ) in told
+        assert "`python` is `sys.executable`" not in told and "`python -m" not in told
+
+
+def test_the_model_is_told_who_adds_dependencies_and_how_the_project_s_programs_run() -> None:
+    for confined in (True, False):
+        told = instructions_for(confined, ())
+        assert "The person adds dependencies." in told
+        assert "An edit doesn't reload an imported module." in told
+        assert "Run the project's programs as `sys.executable -m NAME`." in told
 
 
 def test_under_an_allowlist_the_model_is_told_how_to_see_the_person_s_functions() -> None:
@@ -2624,7 +2670,7 @@ async def test_a_restarted_python_row_s_first_input_names_the_names_the_old_one_
         ctx.set(TRANSCRIPT, object())
 
     async def said(code: str) -> str:
-        return str((await brokers.tools["python"][1]({"code": code}))["content"])
+        return _without_interpreter(str((await brokers.tools["python"][1]({"code": code}))["content"]))
 
     rt = Runtime()
     rt.root.use(around)

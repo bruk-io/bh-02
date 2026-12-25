@@ -95,7 +95,10 @@ RUN apt-get update -qq \\
  && apt-get install -y -qq bubblewrap procps curl ca-certificates python3 git gcc libc6-dev >/dev/null \\
  && rm -rf /var/lib/apt/lists/*
 """
-UV_STEP = "RUN curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null && uv python install 3.15\n"
+UV_STEP = (  # 3.12 too: the oldest Python the worker runs on, which its floor test starts
+    "RUN curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null"
+    " && uv python install 3.15 && uv python install 3.12\n"
+)
 DOCKERFILE = BASE_STEPS + APT_STEP + USER_STEPS + UV_STEP + WORKDIR_STEP
 
 # Behind a proxy, two steps change: apt (which has no CA yet, ca-certificates is what it installs)
@@ -112,7 +115,8 @@ RUN --mount=type=secret,id=ca,mode=0444 set -eu; \\
 UV_STEP_BEHIND_PROXY = """\
 RUN --mount=type=secret,id=ca,mode=0444 \\
     export SSL_CERT_FILE=/run/secrets/ca CURL_CA_BUNDLE=/run/secrets/ca; \\
-    curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null && uv python install 3.15
+    curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null && uv python install 3.15 \\
+ && uv python install 3.12
 """
 
 

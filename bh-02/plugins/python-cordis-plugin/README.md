@@ -40,8 +40,29 @@ agree. The python row itself never asks, so it depends on nothing a new ui or mo
 (the runner, the rule and three brokers), and they keep the namespace. The rule, and why it is
 one row's, is in the runner plugin's README.
 
+Which interpreter the process runs on is chosen again at each start. When the project's
+`<root>/.venv` is one to use (`host_paths.project_venv`: its README says which are not), the worker
+runs on its `bin/python`, so `sys.prefix` is the `.venv` and what is installed there imports, and the
+host's `hello` carries the project's root, which the worker puts last on its import path: the
+project's own modules and packages import, and none shadows the standard library or an installed
+package. A `src/` layout imports when the project is installed in its `.venv` (`uv sync`). With no
+`.venv`, one that is not used, or one a worker will not start on (a second start is then made on
+bh-02's own interpreter, once), inputs run on bh-02's own, its path as it always was, and the first
+input's output says which and why. The first output of every start, restarts included, names the
+interpreter's path and version, and on a `.venv` says how a dependency is added: the person runs
+`uv add` outside the jail, then `/restart python`. The `system` section says that too, that an edit
+does not reload an imported module, and that a program of the project's environment is run as
+`sys.executable -m NAME`, since bh-02 changes no environment variable and its commands are not on
+`PATH`. bh-02 makes and changes no `.venv`. In a jail the `.venv` is
+read-only (the runner plugin's README). Without one, the `.venv`'s interpreter and its `.pth` files
+run as the worker starts, before the person is asked anything, with their permissions.
+
 `worker.py` is the process: standard library only (the gate's `worker-stdlib-only`), run by
-path as `python -I worker.py SOCKET`, so nothing of the host crosses into a jail with it. Its
+path as `python -I worker.py SOCKET`, so nothing of the host crosses into a jail with it. It
+runs on Python 3.12 or newer, older than the rest of bh-02 needs, since it is to run on the
+interpreter of a project's `.venv`: ruff holds that one file to 3.12 (`per-file-target-version` in
+the root `pyproject.toml`), and `tests/test_python_worker_floor.py` runs it on a real 3.12, failing
+when there is none (`uv python install 3.12`). Its
 one channel is the Unix socket: newline-delimited JSON (`hello`, then `exec` in and `done` out
 per input; a `done` carries `output` (stdout), `stderr` and `error`). The two streams have
 20,000 characters between them and the error 20,000 of its own, so a line stays under the
@@ -309,6 +330,18 @@ checked`; a finding stops no file and hides no function. A file that failed, or 
 not checked. A function with no docstring has no example, so it breaks `example` beside ruff's
 `D103`; ruff calls a name with a leading underscore private even when `__all__` names it (no `D103`),
 and reads a set or a string `__all__` as naming nothing public, so those miss `example` alone.
+
+On a project's `.venv` the checks stay bh-02's, since a `.venv` need have neither ruff nor mypy:
+the program is run with bh-02's interpreter by its path, and mypy is given
+`--python-executable` with the `.venv`'s, so what the project has installed is found (mypy runs that
+interpreter, in the jail, to ask it where its packages are). The commands the `system` section gives
+for a finding's detail then name bh-02's interpreter and `startup_check.py` by path. They are written
+for the interpreter the REPL is on when the section is read, and a conversation's section is not
+rewritten. mypy does not search the project's root, which the worker's path ends with: an import of
+a module there that is not installed in the `.venv` imports and is still `import-not-found`, as is an
+editable install that works through an import hook. A startup file importing what the `.venv` lacks
+fails like any other, under the line that names the interpreter: nothing of bh-02's is on the
+worker's path.
 
 **mypy** runs as `sys.executable -I -m mypy --strict --config-file= --output json
 --cache-dir=DIR` (`startup_check.MYPY_FLAGS`; bh-02's flags only: no configuration file, since a

@@ -1,7 +1,7 @@
 """A startup file's docstrings and types against decision-0006's convention: the program that checks them.
 
-Run by path (``python -I startup_check.py [--ruff] [--mypy] [--cache-dir DIR] [--json] [--name NAME]
-FILE...``), never imported by the Python process or by the command line: importing
+Run by path (``python -I startup_check.py [--ruff] [--mypy] [--python-executable PYTHON] [--cache-dir DIR]
+[--json] [--name NAME] FILE...``), never imported by the Python process or by the command line: importing
 ``python_cordis_plugin`` runs its ``__init__``, which imports cordis, and this file imports the standard
 library and nothing else, so the same text runs in a jail and under ``bh-02 check-examples`` without
 either importing the package. It reads the text it is given and executes none of it.
@@ -30,8 +30,11 @@ loosens it. ``--mypy`` also runs mypy, as ``sys.executable -I -m mypy`` with bh-
 copy of the text in a directory of its own under the temporary directory (the jail's scratch), run in
 that directory with no ``MYPY*`` variable in its environment: so mypy finds exactly the modules the Python
 process can import (its ``-I`` leaves out the working directory and the file's own), and nothing the
-project holds. ``--cache-dir`` is where mypy keeps its cache, which makes a repeat cheap (about 0.2 s
-against several seconds); without it, or when mypy can't use it, mypy runs with no cache. ``--json``
+project holds. ``--python-executable`` names the interpreter the file runs on when that is not this
+one (the project's ``.venv``, which need have no mypy): mypy stays this interpreter's and finds the
+file's imports among that one's packages, which it asks it for, so it is run. ``--cache-dir`` is
+where mypy keeps its cache, which makes a repeat cheap (about 0.2 s against several seconds); without
+it, or when mypy can't use it, mypy runs with no cache. ``--json``
 prints one line, ``{"misses": [[name, [code, ...]], ...]}`` (a code, never a message), for the host to
 read as data. A FILE of ``-`` is the text on stdin, named by ``--name`` (the person's startup file, which a
 jail can't read, is handed in that way).
@@ -393,17 +396,19 @@ def _scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in environ.items() if not name.startswith("MYPY")}
 
 
-def _mypied(source: str, cache: str | None) -> tuple[Finding, ...]:
+def _mypied(source: str, cache: str | None, python: str | None = None) -> tuple[Finding, ...]:
     """Mypy over `source` with bh-02's flags only (`MYPY_FLAGS`): a copy of the text alone in a directory
     of its own (under ``$TMPDIR``, the jail's scratch, and removed after), mypy run there, as
     ``sys.executable -I -m mypy`` and without the working directory or the file's own on its path, and
     with no ``MYPY*`` variable. It searches the interpreter's ``sys.path``, which is what the Python
     process (``-I``, the same interpreter) imports from: a module beside the startup file or in the
-    project is not found, as the Python process can't import it. `cache` is mypy's cache directory.
+    project is not found. `python`, when the Python process runs on another interpreter (a project's
+    `.venv`), is that interpreter: mypy searches its packages instead. `cache` is mypy's cache directory.
 
     Raises:
         RuntimeError: mypy did not run, with a cache or without one.
     """
+    on = [f"--python-executable={os.path.abspath(python)}"] if python else []
     with tempfile.TemporaryDirectory(prefix="bh-mypy-") as scratch:
         Path(scratch, _COPY).write_text(source, encoding="utf-8")
         for where in _caches(os.path.abspath(cache) if cache else None):
@@ -415,6 +420,7 @@ def _mypied(source: str, cache: str | None) -> tuple[Finding, ...]:
                     "mypy",
                     *MYPY_FLAGS,
                     *_MYPY_REPORT,
+                    *on,
                     f"--cache-dir={where}",
                     _COPY,
                 ],
@@ -441,6 +447,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("files", nargs="+", metavar="FILE", help="a startup file, or - for its text on stdin")
     parser.add_argument("--ruff", action="store_true", help="also run ruff with bh-02's flags only")
     parser.add_argument("--mypy", action="store_true", help="also run mypy --strict with bh-02's flags only")
+    parser.add_argument(
+        "--python-executable", help="the interpreter whose packages mypy finds the imports in (default: this)"
+    )
     parser.add_argument("--cache-dir", help="where mypy keeps its cache (default: none)")
     parser.add_argument("--json", action="store_true", help="print one line of JSON, codes only (one FILE)")
     parser.add_argument("--name", help="the name of the text on stdin")
@@ -462,7 +471,7 @@ def main(argv: Sequence[str]) -> int:
             found = (
                 *examples(source),
                 *(_ruffed(source, shown) if args.ruff else ()),
-                *(_mypied(source, args.cache_dir) if args.mypy else ()),
+                *(_mypied(source, args.cache_dir, args.python_executable) if args.mypy else ()),
             )
         except (
             OSError,

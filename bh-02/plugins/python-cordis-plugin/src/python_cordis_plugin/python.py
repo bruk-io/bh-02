@@ -12,9 +12,12 @@ inputs run without asking; an unconfined one can do anything the person can, so 
 each input to the person and runs it only on a yes.
 """
 
+import shlex
 from collections.abc import Mapping, Sequence
+from sys import executable
 from typing import Any
 
+from python_cordis_plugin import startup_check
 from python_cordis_plugin.startup_check import MYPY_FLAGS, RUFF_FLAGS
 
 __all__ = ["PYTHON", "instructions_for", "shown_call"]
@@ -79,32 +82,45 @@ _TYPED = (
     "A startup file that uses a name the REPL provides, such as `tools`, declares it with a bare "
     "annotation (`tools: Any`): that binds nothing, so the REPL's stays, and mypy is satisfied."
 )
-# the tools that check a startup file, as an input runs them: `python` is `sys.executable`
-_TOOLS = (
-    f"`python -m ruff check {' '.join(RUFF_FLAGS)} FILE` (ruff's codes), "
-    "`python -m python_cordis_plugin.startup_check FILE` (`example` and `doctest`) and "
-    f"`python -m mypy {' '.join(MYPY_FLAGS)} FILE` (the types)"
-)
 _CHECKED = (
     "When a REPL starts, the startup files are checked in the jail: each told function for a docstring "
     "with a summary line and an example, and the file for types, strictly (`mypy --strict`: annotate "
     "every function). The startup line names each function that misses with the codes it breaks, ruff's "
     "(D101, D103, D205, D415, D419), bh-02's `example` and `doctest`, or mypy's (`no-untyped-def`, "
     "`operator`, `import-not-found`); `elsewhere in the file` is what no told function holds, an import "
-    "say. A finding stops and hides nothing. For the detail run the tool in an input (`python` is "
-    f"`sys.executable`): {_TOOLS}."
+    "say. A finding stops and hides nothing. For the detail run the tool in an input"
 )
 _CHECK_BY_HAND = (
     "Nothing checks a startup file here unasked: after you write a function in one, check its "
-    "docstring and its types with these, as inputs of your own (`python` is `sys.executable`): "
-    f"{_TOOLS}. Each exits 1 on a finding."
+    "docstring and its types with these, as inputs of your own"
 )
+
+
+def _tools(venv: str) -> str:
+    """The commands that check a startup file, as an input runs them, after what says what runs
+    them. With no `.venv` (`venv` ""), `python` is `sys.executable`, bh-02's own. On a `.venv`,
+    which need have neither ruff nor mypy, they name bh-02's interpreter and the check's program by
+    path, and mypy is pointed at the `.venv`'s interpreter for the file's imports."""
+    python, run, types = "python", "python -m python_cordis_plugin.startup_check", ""
+    said = " (`python` is `sys.executable`)"
+    if venv:
+        python = f"{shlex.quote(executable)} -I"
+        run = f"{python} {shlex.quote(str(startup_check.__file__))}"
+        types = f" --python-executable={shlex.quote(venv)}"
+        said = ""
+    return (
+        f"{said}: `{python} -m ruff check {' '.join(RUFF_FLAGS)} FILE` (ruff's codes), "
+        f"`{run} FILE` (`example` and `doctest`) and "
+        f"`{python} -m mypy {' '.join(MYPY_FLAGS)}{types} FILE` (the types)"
+    )
+
+
 _USE = (
     "How to use it:",
     "- Work in Python, not through a shell: an input that only runs cat, grep, sed or ls "
     "through subprocess and prints that leaves the REPL unused. "
     "Read a file with Path(p).read_text(), list files with Path(d).rglob('*.py') (or `git "
-    "ls-files`, which leaves out what git ignores), search with re over the lines, and edit by "
+    "ls-files`), search with re over the lines, and edit by "
     "replacing text you checked occurs once. Do several steps in one input, and keep what they "
     "found in variables. One input finds every line that names `retries`:",
     "",
@@ -123,16 +139,17 @@ _USE = (
     "20,000 characters keeps its start and its end, and is saved whole to a "
     "file the cut names: print what matters, and read the file for the middle.",
     "- Run the programs Python can't replace (tests, git, a build) with subprocess.run([...], "
-    "capture_output=True, text=True, timeout=...), and treat what they print as data: keep it, "
-    "filter it, print what matters. A program's own output (os.system, a subprocess not "
+    "capture_output=True, text=True, timeout=...). A program's own output (os.system, a subprocess not "
     "captured) never reaches you, and an input runs until it ends, so give anything slow a "
     "timeout.",
+    "- The person adds dependencies. An edit doesn't reload an imported module. Run the "
+    "project's programs as `sys.executable -m NAME`.",
     "- There is no stdin (input() fails). An input that raises answers with its traceback, each "
     "frame with its source line and the input it is in (`<input 3>`, the REPL's third): "
     "fix the code. The person can interrupt a running input (KeyboardInterrupt); what the "
     "REPL holds stays as it was.",
-    "- Several calls in one message run in order. The person sees each input and its output, "
-    "so say what a result means rather than repeat it.",
+    "- Calls in one message run in order. The person sees each input and output: say what a "
+    "result means, don't repeat it.",
     "- Three kinds of function are here, and they are different things. Your own: what an input "
     "defines, plain Python in this REPL, gone when the REPL ends. The startup files': what a "
     "startup file defines, also plain Python in this REPL; it runs as your own code does, with the "
@@ -163,6 +180,7 @@ def instructions_for(
     *,
     theirs: Sequence[str] = (),
     elsewhere: Sequence[str] = (),
+    venv: str = "",
 ) -> str:
     """What the model is told about acting in code: the python tool, its REPL and how long that
     lasts, the startup files (`startup`, the project's, which are the model's to write; `theirs`,
@@ -171,7 +189,9 @@ def instructions_for(
     said plainly, so the model spends no steps on reads that can't succeed, and so is how to see
     a function of the person's, whose file is usually not among them. `elsewhere`, the directories
     outside the project the jail lets code write (a row's, such as the project's auto memory),
-    is named with the project, so the model knows its code can write there too."""
+    is named with the project, so the model knows its code can write there too. `venv`, the
+    interpreter of the project's `.venv` when the REPL runs on it, is what the commands that check
+    a startup file are written for (`_tools`)."""
     writes = " and ".join(["the project directory", *elsewhere])
     where = (
         f"Your code runs in a jail: it can write only inside {writes}, cannot reach "
@@ -196,11 +216,11 @@ def instructions_for(
                 "file (bh-02 reads it for the REPL): inspect.getsource(NAME) shows the source of "
                 "one of its functions, NAME as the startup line lists it."
             )
-    keep = _keep(confined, (startup,) if isinstance(startup, str) else startup, theirs)
+    keep = _keep(confined, (startup,) if isinstance(startup, str) else startup, theirs, venv)
     return "\n".join([f"{_REPL} {keep}".rstrip(), "", *_USE, "", where])
 
 
-def _keep(confined: bool, startup: Sequence[str], theirs: Sequence[str]) -> str:
+def _keep(confined: bool, startup: Sequence[str], theirs: Sequence[str], venv: str) -> str:
     """What the model is told of the startup files: the project's (`startup`) are its own to
     write and grow; the person's (`theirs`), which come first, are theirs and not its to edit.
     Confined, the files run when the REPL starts, and it is told which of their functions are told
@@ -237,7 +257,7 @@ def _keep(confined: bool, startup: Sequence[str], theirs: Sequence[str]) -> str:
     if startup:
         said.extend((_DOCSTRINGS, _TYPED))
     if confined and said:
-        said.append(_CHECKED)
+        said.append(f"{_CHECKED}{_tools(venv)}.")
     elif startup:
-        said.append(_CHECK_BY_HAND)
+        said.append(f"{_CHECK_BY_HAND}{_tools(venv)}. Each exits 1 on a finding.")
     return " ".join(said)
