@@ -2587,8 +2587,9 @@ async def test_an_input_that_will_not_end_has_its_process_stopped_and_is_told(tm
     async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path), grace=0.5)) as k:
         running = asyncio.create_task(
             k.run(
-                "open('running', 'w').close()\n"
-                "while True:\n    try:\n        while True: pass\n"
+                # `running` is made inside the `try`: an interrupt that came between the file and the
+                # `try` would end the input, and this one is to refuse to end
+                "while True:\n    try:\n        open('running', 'w').close()\n        while True: pass\n"
                 "    except KeyboardInterrupt:\n        pass"
             )
         )
