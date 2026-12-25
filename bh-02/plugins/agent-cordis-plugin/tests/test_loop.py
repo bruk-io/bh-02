@@ -812,7 +812,8 @@ def test_only_a_python_call_with_code_is_a_input() -> None:
 async def test_memory_s_asides_ride_on_the_input_s_result_and_the_person_sees_each_named() -> None:
     """Each function is given the input's code, result and touched files; its aside goes to the
     model after the result, sorted with the others; one that fails says so and the rest still
-    say theirs; an input that never ran asks none of them."""
+    say theirs; an input that never ran asks none of them. Before any of that each is given the
+    person's message, `name` ""."""
     given: list[Json] = []
 
     def rules(input: Json) -> str:
@@ -837,8 +838,11 @@ async def test_memory_s_asides_ride_on_the_input_s_result_and_the_person_sees_ea
         )
     ]
     assert given == [
-        {"name": "python", "input": {"code": "a"}, "result": "A", "touched": ("/p/a.py",)}
+        {"name": "", "input": {}, "result": "", "touched": ()},  # the person's message
+        {"name": "python", "input": {"code": "a"}, "result": "A", "touched": ("/p/a.py",)},
     ]  # c2 never ran
+    message = str(transcript.messages[1]["content"])
+    assert "broken: no rules file. The person's message is whole" in message
     told = [m["content"] for m in transcript.messages if m["role"] == "tool"]
     assert told[0].startswith("A\n\n(bh-02 could not make an aside with ")
     assert "broken: no rules file. The call's result is whole; tell the person" in told[0]
@@ -935,7 +939,8 @@ async def test_the_prompt_and_memory_are_read_off_the_event_loop_which_keeps_run
             scripted, as_tool(Shouting()), MemoryTranscript(), Confined(), system=Slow(), asides=asides
         )
         assert await _collect(loop, "go") == "done"
-    assert len(during) == 3  # the prompt with the message, asides, the prompt with the result
+    # the prompt with the message, asides of the message, asides of the call, the prompt with its result
+    assert len(during) == 4
     assert all(ticks >= 10 for ticks in during), during  # ~30 each when the loop runs free; 0 blocked
     assert threading.get_ident() not in threads
 
@@ -944,6 +949,8 @@ async def test_a_reply_stopped_while_an_input_s_asides_are_made_answers_it_with_
     started = threading.Event()
 
     def slow(input: Json) -> str:
+        if not input["name"]:  # the person's message: this stop comes at a call
+            return ""
         started.set()
         time.sleep(0.2)
         return "a rule"
@@ -1083,6 +1090,104 @@ async def test_a_reply_stopped_after_an_input_s_asides_were_made_still_tells_the
     await asyncio.gather(task, return_exceptions=True)
     tools = [m["content"] for m in transcript.messages if m["role"] == "tool"]
     assert tools == ["A\n\na rule, told once"]
+
+
+async def test_an_asides_function_is_asked_about_the_person_s_message_before_the_model_is() -> None:
+    seen: list[Json] = []
+    asked_first: list[int] = []
+    scripted, transcript = Scripted([text("one")]), MemoryTranscript()
+
+    def about(input: Json) -> str:
+        seen.append(input)
+        asked_first.append(len(scripted.requests))
+        return "agent general-1 ended." if input["name"] == "" else ""
+
+    asides: Hooks[Callable[[Json], str]] = Hooks()
+    asides.add(about)
+    model = LoopModel(
+        scripted, as_tool(Shouting()), transcript, Confined(), asides=asides, clock=on("2026-10-07")
+    )
+    events = [e async for e in model.reply("go")]
+    assert seen == [{"name": "", "input": {}, "result": "", "touched": ()}]
+    assert asked_first == [0]  # asked before the one model request
+    sent = scripted.requests[0][0][-1]
+    assert sent["content"] == "(Today's date: 2026-10-07.)\n\nagent general-1 ended.\n\ngo"
+    assert transcript.messages[1] == sent
+    assert [e["text"] for e in events if e["type"] == "note"] == [
+        "told the model with your message: agent general-1 ended."
+    ]
+
+
+async def test_a_message_the_asides_add_nothing_to_is_the_message_as_it_was() -> None:
+    asides: Hooks[Callable[[Json], str]] = Hooks()
+    asides.add(_saying(""))
+    scripted, transcript = Scripted([text("one")]), MemoryTranscript()
+    model = LoopModel(
+        scripted, as_tool(Shouting()), transcript, Confined(), asides=asides, clock=on("2026-10-07")
+    )
+    events = [e async for e in model.reply("go")]
+    assert _bare(transcript.messages[1]) == {
+        "role": "user",
+        "content": "(Today's date: 2026-10-07.)\n\ngo",
+        "today": "2026-10-07",
+    }
+    assert [e for e in events if e["type"] == "note"] == []
+
+
+async def test_a_reply_stopped_while_the_message_s_asides_are_made_keeps_them_on_the_message() -> None:
+    started = threading.Event()
+
+    def slow(input: Json) -> str:
+        started.set()
+        time.sleep(0.2)
+        return "told once"
+
+    asides: Hooks[Callable[[Json], str]] = Hooks()
+    asides.add(slow)
+    scripted, transcript = Scripted([text("never")]), MemoryTranscript()
+    loop = LoopModel(
+        scripted, as_tool(Shouting()), transcript, Confined(), asides=asides, clock=on("2026-10-07")
+    )
+    task = asyncio.create_task(_collect(loop, "go"))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert [m["content"] for m in transcript.messages if m["role"] != "tools"] == [
+        "(Today's date: 2026-10-07.)\n\ntold once\n\ngo",
+        STOPPED,
+    ]
+    assert scripted.requests == []
+
+
+async def test_a_stopped_call_keeps_the_asides_of_the_calls_it_had_made() -> None:
+    made = asyncio.Event()
+    tools = ToolBroker()
+
+    async def outer(input: Json) -> Json:
+        await tools.call("inner", {})
+        made.set()
+        await asyncio.Event().wait()
+        return {"content": "never"}  # pragma: no cover
+
+    async def inner(input: Json) -> Json:
+        return {"content": "done inside"}
+
+    tools.register({"name": "outer", "parameters": {"type": "object"}}, outer)
+    tools.register({"name": "inner", "parameters": {"type": "object"}}, inner)
+    asides: Hooks[Callable[[Json], str]] = Hooks()
+    asides.add(lambda input: "told of the inner call" if input["name"] == "inner" else "")
+    transcript = MemoryTranscript()
+    loop = LoopModel(Scripted([call("c1", "outer")]), tools, transcript, Confined(), asides=asides)
+    tools.serve(loop.nested)
+    task = asyncio.create_task(_collect(loop, "go"))
+    await asyncio.wait_for(made.wait(), 5)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    (answered,) = [m for m in transcript.messages if m["role"] == "tool"]
+    assert answered["content"].startswith("interrupted")
+    assert answered["content"].endswith("\n\ntold of the inner call")
+    assert answered["asides"] == ["told of the inner call"]
 
 
 class _Held:

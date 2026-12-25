@@ -358,7 +358,10 @@ class Hand:
 
     def aside(self, call: Json) -> str:
         """The child's `asides` function: what was sent, framed as from its parent, with its
-        next call's result ('' for none)."""
+        next call's result ('' for none). Nothing about a message (`name` ""): what was sent stays
+        for the call after it."""
+        if not call.get("name"):
+            return ""
         return parent_message(taken) if (taken := self.take()) else ""
 
 
