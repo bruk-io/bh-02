@@ -61,7 +61,7 @@ import asyncio
 import dataclasses
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -85,7 +85,7 @@ from cordis.composition import (
 from cordis.context import Context
 from cordis.decisions import Claim, plan_insert
 from cordis.effects import Effect
-from cordis.errors import CordisError, ProvisionConflict, UnknownKey
+from cordis.errors import CordisError, ProvisionConflict, RecoveryFailed, UnknownKey
 from cordis.fiber import Fiber
 from cordis.keys import Key, NoTarget, Realm, Uid
 from cordis.model import FiberLike, FiberState, Intercepts, Realms
@@ -311,12 +311,14 @@ class Loader:
         "_ctx",
         "_keys",
         "_local",
+        "_outgoing",
         "_records",
         "_resolver",
         "_runtime",
         "_service",
         "_shared",
         "_shared_refs",
+        "_vacant",
     )
 
     def __init__(self, ctx: Context, *, resolver: Resolver) -> None:
@@ -342,6 +344,8 @@ class Loader:
         self._applied: dict[str, tuple[Entry, ...]] = {}
         self._changing = asyncio.Lock()
         self._keys: dict[str, Key[Any, Any]] = {}
+        self._vacant: set[str] = set()
+        self._outgoing: frozenset[Uid] = frozenset()
         self._shared: dict[str, Realm] = {}
         self._shared_refs: Counter[str] = Counter()
         self._local: dict[tuple[str, str], Realm] = {}
@@ -357,7 +361,8 @@ class Loader:
         """The name→`Key` index `composition.resolve_names` is given.
 
         Built from the `inject`/`provide` declarations of every component the loader has
-        loaded; a name it does not hold is an `UnknownKey`.
+        loaded; a name it does not hold is an `UnknownKey`. A name stays once indexed, and another
+        `Key` object takes it only after every fiber declaring it has left service (§11.28).
         """
         return frozendict(self._keys)
 
@@ -449,6 +454,7 @@ class Loader:
         made is diffed again by the next round and the endpoint stays reachable through `apply`.
         """
         async with self._changing:
+            self._vacate()
             planned = _flatten(tree)
             # And the **diff** is taken against reality too, not only written against it: a
             # per-entry member called on its own — `revise` of a url whose `Resolver.load`
@@ -606,6 +612,7 @@ class Loader:
         if entry.id in self._records:
             await self._revise(entry)
             return
+        self._vacate()
         self._instantiate(entry, self._ctx)
 
     def release_realm(self, name: str, /) -> None:
@@ -781,6 +788,63 @@ class Loader:
             return
         self._instantiate(entry, on)
 
+    async def swap(self, entries: Sequence[Entry], restore: Callable[[], None], /) -> None:
+        """**Algorithm 10 Lines 3-12**: give each entry a fresh fiber where it stands, all or none.
+
+        `hmr.reload_modules` calls it with the caches already invalidated, and `restore` is its
+        Line 8. Each old fiber is retired, awaited and removed before its url is resolved again
+        and instantiated **on the context the old one was instantiated on**, so a group's child
+        stays its group's, on the way forward and on the way back (§11.29).
+
+        An entry is swapped only if a fiber of it is in service: a `disabled` or retired one, or
+        an id this loader does not hold, has nothing to swap and must not be brought up. One
+        beneath another of the batch goes with it, being loaded again by its parent.
+
+        On a raise, `restore()` runs and **every** one of them is rebuilt, the ones that swapped
+        included (line 3578). The rollback is total over the batch and the error that propagates
+        is the reload's own, with any rebuild's failure chained to it as a `RecoveryFailed`. A
+        `BaseException` is not rolled back: each step of a rollback is an `await`, which a
+        cancelled task cannot take.
+        """
+        async with self._changing:
+            running = {
+                entry.id: (entry, record)
+                for entry in entries
+                if not entry.disabled
+                and (record := self._records.get(entry.id)) is not None
+                and not record.fiber.retired
+            }
+            outermost = self._outermost({entry_id: record for entry_id, (_entry, record) in running.items()})
+            places = tuple((running[entry_id][0], running[entry_id][1].on) for entry_id in outermost)
+            try:
+                self._let_go(outermost)
+                for entry, on in places:  # Lines 4-6
+                    await self._retract(entry.id)
+                    self._instantiate(entry, on)
+            except Exception as error:  # Line 7
+                restore()  # Line 8
+                self._let_go(outermost)
+                failures: list[BaseException] = []
+                for entry, on in places:  # Lines 9-11
+                    try:
+                        await self._retract(entry.id)
+                        self._instantiate(entry, on)
+                    except Exception as exc:  # noqa: PERF203 - the rollback is per entry, by §2.9
+                        failures.append(exc)
+                if failures:
+                    raise error from RecoveryFailed(
+                        f"{len(failures)} of {len(places)} stale entries could not be rebuilt "
+                        "from the restored caches, so the reload is neither applied nor undone "
+                        "and those entries declare no fiber. The reload itself failed for the "
+                        "reason chained to this error; fix that first, and make each entry's url "
+                        "re-importable from the sources that were on disk before the batch.",
+                        failures,
+                    )
+                raise  # Line 12
+            finally:
+                self._outgoing = frozenset()
+                self._vacate()
+
     # -- the private half -------------------------------------------------------------------
 
     def _realized(self) -> dict[str, Entry]:
@@ -908,9 +972,8 @@ class Loader:
         holder = next(row for uid, row in rows.items() if uid == refused.holder)
         return ProvisionConflict(refused.key, refused.realm, holder, fiber)
 
-    async def _retract_all(self, entry_ids: tuple[str, ...], /) -> None:
-        """Retract several entries at once. One that sits beneath another of them goes with it."""
-        held = {entry_id: self._records[entry_id] for entry_id in entry_ids if entry_id in self._records}
+    def _outermost(self, held: Mapping[str, _Record], /) -> tuple[str, ...]:
+        """The ids of `held` that sit beneath no other of them, in order."""
         leaving = frozenset(record.fiber.uid for record in held.values())
         outermost: list[str] = []
         for entry_id, record in held.items():
@@ -921,6 +984,40 @@ class Loader:
                     break
             else:
                 outermost.append(entry_id)
+        return tuple(outermost)
+
+    def _let_go(self, entry_ids: tuple[str, ...], /) -> None:
+        """Stop counting these entries' fibers, and all beneath them, as declaring their keys.
+
+        For a batch about to replace them all: until its own turn comes, an old fiber would
+        otherwise refuse the new `Key` object the ones swapped ahead of it were loaded with.
+        """
+        held = [self._records[entry_id].fiber for entry_id in entry_ids if entry_id in self._records]
+        self._outgoing = frozenset(
+            row.uid for fiber in held for row in (fiber, *_descendants(self._runtime, fiber))
+        )
+        self._vacate()
+
+    def _vacate(self) -> None:
+        """Let another `Key` object take each name no fiber in service declares (§11.28).
+
+        A module imported again makes its keys again, and the object the index holds then names
+        a store slot nothing uses. A retired fiber never runs again, so it holds no name; a
+        record's fiber counts before its row is inserted.
+        """
+        fibers: list[FiberLike] = [*self._runtime.rows(), *(r.fiber for r in self._records.values())]
+        declared = {
+            key.name
+            for fiber in fibers
+            if not fiber.retired and fiber.uid not in self._outgoing
+            for key in (*fiber.inject, *fiber.provide)
+        }
+        self._vacant = self._keys.keys() - declared
+
+    async def _retract_all(self, entry_ids: tuple[str, ...], /) -> None:
+        """Retract several entries at once. One that sits beneath another of them goes with it."""
+        held = {entry_id: self._records[entry_id] for entry_id in entry_ids if entry_id in self._records}
+        outermost = self._outermost(held)
         if outermost:
             _first_raise(
                 await asyncio.gather(
@@ -951,12 +1048,13 @@ class Loader:
         Two `Key` objects of one name are refused here, which is `cordis.keys`' own rule:
         equality is by `name` while `own_realm` is drawn per object, so a second `Key("db")`
         compares equal to the first and still resolves to a second store slot. `Loader.keys` is
-        what the module docstring there calls "one `Key` object per name, shared".
+        what the module docstring there calls "one `Key` object per name, shared". A name
+        `_vacate` found undeclared takes the new object (§11.28).
         """
         loaded = self._resolver.load(entry.url)
         for key in (*loaded.inject, *loaded.provide):
             held = self._keys.get(key.name)
-            if held is not None and held is not key:
+            if held is not None and held is not key and key.name not in self._vacant:
                 raise CordisError(
                     f"two distinct Key objects are named {key.name!r}: {held!r} and {key!r}. "
                     "Key equality is by name while `own_realm` is drawn per object, so the two "
@@ -964,6 +1062,7 @@ class Loader:
                     "(import it from one module) — that is what this index exists to supply."
                 )
             self._keys[key.name] = key
+            self._vacant.discard(key.name)
         if isinstance(entry.config, tuple):
             for child in entry.config:
                 if isinstance(child, Entry):
@@ -1177,10 +1276,8 @@ class Loader:
             # reach here — an entry born disabled, and an entry whose record a failed `revise`
             # dropped — are the *same* shape (in the applied tree, not in `_records`), so a
             # branch on `changes` cannot tell them apart and silently dropped every edit to the
-            # second. `hmr.reload_modules` makes this argument itself when it rolls back with
-            # `enable`, which is "the one member total over both shapes the loop can be in": the
-            # entry that still holds a record takes the revision, the one whose record is gone
-            # takes the direct instantiation.
+            # second. `enable` is total over both shapes: the entry that still holds a record takes
+            # the revision, the one whose record is gone takes the direct instantiation.
             if not entry.disabled:
                 await self._enable(entry)
             return
@@ -1243,6 +1340,7 @@ class Loader:
         if self._records.get(entry_id) is record:
             del self._records[entry_id]
             self._release_realms(entry_id, record.shared, record.local)
+        self._vacate()
 
     async def _reload_in_place(self, fiber: Fiber, /) -> None:
         """Algorithm 7 Line 9 under OD-12(a): one full unload-then-reload of the same fiber.

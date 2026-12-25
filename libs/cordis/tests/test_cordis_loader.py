@@ -1790,9 +1790,8 @@ async def test_a_rebuild_that_also_enables_brings_the_entry_up(
     because line 3423 skips a disabled entry at creation. A no-record arm that branched on
     `changes` therefore returned in silence for the one edit that was asking the entry to come
     up: no member of the dispatch ran, nothing was logged, and `Inspection.quiet()` was `True`.
-    `enable` is called for **any** non-disabled recordless entry instead, which is
-    `hmr.reload_modules`' own argument for it being the one member total over both shapes a
-    recordless entry can be in.
+    `enable` is called for **any** non-disabled recordless entry instead, being the one member
+    total over both shapes a recordless entry can be in.
     """
     spec = Spec(name="p", ledger=ledger)
     born_off = Entry(id="p", url="toy:provide_db", config=spec, disabled=True)
@@ -2047,8 +2046,7 @@ async def test_an_entry_whose_revision_raised_comes_back_on_a_later_round(
     `Inspection.quiet()` was `True`, and no fiber carried an outcome. Two halves fix it, and
     both are exercised here — the applied tree stops naming an entry it does not hold, so the
     next round diffs a creation; and the no-record branch now calls `enable` whatever the
-    round's changes are, which is `hmr.reload_modules`' own argument for `enable` being total
-    over both shapes a recordless entry can be in.
+    round's changes are, `enable` being total over both shapes a recordless entry can be in.
     """
     spec = Spec(name="b", ledger=ledger)
     standing = Entry(id="a", url="toy:tracked", config=Spec(name="a", ledger=ledger))

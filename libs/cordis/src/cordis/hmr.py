@@ -11,19 +11,16 @@ because `Resolver.load` is the port's `import(entry.url)` (§1.13(8): the compon
 cached between calls, because HMR's whole mechanism is that a `revise` after a module reload
 resolves the url afresh").
 
-**The swap is `Loader.revise` and the rollback is `Loader.enable`, and that is forced rather
-than chosen.** §1.14's transaction row asks for "the old fiber fully awaited through the retire
-path and then removed with `Runtime.remove`, children before parent, before its replacement is
-instantiated", which is exactly `Loader.revise`'s composite; and `ContextLike` carries no `use`,
-so the `ctx.use` Algorithm 10 Lines 6 and 11 write has no realization reachable from this
-module at all. The rollback needs the *other* of the two shapes because a `revise` whose
-re-resolution raises has already run its retraction: the entry is left with **no record**, which
-is the one case `Loader.enable` is total over ("an entry that was never brought up has no
-record, and that is this member's other half"), and `revise` refuses by name. So the loop is
-`revise` forward, `enable` back.
+**The swap and its rollback are `Loader.swap`, and that is forced rather than chosen.** §1.14's
+transaction row asks for "the old fiber fully awaited through the retire path and then removed with
+`Runtime.remove`, children before parent, before its replacement is instantiated", and each
+replacement belongs on the context its entry was instantiated on, which only the loader holds:
+`ContextLike` carries no `use`, so the `ctx.use` Algorithm 10 Lines 6 and 11 write has no
+realization reachable from this module at all. This module owns the caches (Lines 2 and 8); the
+loader runs Lines 3-12 over them.
 
 **The transaction's own soundness was closed at the wave-7 integration, outside this module.**
-`Loader.revise` returns once the replacement's `ctx.use` is *armed*; its O-Insert runs later, in
+`Loader.swap` moves on once a replacement's `ctx.use` is *armed*; its O-Insert runs later, in
 the callback §2.4 re-checks in. A rollback that retired such a replacement before its callback
 had run left `_retract` with no row for `Runtime.remove` to drop, and the callback inserted all
 the same — a retired, INACTIVE row whose provision claim is Lemma 62(2)'s vestigial entry, which
@@ -34,19 +31,13 @@ made" holds for a component that provides a key.
 `test_rollback_reinstalls_the_provision_of_an_entry_that_swapped` is the endpoint;
 `..._context.py::test_a_fiber_retired_before_its_own_o_insert_is_never_inserted` is the mechanism.
 
-**Two things this module still cannot do from inside its own files**, recorded rather than worked
-around:
-
-1. `hmr`'s own `apply` has no channel to a `Loader`. `group` and `include` reach one through
-   `loader._LOADER`, which §1.13 rules private and un-injectable, and `HmrConfig` carries no
-   loader either, so the component cannot drive its own three phases. It ships as the
-   declaration the paper calls it — "an ordinary component with no privileged hook" — and the
-   phases are driven by whatever owns the watcher, which is where §2.7 already puts batch
-   formation. §1.14 records this as the reading rather than leaving it to be re-derived.
-2. The rollback of **the one entry whose own import failed** re-parents it to the loader if it
-   was a group's child, because its record was dropped by the same revision's retraction and
-   `Loader.enable`'s no-record arm instantiates on the loader's own context. See
-   `reload_modules`. Every entry `Loader.apply` instantiates is top-level and unaffected.
+**One thing this module still cannot do from inside its own files**, recorded rather than worked
+around: `hmr`'s own `apply` has no channel to a `Loader`. `group` and `include` reach one through
+`loader._LOADER`, which §1.13 rules private and un-injectable, and `HmrConfig` carries no loader
+either, so the component cannot drive its own three phases. It ships as the declaration the paper
+calls it — "an ordinary component with no privileged hook" — and the phases are driven by whatever
+owns the watcher, which is where §2.7 already puts batch formation. §1.14 records this as the
+reading rather than leaving it to be re-derived.
 """
 
 import contextlib
@@ -56,12 +47,12 @@ import linecache
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 
 from cordis.component import Component
 from cordis.composition import Entry
-from cordis.errors import RecoveryFailed
 from cordis.loader import Loader
 from cordis.model import ContextLike
 from cordis.modules import ReloadPlan
@@ -87,9 +78,11 @@ class HmrConfig:
 class Backup:
     """Algorithm 10's rollback record.
 
-    `modules` is every evicted `sys.modules` entry by name; `parents` is each cleared
-    parent-package attribute as `(parent module, leaf name)`, because restoring the
-    `sys.modules` key alone leaves the parent's attribute dangling.
+    `modules` is every evicted `sys.modules` entry by name; `parents` is what each loaded parent
+    package bound under an evicted submodule's leaf name, as `(parent module, leaf name, bound)`,
+    because restoring the `sys.modules` key alone leaves the parent's attribute dangling. `bound`
+    is usually the submodule itself and need not be: `from pkg.thing import thing` leaves a
+    function at `pkg.thing` (§11.30).
 
     **Footnote 3's host-specific record and nothing else: there is no component map here, and
     §1.14's third field is gone** (corrected at the wave-7 integration; DESIGN.md §1.14 now
@@ -112,7 +105,7 @@ class Backup:
     """
 
     modules: frozendict[str, ModuleType]
-    parents: frozendict[str, tuple[ModuleType, str]]
+    parents: frozendict[str, tuple[ModuleType, str, object]]
 
 
 def _hmr_apply(ctx: ContextLike, config: HmrConfig) -> None:
@@ -150,116 +143,63 @@ async def reload_modules(
     Named apart from `Runtime.reload` on purpose: the paper reuses `reload` for two unrelated
     things (Algorithm 5's per-fiber transition and Algorithm 10's engine-level transaction).
 
-    The transaction is Lines 3-12: on any failure, restore the caches and rebuild **every**
-    entry in the stale set from its backup — including the ones that already swapped
-    successfully earlier in the loop (paper line 3578). All-or-nothing over the batch. Each old
-    fiber is **fully awaited** through the retire path and then **removed with
-    `Runtime.remove`, children before parent**, before its replacement is instantiated: the
-    replacement is an O-Insert at the same keys, so without the removal Lemma 62(2) leaves the
-    retired row's provision claim standing and the swap raises `ProvisionConflict`. All three
-    of those are `Loader.revise`'s own composite, which is why the swap is one call to it
-    rather than a second spelling of it here (§2.8's "the missing `await` is presentational
-    economy, not licence to race" is `_retract`'s `await fiber`).
+    Line 2 is `invalidate_caches` and Line 8 `restore_caches`; Lines 3-12 are `Loader.swap`,
+    which says which entries of `plan.swap` it takes and what a failure undoes. A submodule a
+    loaded package binds something else over is imported again first, so that no later import
+    binds the submodule there (§11.30); where that import fails nothing has been swapped, and
+    restoring the caches is the whole rollback.
 
     `ctx` is Algorithm 10 Line 1's parameter and §1.14's signature, and nothing here reads it:
     the `ctx.use` of Lines 6 and 11 is the loader's, because `ContextLike` carries no `use` and
     the entry<->fiber binding line 3362 puts on the loader would go stale around any
     instantiation this module made for itself. `entries` is Algorithm 9's full entry list, also
-    §1.14's signature; the stale ones are `plan.swap`, in entry order, which is what Lines 4
-    and 9 iterate.
+    §1.14's signature; the stale ones are `plan.swap`, in entry order.
 
-    **`stale_entries` is narrowed to the entries this loader actually realizes, once, before
-    the first swap.** Both loops iterate that narrowing rather than `plan.swap` itself, and
-    both halves of the narrowing are load-bearing:
-
-    * A **`disabled`** entry declares no fiber at all (line 3423), so it has no swap to make
-      and nothing to roll back, and `enable` would refuse it at `_instantiate` — a retraction
-      that ran and an instantiation that cannot is the one shape the transaction exists to rule
-      out.
-    * An entry this loader **holds no record for** is refused by `revise` ("this loader holds
-      no entry ...") and *created from nothing* by `enable`, whose no-record arm is an
-      instantiation. A rollback that brings up a fiber the call did not take down is the
-      opposite of all-or-nothing, so such an entry is not swapped and not rebuilt. It is
-      reachable rather than hypothetical: `detect_stale` filters whatever entry list its caller
-      hands it against the import graph alone, and nothing in Algorithms 8-10 reads the
-      loader's record table. The test is `Loader.fiber_of`, which is line 3362's binding made
-      readable (§1.13) and the only public reader of it, and it is taken **before** the loop
-      because the forward swap drops each record as it goes.
-
-    **The rollback is total over the batch, and the error that propagates is the original.**
-    Every `enable` is attempted even when an earlier one raised: abandoning the rest would
-    leave exactly the half-reloaded state Line 12's `throw error` is supposed to be reporting,
-    and letting a recovery failure out in place of the import failure would hide the edit the
-    developer has to fix. That is §2.9's shape for the same problem one level down — `lifo`
-    "continues past a raising inverse and groups the failures as a `RecoveryFailed`" — so the
-    collected failures are chained onto the original as its `__cause__`, exactly as `lifo`
-    chains its group onto a cancellation.
-
-    **A `BaseException` is not rolled back**, which is §2.9's and OD-6's side: every step of the
-    rollback is an `await`, and in a cancelled task each one raises the cancellation again, so
-    attempting it would swallow the cancellation and still leave the batch half-restored. The
-    caches are left evicted too — a module that was evicted and never re-imported is loaded
-    afresh by the next `import`, which is the state the reload wanted, while putting the
-    pre-call objects back under a half-swapped registry would invent an inconsistency the
-    cancellation did not cause.
+    **A `BaseException` is not rolled back** (§2.9, OD-6). The caches are left evicted too — a
+    module that was evicted and never re-imported is loaded afresh by the next `import`, which is
+    the state the reload wanted, while putting the pre-call objects back under a half-swapped
+    registry would invent an inconsistency the cancellation did not cause.
 
     **Two overlapping batches are the driver's to serialize, by decision rather than omission**
-    (settled at the wave-7 integration; §1.14 records it). Nothing here holds a lock: two
-    concurrent calls would interleave their `sys.modules` mutation and their backups, so the
-    second's `invalidate_caches` could back up a module the first had already replaced and its
-    `restore_caches` would then install that one as the "pre-call" object. §2.7 already puts
-    batch formation with whatever owns the watcher, and a watcher that forms one batch at a time
-    is the same component that must await this call before forming the next.
+    (settled at the wave-7 integration; §1.14 records it). Line 2 runs ahead of the loader's
+    lock, so the second's `invalidate_caches` could back up a module the first had already
+    replaced and its `restore_caches` would then install that one as the "pre-call" object. §2.7
+    already puts batch formation with whatever owns the watcher, and a watcher that forms one
+    batch at a time is the same component that must await this call before forming the next.
     """
     backup = invalidate_caches(plan)  # Line 2
-    swapping = tuple(
-        entry for entry in plan.swap if not entry.disabled and loader.fiber_of(entry.id) is not None
-    )
-    try:  # Line 3
-        for entry in swapping:  # Line 4
-            await loader.revise(entry)  # Lines 5-6: retire, await, O-Remove, re-resolve, insert
-    except Exception as error:  # Line 7
-        restore_caches(backup)  # Line 8
-        failures: list[BaseException] = []
-        for entry in swapping:  # Lines 9-11: every entry, not only the ones that swapped
-            # `enable` is the one member total over both shapes the loop can be in: an entry
-            # that swapped still holds a record and takes the revision, and the entry whose
-            # re-resolution raised has had its record dropped by that same revision's
-            # retraction and takes the direct instantiation.
-            #
-            # **The cost, on the second shape only:** `enable`'s no-record arm instantiates on
-            # the *loader's* context, while `revise` reinstantiates "on the context the entry
-            # was instantiated on ... which is what keeps `π` and the retirement cascade the
-            # same across a revision" (§1.13). So rolling back the one entry whose import
-            # failed re-parents it to the loader if it was a group's child: a new `π`, a
-            # retirement that no longer cascades from the group, and a frame derived from the
-            # loader's realm table rather than the group's. Nothing public closes this — the
-            # context the record held is private and `revise` refuses a dropped record by name
-            # — and closing it needs a `Loader` member that reinstates an entry on the context
-            # it was instantiated on (see the module docstring). A top-level entry, which is
-            # every entry `Loader.apply` instantiates itself, is unaffected.
-            try:
-                await loader.enable(entry)
-            except Exception as exc:  # noqa: PERF203 - the rollback is per entry, by §2.9
-                failures.append(exc)
-        if failures:
-            raise error from RecoveryFailed(
-                f"{len(failures)} of {len(swapping)} stale entries could not be rebuilt from "
-                "the restored caches, so the reload is neither applied nor undone and those "
-                "entries declare no fiber. The reload itself failed for the reason chained to "
-                "this error; fix that first, and make each entry's url re-importable from the "
-                "sources that were on disk before the batch.",
-                failures,
-            )
-        raise  # Line 12
+    try:
+        _load_shadowed(backup)
+    except Exception:
+        restore_caches(backup)
+        raise
+    await loader.swap(plan.swap, partial(restore_caches, backup))  # Lines 3-12
+
+
+def _load_shadowed(backup: Backup, /) -> None:
+    """Import each evicted submodule a loaded package binds another object over, and rebind it.
+
+    The package is not executed again, so it keeps what it bound, while the first import of the
+    submodule binds the submodule over it. Once it is in `sys.modules` no later import does.
+    """
+    for name, (parent, leaf, bound) in backup.parents.items():
+        if bound is backup.modules[name] or name.rpartition(".")[0] in backup.modules:
+            continue
+        try:
+            importlib.import_module(name)
+        except ModuleNotFoundError as error:
+            if error.name != name:  # the file itself gone is no failure: nothing will be bound
+                raise
+        setattr(parent, leaf, bound)
 
 
 def invalidate_caches(plan: ReloadPlan, /) -> Backup:
     """Algorithm 10 Line 2, footnote 3's host-specific half.
 
     On CPython, **in this order** (settled at wave 2, §1.14): first `delattr` the leaf from
-    every `plan.parents` entry (import binds a submodule as a parent attribute, so deleting the
-    `sys.modules` key alone leaves the stale object reachable), **then** delete each
+    every `plan.parents` entry that holds the submodule (import binds a submodule as a parent
+    attribute, so deleting the `sys.modules` key alone leaves the stale object reachable; a leaf
+    the parent bound to something else is its own binding and stays, §11.30), **then** delete each
     `sys.modules[name]` and every name sharing it as a dotted prefix. The order matters because
     a parent `plan.parents` names may itself be in `plan.evict` — an accepted package together
     with an accepted submodule of it — so clearing attributes after the deletions reaches for a
@@ -330,7 +270,7 @@ def invalidate_caches(plan: ReloadPlan, /) -> Backup:
 
     # Pass 2, the parent attributes, **before** the deletions: a parent named here may itself be
     # one of the names pass 3 deletes.
-    parents: dict[str, tuple[ModuleType, str]] = {}
+    parents: dict[str, tuple[ModuleType, str, object]] = {}
     for name in evicting:
         parent_name = plan.parents.get(name)
         if parent_name is None:
@@ -344,10 +284,12 @@ def invalidate_caches(plan: ReloadPlan, /) -> Backup:
             continue
         parent = live.get(parent_name)
         leaf = name.rpartition(".")[2]
-        if parent is None or not hasattr(parent, leaf):
+        if parent is None or leaf not in vars(parent):  # no module `__getattr__` is run
             continue
-        parents[name] = (parent, leaf)
-        delattr(parent, leaf)
+        bound = vars(parent)[leaf]
+        parents[name] = (parent, leaf, bound)
+        if bound is modules[name]:
+            delattr(parent, leaf)
 
     # Pass 3, the module objects themselves.
     for name in evicting:
@@ -370,10 +312,10 @@ def restore_caches(backup: Backup, /) -> None:
 
     The module objects go back first and the attributes are rebound from the same records, so a
     parent that was itself evicted is in `sys.modules` again before anything is set on it. Each
-    `setattr` writes the exact object `invalidate_caches` cleared, so a restored package is
-    `is`-identical to its pre-call self both through `sys.modules` and through its parent.
+    `setattr` writes the exact object the parent held, so a restored package is `is`-identical to
+    its pre-call self both through `sys.modules` and through its attributes.
     """
     for name, module in backup.modules.items():
         sys.modules[name] = module
-    for name, (parent, leaf) in backup.parents.items():
-        setattr(parent, leaf, backup.modules[name])
+    for parent, leaf, bound in backup.parents.values():
+        setattr(parent, leaf, bound)

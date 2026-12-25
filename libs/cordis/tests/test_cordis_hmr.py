@@ -21,17 +21,18 @@ import os
 import sys
 import textwrap
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from cordis import Component, RecoveryFailed, Runtime
+from cordis import Component, CordisError, RecoveryFailed, Runtime
 from cordis.composition import Entry, Tree
 from cordis.hmr import Backup, HmrConfig, hmr, invalidate_caches, reload_modules, restore_caches
-from cordis.loader import boot
+from cordis.loader import Loader, boot, group
 from cordis.model import FiberState
-from cordis.modules import ReloadPlan, plan_module_reload
+from cordis.modules import ReloadPlan, classify_modules, detect_stale, plan_module_reload
 
 # -- the real resolver and the files it imports ---------------------------------------------
 
@@ -46,6 +47,8 @@ class ModuleResolver:
 
     def load(self, url: str) -> Component[Any]:
         """`import(entry.url)` of Algorithm 10 Lines 6 and 11."""
+        if url == "cordis:group":
+            return group
         module = importlib.import_module(url)
         component = module.component
         if not isinstance(component, Component):
@@ -200,6 +203,18 @@ def _write(root: Path, name: str, source: str) -> Path:
 def _plan(accepted: set[str], stale: tuple[Entry, ...]) -> ReloadPlan:
     """Algorithm 10's decision half over the live `sys.modules` key set."""
     return plan_module_reload(frozenset(accepted), stale, frozenset(sys.modules))
+
+
+async def _edit(loader: Loader, runtime: Runtime, stashed: set[str], entries: tuple[Entry, ...]) -> None:
+    """One batch of changed files through all three phases, as a watcher's owner drives them."""
+    imports = ModuleResolver().imports
+    classified = classify_modules(frozenset(stashed), frozenset(), imports)
+    accepted, stale = detect_stale(entries, classified.accepted, classified.declined, imports)
+    async with asyncio.timeout(10):
+        await reload_modules(
+            runtime.root, plan_module_reload(accepted, stale, frozenset(sys.modules)), entries, loader
+        )
+    await _settle(runtime)
 
 
 async def _settle(runtime: Runtime) -> None:
@@ -825,3 +840,324 @@ def test_hmr_config_defaults() -> None:
     assert config.roots == ()
     assert config.externals == frozenset()
     assert config.debounce_ms == 100
+
+
+# -- a key defined by a module that is reloaded ----------------------------------------------
+
+_OWN_KEY = '''
+    """A provider that declares its own `Key`, so every re-import makes a new one."""
+
+    from cordis import Component, Key
+
+    OWN = Key("probe:own")
+    VERSION = {version!r}
+
+
+    def apply(ctx, config):
+        ctx.set(OWN, VERSION)
+
+
+    component = Component(apply=apply, inject=frozendict(), provide=frozenset({{OWN}}), name="own")
+'''
+
+_OWN_KEY_CONSUMER = """
+    from cordis import Component
+    from hmr_probe_own import OWN
+
+    IMPORTS = frozenset({"hmr_probe_own"})
+
+
+    def apply(ctx, config):
+        config.append(("resolve", ctx[OWN]))
+
+
+    component = Component(apply=apply, inject=frozendict({OWN: None}), provide=frozenset(), name="user")
+"""
+
+_HELPED = """
+    from cordis import Component
+    from hmr_probe_keys import PROBE
+    import hmr_probe_helper
+
+    IMPORTS = frozenset({"hmr_probe_keys", "hmr_probe_helper"})
+
+
+    def apply(ctx, config):
+        ctx.set(PROBE, hmr_probe_helper.VERSION)
+        config.append(("acquire", hmr_probe_helper.VERSION))
+
+
+    component = Component(apply=apply, inject=frozendict(), provide=frozenset({PROBE}), name="helped")
+"""
+
+
+@pytest.mark.parametrize("consumer_first", [False, True])
+async def test_a_module_that_declares_its_own_key_reloads(workspace: Path, consumer_first: bool) -> None:
+    """The key the old module made is let go with the fibers that declared it (lines 3483-3489).
+
+    The provider and the dependent that imports its key are both stale, and whichever is swapped
+    first, the other still declares the old `Key` object until its own turn.
+    """
+    _write(workspace, "hmr_probe_own", _OWN_KEY.format(version="v1"))
+    _write(workspace, "hmr_probe_user", _OWN_KEY_CONSUMER)
+    events: list[tuple[str, str]] = []
+    provider = Entry(id="own", url="hmr_probe_own", config=events)
+    user = Entry(id="user", url="hmr_probe_user", config=events)
+    entries = (user, provider) if consumer_first else (provider, user)
+
+    booted = await boot(Tree(entries=entries, children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+
+    for version in ("v2", "v3"):
+        _write(workspace, "hmr_probe_own", _OWN_KEY.format(version=version))
+        await _edit(booted.loader, booted.runtime, {"hmr_probe_own"}, entries)
+
+    assert events == [("resolve", "v1"), ("resolve", "v2"), ("resolve", "v3")]
+    assert booted.loader.keys["probe:own"] is sys.modules["hmr_probe_own"].OWN
+
+    await booted.runtime.shutdown()
+
+
+async def test_editing_only_a_helper_reloads_past_an_unchanged_keys_module(workspace: Path) -> None:
+    """Algorithm 9 folds the stale tree into `accepted`, so the unchanged keys module is evicted
+    with the helper and its `Key` is a new object."""
+    _write(workspace, "hmr_probe_keys", _KEYS)
+    _write(workspace, "hmr_probe_helper", 'VERSION = "v1"\n')
+    _write(workspace, "hmr_probe_helped", _HELPED)
+    events: list[tuple[str, str]] = []
+    entry = Entry(id="helped", url="hmr_probe_helped", config=events)
+
+    booted = await boot(Tree(entries=(entry,), children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+
+    _write(workspace, "hmr_probe_helper", 'VERSION = "v2"\n')
+    await _edit(booted.loader, booted.runtime, {"hmr_probe_helper"}, (entry,))
+
+    assert events == [("acquire", "v1"), ("acquire", "v2")]
+
+    await booted.runtime.shutdown()
+
+
+async def test_a_rolled_back_key_module_can_be_reloaded_once_fixed(workspace: Path) -> None:
+    """The rollback puts the old module's key back, and the failed version leaves nothing that
+    refuses the corrected one."""
+    _write(workspace, "hmr_probe_own", _OWN_KEY.format(version="v1"))
+    _write(workspace, "hmr_probe_user", _OWN_KEY_CONSUMER)
+    _write(workspace, "hmr_probe_b", _PROBE.format(version="b1"))
+    events: list[tuple[str, str]] = []
+    other: list[tuple[str, str]] = []
+    entries = (
+        Entry(id="own", url="hmr_probe_own", config=events),
+        Entry(id="user", url="hmr_probe_user", config=events),
+        Entry(id="b", url="hmr_probe_b", config=other),
+    )
+    booted = await boot(Tree(entries=entries, children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+    old_key = sys.modules["hmr_probe_own"].OWN
+
+    _write(workspace, "hmr_probe_own", _OWN_KEY.format(version="v2"))
+    _write(workspace, "hmr_probe_b", _BROKEN)
+    with pytest.raises(SyntaxError):
+        await _edit(booted.loader, booted.runtime, {"hmr_probe_own", "hmr_probe_b"}, entries)
+    await _settle(booted.runtime)
+
+    assert booted.loader.keys["probe:own"] is old_key
+    assert events[-1] == ("resolve", "v1")
+
+    _write(workspace, "hmr_probe_b", _PROBE.format(version="b2"))
+    await _edit(booted.loader, booted.runtime, {"hmr_probe_own", "hmr_probe_b"}, entries)
+
+    assert events[-1] == ("resolve", "v2")
+    assert other[-1] == ("acquire", "b2")
+
+    await booted.runtime.shutdown()
+
+
+async def test_a_reload_that_would_split_a_live_key_is_refused(workspace: Path) -> None:
+    """A dependent left out of the batch still declares the old `Key`, so the new one is refused:
+    the two would resolve to two store slots under one name."""
+    _write(workspace, "hmr_probe_own", _OWN_KEY.format(version="v1"))
+    _write(workspace, "hmr_probe_user", _OWN_KEY_CONSUMER)
+    events: list[tuple[str, str]] = []
+    provider = Entry(id="own", url="hmr_probe_own", config=events)
+    user = Entry(id="user", url="hmr_probe_user", config=events)
+    booted = await boot(Tree(entries=(provider, user), children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+    old_key = sys.modules["hmr_probe_own"].OWN
+
+    _write(workspace, "hmr_probe_own", _OWN_KEY.format(version="v2"))
+    with pytest.raises(CordisError, match="two distinct Key objects"):
+        await _edit(booted.loader, booted.runtime, {"hmr_probe_own"}, (provider,))
+    await _settle(booted.runtime)
+
+    assert booted.loader.keys["probe:own"] is old_key
+    assert events == [("resolve", "v1"), ("resolve", "v1")]
+
+    await booted.runtime.shutdown()
+
+
+async def test_a_key_no_live_entry_declares_may_be_replaced(workspace: Path) -> None:
+    """Removing an entry and adding it again after its module was re-imported is not a clash."""
+    _write(workspace, "hmr_probe_own", _OWN_KEY.format(version="v1"))
+    entry = Entry(id="own", url="hmr_probe_own")
+    booted = await boot(Tree(entries=(entry,), children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+
+    await booted.loader.apply(Tree(entries=(), children=frozendict()))
+    del sys.modules["hmr_probe_own"]
+    await booted.loader.apply(Tree(entries=(entry,), children=frozendict()))
+    await _settle(booted.runtime)
+
+    fiber = booted.loader.fiber_of("own")
+    assert fiber is not None
+    assert fiber.state is FiberState.ACTIVE
+
+    await booted.runtime.shutdown()
+
+
+# -- a group's child -------------------------------------------------------------------------
+
+
+def _nested(events: list[tuple[str, str]]) -> tuple[Entry, Entry]:
+    child = Entry(id="c", url="hmr_probe_child", config=events)
+    return Entry(id="g", url="cordis:group", config=(child,)), child
+
+
+async def test_a_rolled_back_group_child_stays_its_groups(workspace: Path) -> None:
+    """Algorithm 10 rebuilds the child where it stood, so the group still retires it and can
+    still load it (lines 3576-3579)."""
+    _write(workspace, "hmr_probe_child", _PROBE.format(version="v1"))
+    events: list[tuple[str, str]] = []
+    parent, child = _nested(events)
+    booted = await boot(Tree(entries=(parent,), children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+
+    _write(workspace, "hmr_probe_child", _BROKEN)
+    with pytest.raises(SyntaxError):
+        await _edit(booted.loader, booted.runtime, {"hmr_probe_child"}, (parent, child))
+    await _settle(booted.runtime)
+    assert events[-1] == ("acquire", "v1")
+
+    _write(workspace, "hmr_probe_child", _PROBE.format(version="v2"))
+    del sys.modules["hmr_probe_child"]
+    await booted.loader.revise(parent)
+    await _settle(booted.runtime)
+
+    again = booted.loader.fiber_of("g")
+    assert again is not None
+    assert again.outcome is None
+    assert events[-2:] == [("release", "v1"), ("acquire", "v2")]
+
+    await booted.loader.disable(replace(parent, disabled=True))
+    await _settle(booted.runtime)
+
+    assert events[-1] == ("release", "v2")
+
+    await booted.runtime.shutdown()
+
+
+async def test_a_disabled_groups_child_is_not_brought_up_by_a_reload(workspace: Path) -> None:
+    """A retired fiber has nothing to swap, and the reload must not mount one elsewhere."""
+    _write(workspace, "hmr_probe_child", _PROBE.format(version="v1"))
+    events: list[tuple[str, str]] = []
+    parent, child = _nested(events)
+    booted = await boot(Tree(entries=(parent,), children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+    await booted.loader.disable(replace(parent, disabled=True))
+    await _settle(booted.runtime)
+
+    _write(workspace, "hmr_probe_child", _PROBE.format(version="v2"))
+    await _edit(booted.loader, booted.runtime, {"hmr_probe_child"}, (parent, child))
+
+    assert events == [("acquire", "v1"), ("release", "v1")]
+
+    await booted.loader.enable(parent)
+    await _settle(booted.runtime)
+
+    assert events[-1] == ("acquire", "v2")
+
+    await booted.runtime.shutdown()
+
+
+# -- a package that re-exports a name over its submodule's -----------------------------------
+
+_SHADOWED = '''
+    """`pack.thing` is the function, not the submodule it came from."""
+
+    from hmr_probe_shadow.thing import thing
+'''
+
+_THING = """
+    def thing():
+        return {version!r}
+"""
+
+_CALLER = """
+    from cordis import Component
+    import hmr_probe_shadow
+
+    IMPORTS = frozenset({"hmr_probe_shadow.thing"})
+
+
+    def apply(ctx, config):
+        config.append(("call", hmr_probe_shadow.thing()))
+
+
+    component = Component(apply=apply, inject=frozendict(), provide=frozenset(), name="caller")
+"""
+
+
+def _shadow_package(workspace: Path) -> None:
+    (workspace / "hmr_probe_shadow").mkdir()
+    _write(workspace, "hmr_probe_shadow/__init__", _SHADOWED)
+    _write(workspace, "hmr_probe_shadow/thing", _THING.format(version="v1"))
+
+
+@pytest.mark.parametrize("edit", [_THING.format(version="v2"), _BROKEN, None])
+async def test_a_reload_leaves_a_re_exported_name_as_the_package_bound_it(
+    workspace: Path, edit: str | None
+) -> None:
+    """The package is not reloaded, so it keeps what it bound, whether the batch is applied,
+    rolled back, or the submodule's file is gone (Algorithm 10 Lines 2 and 8)."""
+    _shadow_package(workspace)
+    _write(workspace, "hmr_probe_caller", _CALLER)
+    events: list[tuple[str, str]] = []
+    entry = Entry(id="caller", url="hmr_probe_caller", config=events)
+    booted = await boot(Tree(entries=(entry,), children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+    package = sys.modules["hmr_probe_shadow"]
+    bound = package.thing
+
+    path = workspace / "hmr_probe_shadow" / "thing.py"
+    if edit is None:
+        path.unlink()
+    else:
+        _write(workspace, "hmr_probe_shadow/thing", edit)
+    if edit == _BROKEN:
+        with pytest.raises(SyntaxError):
+            await _edit(booted.loader, booted.runtime, {"hmr_probe_shadow.thing"}, (entry,))
+    else:
+        await _edit(booted.loader, booted.runtime, {"hmr_probe_shadow.thing"}, (entry,))
+    await _settle(booted.runtime)
+
+    assert package.thing is bound
+    fiber = booted.loader.fiber_of("caller")
+    assert fiber is not None
+    assert fiber.outcome is None
+    assert events[-1] == ("call", "v1")
+
+    await booted.runtime.shutdown()
+
+
+def test_restoring_the_caches_restores_a_re_exported_name(workspace: Path) -> None:
+    """Footnote 3's record is what the parent bound, which need not be the submodule."""
+    _shadow_package(workspace)
+    importlib.invalidate_caches()
+    package = importlib.import_module("hmr_probe_shadow")
+    submodule = sys.modules["hmr_probe_shadow.thing"]
+    bound = package.thing
+
+    restore_caches(invalidate_caches(_plan({"hmr_probe_shadow.thing"}, ())))
+
+    assert package.thing is bound
+    assert sys.modules["hmr_probe_shadow.thing"] is submodule
