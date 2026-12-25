@@ -41,7 +41,11 @@ agree. The python row itself never asks, so it depends on nothing a new ui or mo
 one row's, is in the runner plugin's README.
 
 `worker.py` is the process: standard library only (the gate's `worker-stdlib-only`), run by
-path as `python -I worker.py SOCKET`, so nothing of the host crosses into a jail with it. Its
+path as `python -I worker.py SOCKET`, so nothing of the host crosses into a jail with it. It
+runs on Python 3.12 or newer, older than the rest of bh-02 needs, since it is to run on the
+interpreter of a project's `.venv`: ruff holds that one file to 3.12 (`per-file-target-version` in
+the root `pyproject.toml`), and `tests/test_python_worker_floor.py` runs it on a real 3.12, failing
+when there is none (`uv python install 3.12`). Its
 one channel is the Unix socket: newline-delimited JSON (`hello`, then `exec` in and `done` out
 per input; a `done` carries `output` (stdout), `stderr` and `error`). The two streams have
 20,000 characters between them and the error 20,000 of its own, so a line stays under the
