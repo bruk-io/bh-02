@@ -1,6 +1,7 @@
 """The `bh-02` command with the ui and the model patched to fakes: what it prints, and when."""
 
 import errno
+import io
 import json
 import os
 import re
@@ -120,9 +121,57 @@ def test_a_row_log_that_stops_is_said_once_after_the_app_exits_and_a_healthy_one
     assert not (state / "elsewhere.jsonl").exists()  # the link was not followed
 
 
-def test_there_is_no_one_shot_command() -> None:
+def test_an_unknown_command_is_refused() -> None:
     result = CliRunner().invoke(main, ["ask", "hi"])
     assert result.exit_code == 2 and "No such command 'ask'" in result.stderr
+
+
+def _echoing(composition: Callable[..., Path]) -> Path:
+    return composition('[[plugin]]\nid = "model"\nuse = "bh_02.testing:echo_model"\n')
+
+
+def test_run_takes_its_task_from_the_argument_and_reads_nothing_else(
+    composition: Callable[..., Path], state: Path
+) -> None:
+    args = ["--no-jail", "--patch", str(_echoing(composition)), "run", "from the argument"]
+    result = CliRunner().invoke(main, args, input="not this")
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "echo: FROM THE ARGUMENT (message 1)\n"
+
+
+def test_run_takes_its_task_from_standard_input_without_an_argument(
+    composition: Callable[..., Path], state: Path
+) -> None:
+    args = ["--no-jail", "--patch", str(_echoing(composition)), "run"]
+    result = CliRunner().invoke(main, args, input="from standard\ninput\n")
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "echo: FROM STANDARD INPUT (message 1)\n"
+
+
+class _Terminal(io.BytesIO):
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize(
+    ("args", "stdin", "said"),
+    [
+        (["run"], _Terminal(), "no task"),
+        (["run", "--allow-all"], _Terminal(), "no task"),
+        (["run"], b"", "the task is empty"),
+        (["run"], b" \n", "the task is empty"),
+        (["run", ""], b"unread", "the task is empty"),
+        (["run"], b"caf\xe9", "not valid UTF-8"),
+        (["run", _NOT_UTF8], b"", "not valid UTF-8"),
+    ],
+)
+def test_run_without_a_task_it_can_send_is_a_usage_error_and_makes_no_session(
+    state: Path, args: list[str], stdin: bytes | io.BytesIO, said: str
+) -> None:
+    result = CliRunner().invoke(main, ["--no-jail", *args], input=stdin)
+    assert result.exit_code == 2, result.output
+    assert said in result.stderr
+    assert "no sessions" in CliRunner().invoke(main, ["sessions"]).stderr
 
 
 def test_a_composition_that_cannot_start_is_one_line_and_exit_code_1(

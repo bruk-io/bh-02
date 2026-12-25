@@ -1,23 +1,31 @@
-"""The `bh-02` command: every run is a session in the TUI; `--resume` continues one.
+"""The `bh-02` command: every run is a session, in the TUI, or with `bh-02 run` with nobody at
+the keyboard; `--resume` continues one.
 
 While the app runs it owns the terminal, so this module says nothing then: lifecycle lines
 (`--trace FILE`) go to a file, and a layer file that could not be reloaded, or a session's row log
 that stopped being written, is kept and printed once the app has exited and the terminal is
 restored. Besides the app it is the only module that touches the terminal, and only for what has no
-`output` to go through: option parsing, a fatal error, and those reports after the run.
+`output` to go through: option parsing, `bh-02 run`'s task from standard input, a fatal error,
+and those reports after the run.
+
+`bh-02 run` is the shipped composition with a few rows put over every layer, held in memory:
+`tui:headless` where the ui is, which answers standard output, and whose allowance only the
+command line gives.
 """
 
 import asyncio
 import contextlib
 import os
+import signal
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import entry_points
 from importlib.resources.abc import Traversable
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import click
 
@@ -37,7 +45,7 @@ from bh_02.bootstrap import (
     run,
     unreadable,
 )
-from cordis_helpers import read_layer
+from cordis_helpers import Row, read_layer
 from host_paths import config_home
 
 __all__ = ["main"]
@@ -51,6 +59,49 @@ _PATCH_HELP = "A layer file applied over the shipped composition. Repeatable."
 _TRACE_HELP = "Append every row's lifecycle event to FILE (the app owns the terminal)."
 _PATCH_TYPE = click.Path(exists=True, dir_okay=False, path_type=Path)
 _TRACE_TYPE = click.Path(dir_okay=False, writable=True, path_type=Path)
+_ALLOW_HELP = (
+    "Answer yes to everything bh-02 would ask about: each input and tool call the jail does not "
+    "cover, each extension to load, a sub-agent's included. With --no-jail, the model's code then "
+    "runs with your own permissions and nothing is asked."
+)
+# how a shell reports a command a signal ended: 128 and the signal's number
+_INTERRUPTED, _TERMINATED = 130, 143
+# the row whose `disabled` says whether there are sub-agents for a headless run to wait for
+_AGENTS_ROW = "agents"
+
+
+@dataclass(frozen=True, slots=True)
+class _Options:
+    """The group's options, which `bh-02 run` takes as the app does."""
+
+    model: str | None
+    patches: tuple[Path, ...]
+    trace: Path | None
+    no_jail: bool
+    resume: str | None
+
+
+# The rows `bh-02 run` puts over the layers for a session, given the layers it composes.
+type _Headless = Callable[[sessions.Session, Sequence[str | Path | Traversable]], list[Row]]
+
+
+def _resume_before_run(args: Sequence[str]) -> list[str]:
+    """`--resume` takes an ID or nothing, so click would read `--resume run` as a session named
+    `run`. No session's id starts or ends that way, so `run` is the command: say the ID was left
+    out."""
+    said = list(args)
+    for at, pair in enumerate(zip(said, said[1:], strict=False)):
+        if pair == ("--resume", "run"):
+            said[at] = "--resume="
+            break
+    return said
+
+
+class _Group(click.Group):
+    """`bh-02`'s command group, in which `--resume run` resumes the newest session."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        return super().parse_args(ctx, _resume_before_run(args))
 
 
 def _model_name(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
@@ -66,7 +117,7 @@ def _model_name(ctx: click.Context, param: click.Parameter, value: str | None) -
     return value
 
 
-@click.group(invoke_without_command=True)
+@click.group(cls=_Group, invoke_without_command=True)
 @click.option("--model", default=None, callback=_model_name, help=_MODEL_HELP)
 @click.option("--patch", "patches", multiple=True, type=_PATCH_TYPE, help=_PATCH_HELP)
 @click.option("--trace", default=None, type=_TRACE_TYPE, metavar="FILE", help=_TRACE_HELP)
@@ -98,19 +149,31 @@ def main(
     through Claude Code (on the Claude subscription, with the token `claude setup-token` makes,
     read from the environment by the endpoint's `key`, or through a gateway), and any
     OpenAI-compatible model. Every run is a session that `--resume` continues."""
+    options = _Options(model, tuple(patches), trace, no_jail, resume)
     if ctx.invoked_subcommand is not None:
+        ctx.obj = options
         return
+    sys.exit(_in_a_session(options))
+
+
+def _in_a_session(options: _Options, headless: _Headless | None = None) -> int:
+    """Run the composition in a new session, or the one `--resume` names, say how to continue it,
+    and return the exit code. `headless` gives the rows `bh-02 run` puts over the layers; None is
+    the app."""
+    model, patches, resume = options.model, options.patches, options.resume
     with contextlib.ExitStack() as holding:  # the session is held until the run is over
         try:
             read_layers(patches)  # before a session is made for a run that can't start
             _no_pinned_model(model, patches)
-            session = _session(resume, model=model, no_jail=no_jail, patches=patches, holding=holding)
+            session = _session(resume, model=model, no_jail=options.no_jail, patches=patches, holding=holding)
         except (LayerError, sessions.Held) as error:
             click.echo(f"error: {error.message}", err=True)
-            sys.exit(1)
+            return 1
         # the status bar shows the session's id from here, marked as resumed on a resume
         listing = sessions.Listing(str(sessions.state_root()), session.id, resume is not None)
-        code, started = _run([*layers(), session.layer, *patches], trace, listing, session.row_log)
+        composed = [*layers(), session.layer, *patches]
+        rows = None if headless is None else headless(session, composed)
+        code, started = _run(composed, options.trace, listing, session.row_log, rows)
     if not started and resume is None:
         sessions.discard(session)  # a run that never came up made no session worth listing
     else:
@@ -123,7 +186,7 @@ def main(
             farewell = _not_resumable(session)
         with contextlib.suppress(OSError):  # the terminal has gone (its window closed): nobody to tell
             click.echo(click.style(farewell, dim=True), err=True)
-    sys.exit(code)
+    return code
 
 
 def _not_resumable(session: sessions.Session) -> str:
@@ -147,6 +210,73 @@ def _no_pinned_model(model: str | None, patches: Sequence[Path]) -> None:
         "replaces the one --model writes whole. Drop --model and set `default` in that file's model "
         f'row (`config = {{ default = "{model}", ... }}`), or remove the model row\'s config from it'
     )
+
+
+@main.command("run")
+@click.argument("task", required=False)
+@click.option("--allow-all", is_flag=True, help=_ALLOW_HELP)
+@click.pass_obj
+def run_command(options: _Options, task: str | None, allow_all: bool) -> None:
+    """Run TASK with nobody at the keyboard, and exit: TASK, or all of standard input without it.
+
+    The model works until it answers. Standard output gets the answer and nothing else; standard
+    error gets the rest. Without --allow-all, whatever bh-02 would have asked you about is refused,
+    the model is told, and what was refused is listed at the end. The exit status is 0 when the
+    model answered. It is a session like any other. The group's options come before `run`:
+    `bh-02 --no-jail run "..."`."""
+    text = _task(task)  # before a session is made
+
+    def rows(session: sessions.Session, composed: Sequence[str | Path | Traversable]) -> list[Row]:
+        sub_agents = not _turned_off(read_layers(composed), _AGENTS_ROW)
+        history = sessions.history_path(session.dir)
+        return _headless_rows(text, allow_all, history, sub_agents=sub_agents)
+
+    sys.exit(_in_a_session(options, rows))
+
+
+def _task(given: str | None) -> str:
+    """`bh-02 run`'s task: the argument, else all of standard input.
+
+    Raises:
+        click.UsageError: there is none (no argument, and standard input is a terminal), it is
+            empty, or it is not UTF-8, which no session could keep.
+    """
+    if given is None:
+        if sys.stdin.isatty():
+            raise click.UsageError('no task: give it as the argument (bh-02 run "...") or pipe it in')
+        try:
+            given = sys.stdin.buffer.read().decode("utf-8")  # the bytes, whatever the locale
+        except UnicodeDecodeError:
+            raise click.UsageError(
+                "the task on standard input is not valid UTF-8; send it as UTF-8"
+            ) from None
+    else:
+        try:
+            given.encode("utf-8")  # argv bytes that are not UTF-8 arrive as a lone surrogate
+        except UnicodeEncodeError:
+            raise click.UsageError("the task is not valid UTF-8; write it in UTF-8") from None
+    if not given.strip():
+        raise click.UsageError('the task is empty: say what to do (bh-02 run "...")')
+    return given
+
+
+def _turned_off(read: Iterable[tuple[str, Iterable[Row]]], row_id: str) -> bool:
+    """Whether the layers leave the row `row_id` disabled: what the last to say so says."""
+    said = [r.disabled for _, rows in read for r in rows if r.id == row_id and r.disabled is not None]
+    return bool(said) and said[-1]
+
+
+def _headless_rows(task: str, allow_all: bool, history: Path, *, sub_agents: bool) -> list[Row]:
+    """The rows `bh-02 run` puts over every layer: the headless row where the ui is, the row that
+    has it wait for sub-agents (off when the layers have none, as no roster would come), and a
+    chat that sends every line to the model. Held in memory, so the task and the allowance are
+    written nowhere and no layer or `--patch` file replaces them."""
+    ui = {"task": task, "allow": lambda: allow_all, "history": str(history)}
+    return [
+        Row("ui", "tui:headless", ui, disabled=False),
+        Row("headless-agents", "tui:headless_agents", disabled=not sub_agents),
+        Row("chat", config={"verbatim": True}),
+    ]
 
 
 @main.command("sessions")
@@ -277,9 +407,11 @@ def _run(
     trace: Path | None,
     listing: sessions.Listing,
     row_log: Path,
+    headless: Sequence[Row] | None,
 ) -> tuple[int, bool]:
     """Run the composition; return the exit code, and whether it came up at all. Reports
-    kept during the run print after it. `row_log` is the file the session's row reloads go to."""
+    kept during the run print after it. `row_log` is the file the session's row reloads go to.
+    `headless`: the rows put over the layers for a run with nobody at the keyboard."""
     reports: list[str] = []
     with contextlib.ExitStack() as stack:
         traced = stack.enter_context(trace.open("a")) if trace is not None else None
@@ -291,7 +423,7 @@ def _run(
             if reported is not None:
                 reported(line)
 
-        code, started = _launch(layers, listen, report, listing, row_log)
+        code, started = _launch(layers, listen, report, listing, row_log, headless)
     for line in reports:
         click.echo(f"error: {line}", err=True)
     return code, started
@@ -303,10 +435,12 @@ def _launch(
     report: Callable[[str], None],
     listing: sessions.Listing,
     row_log: Path,
+    headless: Sequence[Row] | None,
 ) -> tuple[int, bool]:
     """Run to the end; return the exit code and whether the composition came up. A failure
     the person should see is printed (the terminal is theirs again by then) and becomes exit
-    code 1. A bug propagates as itself."""
+    code 1. A bug propagates as itself. In the app Ctrl-C ends the run well; a `headless` one that
+    Ctrl-C or SIGTERM ends has not answered, and says so by its status."""
     # the sessions' state, where each session's Claude Code child keeps its config and messaging
     # peer token (this run's, and the default one when `XDG_STATE_HOME` moves this run's elsewhere):
     # no jailed input may read it. Another state root, of a run with another
@@ -324,21 +458,25 @@ def _launch(
     # the default models file: the `host` row reads the variables its keys name from it, and from
     # any the model row names instead
     models = config_home(os.environ, Path.home()) / "bh-02" / "models.toml"
+    work = run(
+        layers,
+        headless or (),
+        trace=trace,
+        report=report,
+        row_log=row_log,
+        session=listing,
+        secrets=secrets,
+        trusted=trusted,
+        code=code,
+        auto_memory=memory,
+        models_file=str(models),
+    )
     try:
-        asyncio.run(
-            run(
-                layers,
-                trace=trace,
-                report=report,
-                row_log=row_log,
-                session=listing,
-                secrets=secrets,
-                trusted=trusted,
-                code=code,
-                auto_memory=memory,
-                models_file=str(models),
-            )
-        )
+        if headless is None:
+            asyncio.run(work)
+        elif asyncio.run(_until_terminated(work)):
+            click.echo("stopped by SIGTERM", err=True)
+            return _TERMINATED, True
     except CompositionError as error:
         click.echo(f"error: {error.message}", err=True)
         return 1, not isinstance(error, NotStarted | LayerError)
@@ -349,7 +487,31 @@ def _launch(
         return 1, True
     except KeyboardInterrupt:
         click.echo(err=True)
+        return (0 if headless is None else _INTERRUPTED), True
     return 0, True
+
+
+async def _until_terminated(work: Coroutine[Any, Any, None]) -> bool:
+    """Await `work`, SIGTERM cancelling it so the rows unwind as they do on Ctrl-C; return whether
+    SIGTERM did. A second SIGTERM is ignored: it would cut the unwinding short."""
+    task = asyncio.ensure_future(work)
+    terminated = asyncio.Event()
+
+    def stop() -> None:
+        if not terminated.is_set():
+            terminated.set()
+            task.cancel()
+
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, stop)
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not terminated.is_set():
+            raise
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+    return terminated.is_set()
 
 
 def _writer(file: TextIO, prefix: str) -> Callable[[str], None]:
