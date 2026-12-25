@@ -49,6 +49,9 @@ class _Person:
     async def confirm(self, question: object) -> bool:
         return False
 
+    def why_no(self) -> str:
+        return ""
+
 
 async def test_transcript_binds_an_empty_conversation(brought_up: Any) -> None:
     rt, _ = await brought_up(transcript)

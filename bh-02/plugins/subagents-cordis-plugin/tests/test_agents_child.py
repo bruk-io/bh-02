@@ -136,8 +136,12 @@ def test_an_unknown_type_names_the_ones_there_are() -> None:
 
 
 class _Screen:
-    def __init__(self) -> None:
+    def __init__(self, why: str = "") -> None:
+        self.why = why
         self.asked: list[Mapping[str, Any]] = []
+
+    def why_no(self) -> str:
+        return self.why
 
     async def confirm(self, question: Mapping[str, Any]) -> bool:
         self.asked.append(question)
@@ -158,6 +162,12 @@ async def test_the_asker_puts_only_a_labelled_question_to_the_person() -> None:
         {"name": "python", "input": {}, "agent": {"name": "general-1", "type": "general"}}
     ]
     assert not hasattr(child, "show") and not hasattr(child, "notice")
+
+
+def test_a_sub_agent_s_output_gives_its_parent_s_reason_for_a_no() -> None:
+    for why in ("", "this run has nobody to ask"):
+        asker = Asker(_Screen(why))
+        assert asker.why_no() == why and Labelled(asker, "general-1", "general").why_no() == why
 
 
 def test_a_child_never_gets_an_agents_row_whatever_the_layer_names() -> None:
