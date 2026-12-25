@@ -1,0 +1,199 @@
+# The labelled set that scores the shipped word chooser (test_memory_recall_scores.py). Every
+# memory and message is invented; nothing here comes from a real memory directory or session.
+# `recall` names the memories a person would want brought back for the message.
+
+[[memory]]
+name = "prefers-tabs"
+description = "Indent with tabs, not spaces"
+
+[[memory]]
+name = "deploy-staging"
+description = "How to release the service to the staging environment"
+
+[[memory]]
+name = "test-database"
+description = "The integration tests need a local Postgres database on port 5433"
+
+[[memory]]
+name = "commit-style"
+description = "Commit messages are imperative and short, with no trailing period"
+
+[[memory]]
+name = "flaky-upload-test"
+description = "The upload test times out on slow machines: rerun it before debugging"
+
+[[memory]]
+name = "api-errors"
+description = "Handlers return a problem+json body for every error response"
+
+[[memory]]
+name = "invoice-deadline"
+description = "The invoice export has to ship before the end of March"
+
+[[memory]]
+name = "build-dashboard"
+description = "Where the dashboard of the build pipeline and its alerts are"
+
+[[memory]]
+name = "real-database-in-tests"
+description = "Never mock the database in integration tests: run a real one in a container"
+
+[[memory]]
+name = "review-tone"
+description = "Review comments are direct and come with a suggested fix"
+
+[[memory]]
+name = "log-format"
+description = "Logs are structured JSON with a request id on every line"
+
+[[memory]]
+name = "feature-flags"
+description = "A new feature goes behind a flag that is off by default"
+
+[[message]]
+text = "can you deploy this to staging?"
+recall = ["deploy-staging"]
+
+[[message]]
+text = "release the latest build to the staging environment"
+recall = ["deploy-staging"]
+
+[[message]]
+text = "push it to the pre-prod box"
+recall = ["deploy-staging"]
+
+[[message]]
+text = "indent this file properly"
+recall = ["prefers-tabs"]
+
+[[message]]
+text = "should I use tabs or spaces here?"
+recall = ["prefers-tabs"]
+
+[[message]]
+text = "the integration tests fail to connect to the database"
+recall = ["test-database"]
+
+[[message]]
+text = "mock out the database in this integration test"
+recall = ["real-database-in-tests"]
+
+[[message]]
+text = "which port does postgres listen on for tests?"
+recall = ["test-database"]
+
+[[message]]
+text = "write a commit message for these changes"
+recall = ["commit-style"]
+
+[[message]]
+text = "commit this"
+recall = ["commit-style"]
+
+[[message]]
+text = "the upload test timed out again"
+recall = ["flaky-upload-test"]
+
+[[message]]
+text = "why did the pipeline go red overnight?"
+recall = ["build-dashboard"]
+
+[[message]]
+text = "where is the dashboard for the build pipeline?"
+recall = ["build-dashboard"]
+
+[[message]]
+text = "add an endpoint that answers with an error when the id is missing"
+recall = ["api-errors"]
+
+[[message]]
+text = "what should the error response body look like?"
+recall = ["api-errors"]
+
+[[message]]
+text = "add logging to the request handler"
+recall = ["log-format"]
+
+[[message]]
+text = "make the logs easier to search"
+recall = ["log-format"]
+
+[[message]]
+text = "can you review my pull request?"
+recall = ["review-tone"]
+
+[[message]]
+text = "leave review comments on this diff"
+recall = ["review-tone"]
+
+[[message]]
+text = "when is the invoice export due?"
+recall = ["invoice-deadline"]
+
+[[message]]
+text = "let's work on the billing download this week"
+recall = ["invoice-deadline"]
+
+[[message]]
+text = "add a dark mode toggle to the settings page"
+recall = ["feature-flags"]
+
+[[message]]
+text = "put the new search feature behind a flag"
+recall = ["feature-flags"]
+
+[[message]]
+text = "should this be on by default?"
+recall = ["feature-flags"]
+
+[[message]]
+text = "what does this function do?"
+recall = []
+
+[[message]]
+text = "rename that variable to something clearer"
+recall = []
+
+[[message]]
+text = "thanks, that looks good"
+recall = []
+
+[[message]]
+text = "run the formatter"
+recall = []
+
+[[message]]
+text = "how many lines of code are in this repository?"
+recall = []
+
+[[message]]
+text = "explain the difference between a list and a tuple"
+recall = []
+
+[[message]]
+text = "delete the temporary files"
+recall = []
+
+[[message]]
+text = "undo that last change"
+recall = []
+
+[[message]]
+text = "yes"
+recall = []
+
+[[message]]
+text = "bump the version number in the changelog"
+recall = []
+
+[[message]]
+text = "the database migration has the wrong column name, fix it"
+recall = []
+
+[[message]]
+text = "write a short poem about the end of the week"
+recall = []
+
+[[message]]
+text = "add a request timeout to the upload client"
+recall = []
