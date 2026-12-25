@@ -117,7 +117,8 @@ class _Commands(Protocol):
 
 @runtime_checkable
 class _Asides(Protocol):
-    """What a child's row needs of its `asides` value (CONTRACTS.md: asides): a function added."""
+    """What the agents row and a child's row need of their `asides` value (CONTRACTS.md: asides):
+    a function added."""
 
     def add(self, fn: Callable[[Mapping[str, Any]], str]) -> Callable[[], None]: ...
 
@@ -229,14 +230,17 @@ class _StatusSink(Protocol):
 
 
 @component(
-    inject=(TOOLS, SYSTEM, OUTPUT, LOADER, HOST, COMMANDS, MODEL), provide=(ASKER, ROSTER), name="parent"
+    inject=(TOOLS, SYSTEM, ASIDES, OUTPUT, LOADER, HOST, COMMANDS, MODEL),
+    provide=(ASKER, ROSTER),
+    name="parent",
 )
 def parent(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills an `agents` row: `use = "subagents:parent"`. Binds `asker` (a confirm-only view of the
     parent's `output`, for its children) and `roster` (how many children run, for the status bar),
     registers the `agent`, `agent_wait`, `agent_send` and `agent_stop` tools
     (`runs="harness"`: bh-02's own, unasked exactly when the runner confines) and tells the model
-    of them in the `system` section `agents`. Each `agent` call mounts one child beneath this
+    of them in the `system` section `agents`, and adds to `asides` what the model is told of a
+    background child that ended (`Agents.ended_aside`). Each `agent` call mounts one child beneath this
     row, of a type read from bh-02's config directories (`host.trusted`) or shipped,
     from the rows the parent's loader mounted (`loader.rows`, as `config.rows` names them),
     drives its reply and retires it; unloading this row cancels every background run and retires
@@ -245,6 +249,7 @@ def parent(ctx: Context, config: object) -> Iterator[Inverse]:
     settings = configured(config, AgentsConfig, "agents")
     tools = require(ctx[TOOLS], _Registrar, "agents: tools")
     system = require(ctx[SYSTEM], _Sections, "agents: system")
+    asides = require(ctx[ASIDES], _Asides, "agents: asides")
     output: Output = require(ctx[OUTPUT], Output, "agents: output")
     published: Any = ctx[LOADER]  # the host's handle over cordis's Loader: `rows`
     loader: Rows = require(published, Rows, "agents: loader")
@@ -255,6 +260,7 @@ def parent(ctx: Context, config: object) -> Iterator[Inverse]:
     run = Agents(loader, partial(_mount, ctx, LenientResolver().load), output, types, settings)
     ctx.set(ROSTER, run.roster())
     yield run.held()
+    yield asides.add(run.ended_aside)
     yield tools.register(AGENT, run.agent, runs="harness")
     yield tools.register(AGENT_WAIT, run.agent_wait, runs="harness")
     yield tools.register(AGENT_SEND, run.agent_send, runs="harness")

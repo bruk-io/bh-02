@@ -22,6 +22,7 @@ import datetime
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import PurePath
 from typing import Any, Protocol
 
@@ -31,6 +32,7 @@ from subagents_cordis_plugin.kinds import AgentType
 __all__ = [
     "PREFIX",
     "ChildRow",
+    "Ended",
     "Entry",
     "Report",
     "Steps",
@@ -42,6 +44,7 @@ __all__ = [
     "denied",
     "doing",
     "ended",
+    "ended_notice",
     "ended_record",
     "no_such_agent",
     "field_forms",
@@ -267,6 +270,25 @@ def time_question(name: str, kind: str, seconds: float) -> dict[str, Any]:
         "language": "text",
         "agent": label(name, kind),
     }
+
+
+class Ended(StrEnum):
+    """How a child's run ended, in bh-02's own words: what its parent is told, which holds nothing
+    the child wrote and no error's text."""
+
+    ANSWERED = "it answered"
+    STEP_LIMIT = "its step limit ended it"
+    TIME_LIMIT = "its time limit ended it"
+    STOPPED = "it was stopped"
+    FAILED = "it failed"
+
+
+def ended_notice(name: str, kind: str, how: Ended) -> str:
+    """What the parent's model is told, once, of a background child that has ended."""
+    return (
+        f"(bh-02: background sub-agent {name} ({kind}) has ended: {how}. "
+        f"agent_wait(names=[{name!r}]) returns its report.)"
+    )
 
 
 def denied(kind: str, why: Sequence[str]) -> str:

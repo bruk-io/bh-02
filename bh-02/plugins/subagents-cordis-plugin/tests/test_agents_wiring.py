@@ -31,6 +31,7 @@ from bh_02_keys import (
     MODEL,
     MODELS,
     OUTPUT,
+    ROSTER,
     SYSTEM,
     TOOLS,
     TRANSCRIPT,
@@ -2190,4 +2191,131 @@ async def test_a_child_s_python_input_past_its_seconds_asks_with_the_agent_s_lab
     assert question["agent"] == {"name": "general-1", "type": "general"}
     assert question["input"] == {"seconds": 0.5, "tool": "python"}
     assert "reached its time limit of 0.5 seconds" in str(model.requests[1])
+    await _bounded(rt.shutdown())
+
+
+_TOLD = "(bh-02: background sub-agent general-1 (general) has ended: "
+_ECHO_STEP = [_call("p1", "echo", text="hi"), {"type": "stop", "reason": "tool_use"}]
+
+
+async def _gone(rt: Runtime) -> None:
+    """Return once no sub-agent runs and the run that ended has said all it says."""
+    await _until(lambda: _held(rt, ROSTER).running() == 0)
+    await asyncio.sleep(0.1)
+
+
+async def test_the_parent_is_told_once_with_its_next_call_that_a_background_agent_ended() -> None:
+    model = _Model(parent=[_ECHO_STEP, _ECHO_STEP, _text("ok")], child=[_text("the child's MARKER")])
+    booted = await _booted(_timed_rows(model, _Screen(), 0))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    await _gone(rt)
+    assert model.requests and len(model.requests) == 1  # the child's: the parent was asked nothing
+    first, second = _results(await _bounded(_reply(rt, "go")))
+    told = str([m for request in model.requests for m in request])
+    assert told.count(_TOLD) >= 1 and "MARKER" not in told
+    parent = model.requests[-1]
+    assert sum(str(m.get("content")).count(_TOLD) for m in parent) == 1
+    assert "answered. agent_wait(names=['general-1']) returns its report" in str(parent)
+    assert first.startswith("echo: hi") and second.startswith("echo: hi")
+    await _bounded(rt.shutdown())
+
+
+async def test_an_idle_parent_is_told_with_the_person_s_next_message() -> None:
+    model = _Model(parent=[_text("ok")], child=[_text("done")])
+    booted = await _booted(_rows(model, _Screen()))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    await _gone(rt)
+    assert len(model.requests) == 1  # no step of the parent's was started to tell it
+    await _bounded(_reply(rt, "go"))
+    message = model.requests[1][-1]
+    assert message["role"] == "user" and _TOLD in str(message["content"])
+    await _bounded(rt.shutdown())
+
+
+@pytest.mark.parametrize("by", ["agent_wait", "agent_stop"])
+async def test_the_parent_is_not_told_again_of_what_a_tool_s_result_told_it(by: str) -> None:
+    model = _Model(parent=[_text("ok")], child=[_HANG] if by == "agent_stop" else [_text("done")])
+    booted = await _booted(_rows(model, _Screen()))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    if by == "agent_stop":
+        await _bounded(model.hanging.wait())
+        await _bounded(_held(rt, TOOLS).get("agent_stop").run({"name": "general-1"}))
+    else:
+        await _report(rt)
+    await _gone(rt)
+    await _bounded(_reply(rt, "go"))
+    assert _TOLD not in str(model.requests[-1])
+    await _bounded(rt.shutdown())
+
+
+class _Refusing(Exception):
+    def __init__(self) -> None:
+        super().__init__("MARKER")
+        self.kind, self.message = "rate_limit", "MARKER"
+
+
+class _Raises(_Model):
+    """The child's model fails with a marker in what it says."""
+
+    def __init__(self, error: Exception, parent: Sequence[Any]) -> None:
+        super().__init__(parent)
+        self.error = error
+
+    async def complete(self, messages: Sequence[Json], tools: Sequence[Json]) -> AsyncIterator[Json]:
+        if _CHILD in str(messages[0].get("content", "")):
+            raise self.error
+        async for chunk in super().complete(messages, tools):
+            yield chunk
+
+
+@pytest.mark.parametrize(
+    ("how", "model", "seconds"),
+    [
+        ("it was stopped", _Model(parent=[], child=[_HANG]), 0),
+        ("it failed", _Raises(_Refusing(), []), 0),
+        ("it failed", _Raises(RuntimeError("MARKER"), []), 0),
+        ("its time limit ended it", _Model(parent=[], child=[_HANG]), 0.2),
+    ],
+    ids=["/agents stop", "a failed reply", "a bug", "its time limit"],
+)
+async def test_the_parent_is_told_how_a_background_agent_ended_in_bh_02_s_words(
+    how: str, model: _Model, seconds: float
+) -> None:
+    model.parent = [_text("ok")]
+    model.child = [_HANG]
+    booted = await _booted(_timed_rows(model, _Screen(False), seconds))
+    rt = booted.runtime
+    await _background(rt, background=True)
+    if how == "it was stopped":
+        await _bounded(model.hanging.wait())
+        await _bounded(_held(rt, COMMANDS).run("/agents stop"))
+    await _gone(rt)
+    await _bounded(_reply(rt, "go"))
+    [told] = [str(m["content"]) for m in model.requests[-1] if m["role"] == "user"]
+    assert f"{_TOLD}{how}." in told and "MARKER" not in told
+    await _bounded(rt.shutdown())
+
+
+async def test_the_parent_is_told_that_a_type_s_step_limit_ended_its_agent(tmp_path: Path) -> None:
+    model = _Model(parent=[_text("ok")], child=[_ECHO_STEP])
+    host = _types(tmp_path, short=_TYPE.format(kind="short") + "steps = 1\n")
+    booted = await _booted(_timed_rows(model, _Screen(), 0, host=host))
+    rt = booted.runtime
+    await _background(rt, type="short", background=True)
+    await _gone(rt)
+    await _bounded(_reply(rt, "go"))
+    assert "sub-agent short-1 (short) has ended: its step limit ended it." in str(model.requests[-1])
+    await _bounded(rt.shutdown())
+
+
+async def test_a_foreground_agent_is_never_announced() -> None:
+    model = _Model(parent=[_text("ok")], child=[_text("done")])
+    booted = await _booted(_rows(model, _Screen()))
+    rt = booted.runtime
+    await _background(rt)
+    await _bounded(_reply(rt, "go"))
+    assert "has ended" not in str(model.requests[-1])
     await _bounded(rt.shutdown())

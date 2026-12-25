@@ -27,6 +27,11 @@ model step and no call, and puts a limit question to the person, labelled with t
 gives as many seconds again, a no ends the run with what the child had said. A foreground run has
 no allowance of its own: it is within the call that waits for it. No question these put counts
 against a time limit.
+
+A background run that has ended is told to the parent's model once, as an aside (`ended_aside`):
+with the result of the next call of any tool, or on the person's next message. It names the agent,
+its type and how it ended (`child.Ended`), never anything it wrote. Nothing is started to tell it.
+What `agent_wait` returned and what `agent_stop` ended are not told again.
 """
 
 import asyncio
@@ -43,6 +48,7 @@ from typing import Any, Final, Protocol, runtime_checkable
 from cordis_helpers import Allowance, clear, paused, under, without_allowances
 from subagents_cordis_plugin.child import (
     ChildRow,
+    Ended,
     Entry,
     Listed,
     Steps,
@@ -53,6 +59,7 @@ from subagents_cordis_plugin.child import (
     denied,
     doing,
     ended,
+    ended_notice,
     ended_record,
     field_forms,
     framed,
@@ -460,6 +467,8 @@ class _Live:
         self.doing = "waiting to start"
         self.child: _Child | None = None
         self.stopped = False
+        self.how = Ended.FAILED  # how the run ended, once it has
+        self.told = False  # a tool's result has told the parent of its end, so no aside does
 
     def seen(self, event: Json) -> None:
         self.doing = doing(event, self.doing)
@@ -504,6 +513,8 @@ class Agents:
         self._started = 0
         self._slots = asyncio.Semaphore(config.max_running)
         self._background: dict[str, asyncio.Task[str]] = {}
+        # the background runs that have ended and the parent has not been told of: name -> (type, how)
+        self._untold: dict[str, tuple[str, Ended]] = {}
         self._live: dict[str, _Live] = {}
         self._places: dict[str, PurePath | None] = {}  # every child this row started: where its state is
         self._heard: list[Callable[[], None]] = []
@@ -617,6 +628,8 @@ class Agents:
                     done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                     finished += sorted(runs[run] for run in done)
         reports = [(n, _outcome(n, self._background[n])) for n in finished]
+        for name in finished:  # their reports are this call's result
+            self._untold.pop(name, None)
         running = [n for run, n in runs.items() if not run.done()]
         unknown = [n for n in dict.fromkeys(names) if n not in self._background]
         return {"content": waited(reports, running, unknown, list(self._background))}
@@ -643,8 +656,19 @@ class Agents:
         live = self._live.get(name)
         if live is None or live.stopped:
             return {"content": not_running(name, self._names())}
+        live.told = True  # this result tells the parent
         await live.stop()
         return {"content": stopped([name], ())}
+
+    def ended_aside(self, call: Json) -> str:
+        """The parent's `asides` function: a line for each background run that has ended and it has
+        not been told of, each once ('' for none). Called on the executor, whatever `call` is."""
+        notices = [
+            ended_notice(name, *ended_as)
+            for name in list(self._untold)
+            if (ended_as := self._untold.pop(name, None)) is not None
+        ]
+        return "\n".join(notices)
 
     async def command(self, args: str) -> str:
         """`/agents` (list the running children) and `/agents stop [NAME]` (end one or all)."""
@@ -754,6 +778,8 @@ class Agents:
                 await self._output.show(
                     _shown({"type": "note", "text": f"agent {name} ({kind.name}) ended; it used:"}, used)
                 )
+            if live.background and not live.told:
+                self._untold[name] = (kind.name, Ended.STOPPED if live.stopped else live.how)
 
     async def _may_go_on(self, question: Json) -> bool:
         """A limit question about a background child: the person's answer, never the `approval`
@@ -866,7 +892,7 @@ async def _driven(
     """
     name, hand = live.name, live.hand
     loop = await hand.loop(start)
-    if loop is None:
+    if loop is None:  # `live.how` stays `failed`
         stalled = child.stalled() or "its loop never came up"
         return ended(name, kind.name, f"its conversation did not start within {start:g} seconds: {stalled}")
     steps = Steps()
@@ -908,14 +934,22 @@ async def _driven(
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
     if overran:
+        live.how = Ended.TIME_LIMIT
         return framed(name, kind.name, report_of(events), seconds=timed.seconds)
     if work.cancelled():
+        live.how = Ended.STOPPED
         return ended(name, kind.name, "it was stopped before it answered")
     if (error := work.exception()) is not None:
         if (failed := _recoverable(error)) is None:
             raise error
         return ended(name, kind.name, f"its reply failed: {failed}")
-    return framed(name, kind.name, report_of(events), kind.steps if work.result() else None)
+    said = report_of(events)
+    if work.result():
+        live.how = Ended.STEP_LIMIT
+        return framed(name, kind.name, said, kind.steps)
+    if said.stop in ("answered", None):  # any other stop gave no answer: it stays `failed`
+        live.how = Ended.ANSWERED
+    return framed(name, kind.name, said)
 
 
 async def _overran(
