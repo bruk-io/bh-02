@@ -4,7 +4,7 @@ it printed waits for the model.
 The person typed it, so it runs as them: not in the jail, in the project (`cwd`), through their
 shell (`$SHELL -c`, else `/bin/sh -c`), in bh-02's own environment less what is the host's alone
 (`ANTHROPIC_*` and `CLAUDE*`: a Claude credential the person exported, what a launching Claude
-Code left), as `runner:unconfined` drops them, and less the variables the models file's keys read
+Code left), as `runner:unconfined` drops them, and less the variables the models files' keys read
 (`host.key_envs`: a key the person declared is a secret), since what it prints goes to the model.
 
 The app owns the terminal, so the command gets none of it: no input, its output (stdout and
@@ -28,11 +28,11 @@ import contextlib
 import os
 import re
 import signal
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["Ran", "ShellCommandConfig", "answer", "environment", "run_command", "run_line"]
+__all__ = ["KeyNames", "Ran", "ShellCommandConfig", "answer", "environment", "run_command", "run_line"]
 
 _MAX_OUTPUT = 20_000  # bytes of what a command printed that are kept, as an input's output is cut
 _HEAD = 6_000  # of those, how many are its start; the rest are its end (a test run's summary)
@@ -77,6 +77,19 @@ class Ran:
     command: str
     output: str
     status: int | None
+
+
+class KeyNames:
+    """The variables keys are read from, asked of `read` at each call; one once named is named
+    for good, since it is still in bh-02's environment."""
+
+    def __init__(self, read: Callable[[], Iterable[str]]) -> None:
+        self._read = read
+        self._seen = frozenset(read())
+
+    def __call__(self) -> frozenset[str]:
+        self._seen |= frozenset(self._read())
+        return self._seen
 
 
 def environment(environ: Mapping[str, str], withheld: Collection[str] = ()) -> dict[str, str]:
@@ -234,14 +247,15 @@ def answer(ran: Ran, timeout: float) -> list[dict[str, Any]]:
 
 
 async def run_line(
-    command: str, *, config: ShellCommandConfig, withheld: Collection[str] = ()
+    command: str, *, config: ShellCommandConfig, withheld: Callable[[], Collection[str]] = tuple
 ) -> str | list[dict[str, Any]]:
-    """What the prefix runs, given the rest of the line: the command, then its answer. An empty
+    """What the prefix runs, given the rest of the line: the command, without the variables
+    `withheld` names when it is run, then its answer. An empty
     command, or one that can't start, is said, and nothing is held for the model."""
     if not command:
         return f"type a shell command after {config.prefix}, such as {config.prefix}git status"
     try:
-        ran = await run_command(command, config, withheld)
+        ran = await run_command(command, config, await asyncio.to_thread(withheld))
     except OSError as error:
         shell = config.shell or "empty: your $SHELL, else /bin/sh"
         return (
