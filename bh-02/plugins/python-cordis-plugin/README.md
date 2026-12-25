@@ -54,9 +54,9 @@ runs programs itself, with plain Python, and the jail decides what it may touch.
 the Python process's main thread, so SIGINT lands as `KeyboardInterrupt` in the running input and the
 namespace survives; with no input running, SIGINT is ignored. An input's last expression is
 shown, its `repr` cut where it is large (`_Shown`, a `reprlib.Repr`: at most 100 items of a list,
-tuple or set, 50 of a dict, kept in its own order rather than `reprlib`'s sorted one, 4,000
-characters of a string or of another object's own `repr`, 200 digits of an int, `...` where it
-left something out), and `print` is the observation channel, never cut but by the output cap. An audit hook (`sys.addaudithook`) hears each
+tuple or set, 50 of a dict, 4,000 characters of a string or of another object's own `repr`, 200
+digits of an int, 100 levels and 10,000 values in all, `...` where it left something out; a value
+within those reads exactly as `repr` gives it, sets and dicts in their own order), and `print` is the observation channel, never cut but by the output cap. An audit hook (`sys.addaudithook`) hears each
 file the input's own code opens with `open` or `pathlib` (an `open` event whose mode is a
 string), read or written, under the directory the Python process started in (the project root, where
 the jail starts it), and the `done` names them (`touched`, absolute, each once, at most 1,000,
@@ -87,10 +87,12 @@ is sent, so that input runs in the new one. After each input, `touched()` is the
 `[[name, description], ...]` in namespace order, and `unlisted`, how many names it left out. A
 description is the type's name; for a `list`, `tuple`, `dict`, `set`, `frozenset`, `str` or `bytes`
 (an exact type check, so no `__len__` of the model's runs) its length (`list, 42 items`, `str,
-1,204 chars`); for a function or class its type's name and `str(inspect.signature(...))` (`function
-(path, old, new)`), cut at 160 characters; `module` for a module. Never a `repr`, and nothing
-that runs the model's code on a user object (no `__len__`, `__repr__`, property or
-`__class__`; a signature's formatting is the one place Python formats a default). Names with a
+1,204 chars`); for a function or class its type's name and its parameters (`function (path, old,
+new=...)`), cut at 160 characters; `module` for a module. The parameters are read from a
+function's code, a class's `__new__` or `__init__`, or a builtin's own signature text, not with
+`inspect.signature`: a default is `=...` and annotations are left out, so never a `repr`, and
+nothing that runs the model's code on a user object (no `__len__`, `__repr__`, property or
+`__class__`). A class whose metaclass decides what calling it takes is told by name. Names with a
 leading underscore (`__builtins__` and the dunders among them) and `tools` (bh-02's view) are
 left out, as is a name that is no identifier or is longer than 100 characters; at most 200 are
 listed, the rest counted in `unlisted`, so a `done` stays far inside the 1 MiB line. The host keeps
@@ -99,7 +101,7 @@ it to an input's output. `carried()` words it for `/compact` on demand, reading 
 asking the worker nothing: `the python REPL holds: hits (list, 42 items), edit(path, old, new)
 (function), ...`, in order up to 3,000 characters and then `, and N more not listed`, leaving out
 the functions the startup files told (the host knows which). It is "" with no Python process
-running, and when the namespace holds no names. The row adds it to `carried`
+running (one that ended between inputs included), and when the namespace holds no names. The row adds it to `carried`
 (`agent:carried`), a broker that depends on nothing, so the conversation row reads it without
 either reloading the other; `/clear` restarts the row (the listing starts empty), `/compact`
 keeps it.
@@ -120,7 +122,8 @@ compared (never a `repr`). An input that changes nothing adds nothing, and when 
 cut at 200 names no line is told, since a name past the cut would look removed. After a worker
 died or was stopped, the new one's first input is also told which names the dead one last held,
 apart from the startup files' (`(the earlier REPL's names are gone: hits, edit, config)`, same cap),
-once, in the same parenthesis as the aside that the REPL was started again, after it. A new
+once, in the same parenthesis as the aside that the REPL was started again, after it. A restart
+of the row (`/clear`, `/restart python`), a new
 session or a resume has no earlier listing and adds nothing. The python section of the system
 prompt has one sentence saying the line exists.
 

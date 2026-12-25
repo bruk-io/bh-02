@@ -44,6 +44,7 @@ import json
 import linecache
 import os
 import queue
+import re
 import reprlib
 import signal
 import socket
@@ -83,6 +84,13 @@ _SIZED: Mapping[type, str] = {
     bytes: "bytes",
 }
 _CALLABLES = (FunctionType, BuiltinFunctionType, MethodType)
+# `($module, /, ` of a builtin's `__text_signature__`: the argument the caller never gives
+_HIDDEN = re.compile(r"^\(\$\w+(, /)?(, )?")
+type _Parameter = tuple[inspect._ParameterKind, str, bool]  # kind, name, whether it has a default
+# how deep a last expression is shown, and how many values of it, before `...`: a value within
+# both, and within `_Shown`'s limits, reads as `repr` gives it
+_DEPTH = 100
+_VALUES = 10_000
 
 
 class ToolError(Exception):
@@ -170,12 +178,160 @@ def _sized(kind: type, size: int) -> str:
     return f"{kind.__name__}, {size:,} {unit[:-1] if size == 1 else unit}"
 
 
+def _namespace_of(kind: type) -> Mapping[str, Any]:
+    """A class's own `__dict__`, read by `type`'s descriptor, so no metaclass's property runs."""
+    found: Mapping[str, Any] = type.__dict__["__dict__"].__get__(kind)
+    return found
+
+
+def _mro_of(kind: type) -> tuple[type, ...]:
+    """A class's method resolution order, read as `_namespace_of` reads its `__dict__`."""
+    found: tuple[type, ...] = type.__dict__["__mro__"].__get__(kind)
+    return found
+
+
+def _declared(signature: object) -> list[_Parameter] | None:
+    """The parameters of a `__signature__` that is exactly an `inspect.Signature` of exactly
+    `inspect.Parameter`s (a tool's function has one); None for anything else."""
+    if type(signature) is not inspect.Signature:
+        return None
+    found: list[_Parameter] = []
+    for each in signature.parameters.values():
+        if type(each) is not inspect.Parameter:
+            return None
+        found.append((each.kind, each.name, each.default is not inspect.Parameter.empty))
+    return found
+
+
+def _coded(function: FunctionType) -> list[_Parameter]:
+    """A function's parameters from its code and defaults: names, kinds and which have a default.
+    No default or annotation is formatted; a `tuple` or `dict` subclass set as its defaults is read
+    by the built-in's own methods."""
+    code = function.__code__
+    names = code.co_varnames
+    positional, keyword = code.co_argcount, code.co_kwonlyargcount
+    defaults, named = function.__defaults__, function.__kwdefaults__
+    first = positional - (0 if defaults is None else tuple.__len__(defaults))
+    found: list[_Parameter] = [
+        (
+            inspect.Parameter.POSITIONAL_ONLY
+            if index < code.co_posonlyargcount
+            else inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            names[index],
+            index >= first,
+        )
+        for index in range(positional)
+    ]
+    rest = positional + keyword
+    if code.co_flags & inspect.CO_VARARGS:
+        found.append((inspect.Parameter.VAR_POSITIONAL, names[rest], False))
+        rest += 1
+    found += [
+        (inspect.Parameter.KEYWORD_ONLY, name, named is not None and dict.__contains__(named, name))
+        for name in names[positional : positional + keyword]
+    ]
+    if code.co_flags & inspect.CO_VARKEYWORDS:
+        found.append((inspect.Parameter.VAR_KEYWORD, names[rest], False))
+    return found
+
+
+def _taken(function: FunctionType) -> list[_Parameter] | None:
+    """What a function takes, following `__wrapped__` (`functools.wraps`) and a `__signature__`
+    set on it, both read from its `__dict__`; None when that can't be read."""
+    seen: set[int] = set()
+    while id(function) not in seen:
+        seen.add(id(function))
+        own = function.__dict__
+        if (signature := dict.get(own, "__signature__")) is not None:
+            return _declared(signature)
+        if (wrapped := dict.get(own, "__wrapped__")) is None:
+            return _coded(function)
+        if type(wrapped) is not FunctionType:
+            return None
+        function = wrapped
+    return None
+
+
+def _bound_to(parameters: list[_Parameter] | None) -> list[_Parameter] | None:
+    """`parameters` without the one a bound method or a constructor is given: the first
+    positional one (`*args` takes it and stays)."""
+    if parameters and parameters[0][0] < inspect.Parameter.VAR_POSITIONAL:
+        return parameters[1:]
+    return parameters
+
+
+def _constructed(kind: type) -> list[_Parameter] | None:
+    """What calling a class takes: its `__signature__`, or the first `__new__` or `__init__` in
+    its method resolution order written in Python. None when its metaclass decides (a `__call__`
+    or `__signature__` of its own) or the constructor is not Python's to read."""
+    for meta in _mro_of(type(kind)):
+        if meta is type or meta is object:
+            break
+        if "__call__" in _namespace_of(meta) or "__signature__" in _namespace_of(meta):
+            return None
+    for base in _mro_of(kind):
+        own = _namespace_of(base)
+        if "__signature__" in own:
+            return _declared(own["__signature__"])
+        if base is object:
+            return []
+        for name in ("__new__", "__init__"):
+            if name in own:
+                function = own[name]
+                if type(function) is staticmethod:
+                    function = function.__func__
+                return _bound_to(_taken(function)) if type(function) is FunctionType else None
+    return None
+
+
+def _worded(parameters: Sequence[_Parameter]) -> str:
+    """Parameters as `inspect.Signature` writes them, a default as `=...`: `(a, /, b=..., *, c)`."""
+    parts: list[str] = []
+    previous: inspect._ParameterKind | None = None
+    for kind, name, defaulted in parameters:
+        if previous is inspect.Parameter.POSITIONAL_ONLY and kind is not previous:
+            parts.append("/")
+        if kind is inspect.Parameter.KEYWORD_ONLY and previous not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            parts.append("*")
+        stars = ""
+        if kind is inspect.Parameter.VAR_POSITIONAL:
+            stars = "*"
+        elif kind is inspect.Parameter.VAR_KEYWORD:
+            stars = "**"
+        parts.append(f"{stars}{name}{'=...' if defaulted else ''}")
+        previous = kind
+    if previous is inspect.Parameter.POSITIONAL_ONLY:
+        parts.append("/")
+    return f"({', '.join(parts)})"
+
+
+def _signature(value: object) -> str | None:
+    """The signature of a function, method or class, told without formatting any value: from a
+    function's code (`_taken`), a class's constructor (`_constructed`), or the text a builtin was
+    compiled with (`__text_signature__`, less its `$self`). None when there is none to read."""
+    if type(value) is BuiltinFunctionType:
+        text: str | None = value.__text_signature__  # type: ignore[attr-defined]
+        return None if text is None else _HIDDEN.sub("(", text)
+    if type(value) is MethodType:
+        function = value.__func__
+        parameters = _bound_to(_taken(function)) if type(function) is FunctionType else None
+    elif type(value) is FunctionType:
+        parameters = _taken(value)
+    else:
+        parameters = _constructed(value)  # type: ignore[arg-type]
+    return None if parameters is None else _worded(parameters)
+
+
 def _signed(value: object) -> str:
-    """` (a, b=1)`: the signature of a function or class, `inspect.signature`'s, cut at
-    `_SIGNATURE` characters; "" when it cannot be read (it may raise, or be none)."""
+    """` (a, b=...)`: `_signature`, cut at `_SIGNATURE` characters; "" when it cannot be read."""
     try:
-        text = str(inspect.signature(value))  # type: ignore[arg-type]
+        text = _signature(value)
     except Exception:
+        return ""
+    if text is None:
         return ""
     return f" {text[:_SIGNATURE]}\u2026" if len(text) > _SIGNATURE else f" {text}"
 
@@ -194,7 +350,8 @@ def _described(value: object) -> str:
         return f"{kind.__name__}{_signed(value)}"
     if issubclass(kind, type):
         return f"class{_signed(value)}"
-    return str(kind.__name__)[:_KIND]
+    # read by `type`'s descriptor: a metaclass's `__name__` property is the model's code
+    return str(type.__dict__["__name__"].__get__(kind))[:_KIND]
 
 
 def _listed(namespace: Mapping[str, Any]) -> tuple[list[list[str]], int]:
@@ -287,25 +444,71 @@ class _Channel:
 
 
 class _Shown(reprlib.Repr):
-    """How an input's last expression is shown: its `repr`, cut where it is large, as `reprlib`
-    cuts it (`...` where items, characters or levels were left out): at most 100 items of a list,
-    tuple or set, 50 of a dict, 4,000 characters of a string or of another object's own `repr`,
-    and 200 digits of an int. A small value reads exactly as `repr` gives it; `print` shows the
-    whole. A dict keeps its order (`reprlib` would sort its keys)."""
+    """How an input's last expression is shown: its `repr`, cut where it is large (`...` where
+    something was left out): at most 100 items of a list, tuple or set, 50 of a dict, 4,000
+    characters of a string or of another object's own `repr`, 200 digits of an int, `_DEPTH`
+    levels and `_VALUES` values in all. A small value reads exactly as `repr` gives it, unlike
+    `reprlib`'s own: a set in its own order, a container that holds itself as `[...]`, and only
+    the built-in types themselves taken apart, never another that shares a name. `print` shows the
+    whole."""
 
     def __init__(self) -> None:
         super().__init__(
+            maxlevel=_DEPTH,
             maxlist=100,
             maxtuple=100,
             maxset=100,
             maxfrozenset=100,
-            maxdeque=100,
-            maxarray=100,
             maxdict=50,
             maxstring=4_000,
             maxlong=200,
             maxother=4_000,
         )
+        self._open: set[int] = set()  # the containers being shown now: one met again holds itself
+        self._left = _VALUES
+
+    def repr(self, x: object) -> str:
+        self._open, self._left = set(), _VALUES
+        return super().repr(x)
+
+    def repr1(self, x: Any, level: int) -> str:
+        if self._left <= 0:
+            return self.fillvalue
+        self._left -= 1
+        kind = type(x)
+        if kind is str:
+            return self.repr_str(x, level)
+        if kind is int:
+            return self.repr_int(x, level)
+        if kind not in (list, tuple, dict, set, frozenset):
+            return self.repr_instance(x, level)
+        if id(x) in self._open:
+            # only these three can hold themselves: a set's members are hashable
+            return "[...]" if kind is list else "(...)" if kind is tuple else "{...}"
+        self._open.add(id(x))
+        try:
+            if kind is list:
+                return self.repr_list(x, level)
+            if kind is tuple:
+                return self.repr_tuple(x, level)
+            if kind is dict:
+                return self.repr_dict(x, level)
+            return self._repr_set(x, level)
+        finally:
+            self._open.discard(id(x))
+
+    def _repr_set(self, x: set[Any] | frozenset[Any], level: int) -> str:
+        """A set or frozenset in the order `repr` gives it (`reprlib` sorts one)."""
+        if not x:
+            return f"{type(x).__name__}()"
+        if level <= 0:
+            inside = self.fillvalue
+        else:
+            pieces = [self.repr1(each, level - 1) for each in islice(x, self.maxset)]
+            if len(x) > self.maxset:
+                pieces.append(self.fillvalue)
+            inside = ", ".join(pieces)
+        return f"{{{inside}}}" if type(x) is set else f"frozenset({{{inside}}})"
 
     def repr_dict(self, x: dict[Any, Any], level: int) -> str:
         if not x:
