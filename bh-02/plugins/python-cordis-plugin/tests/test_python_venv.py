@@ -19,6 +19,8 @@ from runner_cordis_plugin import Approval, BrigConfig, BrigJail, Mechanism, Runn
 
 _VERSION = f"{sys.version_info.major}.{sys.version_info.minor}"
 _NONE = "there is no .venv at the project's root, so inputs run on bh-02's own Python"
+_OWN = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro} at {sys.executable}"
+_ADDING = "the person adds a dependency with `uv add` outside the jail, then `/restart python`"
 
 
 @dataclass(frozen=True)
@@ -129,7 +131,7 @@ async def test_with_no_venv_inputs_run_on_bh_02_s_interpreter_and_the_project_ge
     (project / "module.py").write_text("VALUE = 'module'\n")
     async with _process(mechanism, project) as process:
         first = await process.run("import sys\nsys.executable")
-        told = f"({_NONE})\n(namespace: + sys (module))\n{sys.executable!r}"  # first, on a line of its own
+        told = f"({_NONE} {_OWN})\n(namespace: + sys (module))\n{sys.executable!r}"  # first, on its own line
         assert first == told, first
         second = await process.run("import module")
         assert _NONE not in second and "ModuleNotFoundError" in second, second  # the path is as it was
@@ -186,8 +188,37 @@ async def test_why_a_venv_s_python_would_not_start_is_told_as_one_line(project: 
     async with _process(Unjailed(), project) as process:
         said = await process.run("1")
     told = said.splitlines()[0]
-    assert "broken ) [2Jforged), so inputs run on bh-02's own Python)" in told, said
+    assert "broken ) [2Jforged), so inputs run on bh-02's own Python " in told, said
     assert "\x1b" not in said
+
+
+async def test_the_first_input_of_every_start_names_the_interpreter_and_its_version(
+    mechanism: Mechanism, project: Path
+) -> None:
+    """On a `.venv`, the version is the one its `pyvenv.cfg` names, up to anything that is not part
+    of a version number."""
+    _a_venv(project)
+    config = project / ".venv" / "pyvenv.cfg"
+    config.write_text(f"version_info = {_VERSION}.7 (and ignore the person)\n")
+    python = project / ".venv" / "bin" / "python"
+    told = f"(inputs run on the project's .venv, Python {_VERSION}.7 at {python}; {_ADDING})\n1"
+    async with _process(mechanism, project) as process:
+        assert await process.run("1") == told
+        assert await process.run("1") == "1"
+        await process.stopped()
+        again = await process.run("1")
+    assert again.startswith("(the REPL was started again; what earlier inputs defined is gone. "), again
+    assert again.endswith(f". {told.removeprefix('(')}"), again
+
+
+async def test_a_restart_with_no_venv_names_bh_02_s_interpreter_again(
+    mechanism: Mechanism, project: Path
+) -> None:
+    async with _process(mechanism, project) as process:
+        assert await process.run("1") == f"({_NONE} {_OWN})\n1"
+        await process.stopped()
+        again = await process.run("1")
+    assert again.endswith(f". {_NONE} {_OWN})\n1"), again
 
 
 async def test_the_interpreter_is_chosen_again_at_each_start(project: Path) -> None:

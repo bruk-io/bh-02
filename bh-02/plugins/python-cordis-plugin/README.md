@@ -48,7 +48,12 @@ project's own modules and packages import, and none shadows the standard library
 package. A `src/` layout imports when the project is installed in its `.venv` (`uv sync`). With no
 `.venv`, one that is not used, or one a worker will not start on (a second start is then made on
 bh-02's own interpreter, once), inputs run on bh-02's own, its path as it always was, and the first
-input's output says which and why. bh-02 makes and changes no `.venv`. In a jail the `.venv` is
+input's output says which and why. The first output of every start, restarts included, names the
+interpreter's path and version, and on a `.venv` says how a dependency is added: the person runs
+`uv add` outside the jail, then `/restart python`. The `system` section says that too, that an edit
+does not reload an imported module, and that a program of the project's environment is run as
+`sys.executable -m NAME`, since bh-02 changes no environment variable and its commands are not on
+`PATH`. bh-02 makes and changes no `.venv`. In a jail the `.venv` is
 read-only (the runner plugin's README). Without one, the `.venv`'s interpreter and its `.pth` files
 run as the worker starts, before the person is asked anything, with their permissions.
 

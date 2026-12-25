@@ -8,6 +8,7 @@ import contextlib
 import importlib.metadata
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -67,17 +68,19 @@ def _needs_a_jail() -> None:
         )
 
 
-# What the first input of each start is told of its interpreter, on these projects, which have no
-# `.venv`. What it says is the python plugin's tests' to check (`test_python_venv.py`), so it is taken
-# out of what is compared here.
-_NO_VENV = "there is no .venv at the project's root, so inputs run on bh-02's own Python"
+# What the first input of each start is told of its interpreter: these projects have no `.venv`, or
+# are this checkout, run on its own. What it says and where is `test_python_venv.py`'s to check.
+_INTERPRETER = (
+    r"(?:there is no \.venv at the project's root, so inputs run on bh-02's own Python [0-9.]+ at "
+    + re.escape(sys.executable)
+    + r"|inputs run on the project's \.venv, Python .*?then `/restart python`)"
+)
 
 
 def _without_interpreter(text: str) -> str:
-    """`text` without what each start's first input is told of its interpreter: alone, or first,
-    between or last among an opening's others."""
-    alone = text.replace(f"({_NO_VENV})\n", "")
-    return alone.replace(f"{_NO_VENV}. ", "").replace(f". {_NO_VENV})", ")")
+    """`text` without that line: alone, or first, between or last among an opening's others."""
+    alone = re.sub(rf"\({_INTERPRETER}\)\n", "", text)
+    return re.sub(rf"\. {_INTERPRETER}\)", ")", re.sub(rf"{_INTERPRETER}\. ", "", alone))
 
 
 class _Process(PythonProcess):

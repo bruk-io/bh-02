@@ -6,7 +6,8 @@ An input goes to the worker once and is answered once: the worker runs the code 
 done. The worker runs on the interpreter of the project's `.venv` when it has one to use
 (`host_paths.project_venv`, asked again at each start), with the project's root last on its path,
 and on bh-02's own interpreter otherwise: with no `.venv`, one that can't be used, or one a worker
-won't start on, the first input is told which. bh-02 makes and changes no `.venv`.
+won't start on, the first input is told why. The first input of every start is told the interpreter's
+path and version. bh-02 makes and changes no `.venv`.
 
 Whether the person is asked first is the `approval` rule's to answer and the loop's to ask,
 so the process depends on its runner alone and a new ui keeps the namespace. It reads `confined` from
@@ -71,13 +72,14 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import socket
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from sys import executable
+from sys import executable, version_info
 from types import TracebackType
 from typing import Any, Protocol, runtime_checkable
 
@@ -689,10 +691,11 @@ def worker_argv(endpoint: str, *, interpreter: str = executable) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class _Interpreter:
-    """What a worker is started on: the interpreter at `path`, `venv` when it is the project's
-    `.venv`'s, and else `unused`, why it is not, as the model is told it."""
+    """What a worker is started on: the interpreter at `path`, of Python `version`, `venv` when it
+    is the project's `.venv`'s, and else `unused`, why it is not, as the model is told it."""
 
     path: str
+    version: str
     venv: bool
     unused: str = ""
 
@@ -700,18 +703,38 @@ class _Interpreter:
 def _own_interpreter(why: str) -> _Interpreter:
     """bh-02's own interpreter, used because of `why`, which may quote what the `.venv` chose (a
     link's target, a failed start's output): one line, control and format characters stripped."""
-    return _Interpreter(executable, venv=False, unused=_plain(" ".join(why.split())))
+    version = f"{version_info.major}.{version_info.minor}.{version_info.micro}"
+    return _Interpreter(executable, version, venv=False, unused=_plain(" ".join(why.split())))
 
 
 def _interpreter(answer: NoVenv | UnusableVenv | UsableVenv) -> _Interpreter:
     """What a worker is started on, given what the project's `.venv` came to."""
     match answer:
-        case UsableVenv(python=python):
-            return _Interpreter(str(python), venv=True)
+        case UsableVenv(python=python, version=version):
+            return _Interpreter(str(python), _release(version), venv=True)
         case NoVenv():
             return _own_interpreter("there is no .venv at the project's root")
         case UnusableVenv(reason=reason):
             return _own_interpreter(f"the project's .venv is not used: {reason}")
+
+
+def _release(written: str) -> str:
+    """The version number `pyvenv.cfg`'s `written` starts with: what follows it is the file's,
+    which anyone who wrote the `.venv` chose."""
+    number = re.match(r"[0-9][0-9A-Za-z.+-]{0,31}", written)
+    return number[0] if number else ""
+
+
+def _running(on: _Interpreter) -> str:
+    """What the first input of a start is told of the interpreter it runs on, and, on a `.venv`,
+    how a dependency is added to it."""
+    python = f"Python {on.version} at {_plain(on.path)}"
+    if on.venv:
+        return (
+            f"inputs run on the project's .venv, {python}; the person adds a dependency with "
+            "`uv add` outside the jail, then `/restart python`"
+        )
+    return f"{on.unused}, so inputs run on bh-02's own {python}"
 
 
 def _project_interpreter(root: Path) -> _Interpreter:
@@ -778,7 +801,7 @@ class PythonProcess:
         self._worker: Jailed | None = None
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
-        self._unused = ""  # why the last worker is not on the project's .venv
+        self._on: _Interpreter | None = None  # what the last worker was started on
         self._restarted = False  # a worker started again, not the row's first
         self._fresh = False  # a worker no input has run in yet
         self._why = ""  # why the jail ended the last worker itself, told with the restart
@@ -982,8 +1005,8 @@ class PythonProcess:
         earlier, self._gone = gone(self._gone or kept), ()
         if asides and earlier:
             asides.append(earlier)
-        if self._unused:
-            asides.append(f"{self._unused}, so inputs run on bh-02's own Python")
+        if self._on is not None:
+            asides.append(_running(self._on))
         confined = self.confined
         try:
             ready = await asyncio.to_thread(self._ready, confined)
@@ -1237,7 +1260,7 @@ class PythonProcess:
                     await self._stop()
                     chosen = _not_started(error)
                     await self._launch(root, chosen)
-                self._unused = chosen.unused
+                self._on = chosen
             except BaseException:
                 # a row's setup that stops here has yielded no inverse, and an input's cancelled
                 # here would leave this worker under the next one's: nothing else stops it
