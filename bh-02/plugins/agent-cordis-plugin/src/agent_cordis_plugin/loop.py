@@ -14,6 +14,22 @@ that confines it, or is bh-02's own harness tool and the runner confines; otherw
 person's answer): one place for every model provider, and the loop knows whether a stopped call
 ever reached its tool.
 
+A reply takes `max_steps` model steps and no more without the person's yes: before the next one the
+loop puts a limit question ("keep going?") to `output.confirm` itself, never to `approval`, so
+nothing that lets calls run unasked answers it. A yes gives as many steps again; a no, or nobody
+to ask, ends the reply, saying so in the transcript. No question the loop puts is counted against
+a time limit (`cordis_helpers.paused`).
+
+A tool may give its calls a time limit (`seconds`, CONTRACTS.md: tools; the python tool's). Such a
+call runs in a task of its own under an allowance of that many seconds; when they are spent the
+limit question is put beside it, the call still running. A call that ends first takes the question
+down. A yes gives it as many seconds again; a no, or nobody to ask, has the tool end it (`end`),
+and the model reads what it had done and then why it was ended. A stop of the reply stops both.
+
+Before each model step and each call, an input's own among them, the loop waits while an allowance
+it runs under is held (`cordis_helpers.clear`): a background sub-agent's run holds its own while the
+person is asked whether it goes on, so nothing new starts until they answer.
+
 Every request begins with the system prompt the conversation began with, kept in its transcript,
 so a model server's cache of the conversation stays good. When the prompt reads differently (an
 extension loaded, the branch switched, CLAUDE.md edited), the new reading is kept after it, as
@@ -31,6 +47,9 @@ on a file it covers.
 The model reads the asides after the result; the `tool` entry also keeps them as a list
 (`asides`), so a row reading a resumed transcript for what it told finds each aside whole, not
 somewhere in a text the result and the other asides share.
+They are asked about the person's message too, before the model is: `name` "" with nothing run or
+touched, and what they say is put on that message, so what there is to tell reaches a model that
+has made no call. A function with something to say only about a call says nothing then.
 
 Reading the prompt (every section function, which may read many files and search the project)
 and asking `asides` (which may read rule files) both run on `executor` (`executor.OneAtATime`),
@@ -43,6 +62,7 @@ reply leaves at most one in flight, however often the loop reloads between them.
 
 import asyncio
 import contextlib
+import dataclasses
 import datetime
 import json
 from collections.abc import (
@@ -77,6 +97,7 @@ from agent_cordis_plugin.records import (
 )
 from agent_cordis_plugin.stops import ACT, ANSWERED, FEEDBACK, REFUSED, classify
 from agent_cordis_plugin.toolset import LISTED, begun, changed, listed, mode_of, removed, told
+from cordis_helpers import Allowance, clear, paused, under
 
 __all__ = [
     "DECLINED",
@@ -119,7 +140,8 @@ class Model(Protocol):
 @runtime_checkable
 class Tool(Protocol):
     """What the loop needs of one registered tool (CONTRACTS.md: tools): its spec, the function
-    that runs a call, where a call runs, and how one is put to the person (None: the loop's way)."""
+    that runs a call, where a call runs, how one is put to the person (None: the loop's way), the
+    seconds one runs before the person is asked (0: no limit) and what ends one that may not."""
 
     @property
     def spec(self) -> Json: ...
@@ -129,6 +151,10 @@ class Tool(Protocol):
     def runs(self) -> str: ...
     @property
     def show(self) -> Callable[[Json], Json] | None: ...
+    @property
+    def seconds(self) -> float: ...
+    @property
+    def end(self) -> Callable[[], None] | None: ...
 
 
 @runtime_checkable
@@ -174,7 +200,8 @@ class Rule(Protocol):
 
 @runtime_checkable
 class Confirm(Protocol):
-    """What the loop needs of the `output` value: the person's yes or no about a call."""
+    """What the loop needs of the `output` value: the person's yes or no, about a call or about
+    going on past a limit."""
 
     async def confirm(self, question: Json) -> bool: ...
 
@@ -191,7 +218,8 @@ class Asked:
     async def approve(self, question: Json) -> Answer:
         if self.rule.unasked(question):
             return Answer.UNASKED
-        return Answer.YES if await self.output.confirm(question) else Answer.NO
+        with paused():  # the time the person takes is not the work's
+            return Answer.YES if await self.output.confirm(question) else Answer.NO
 
 
 @runtime_checkable
@@ -253,11 +281,22 @@ DECLINED = "denied: the person said no to this call, so it did not run; ask them
 # person stopped it, or the model failed (a 429, a dropped connection).
 STOPPED = "[the person stopped this reply here]"
 FAILED = "[this reply failed here; the person saw the error]"
+# What a reply not allowed past its step limit ends with, in the transcript and to the person.
+_AT_LIMIT = "the reply stopped at its step limit of {} model steps: it was not allowed to go on"
+_ENDED_AT_LIMIT = "[this reply stopped at its step limit of {} model steps: it was not allowed to go on]"
+# What the model reads after the output of a call ended at its time limit.
+_OUT_OF_TIME = (
+    "(bh-02: this call reached its time limit of {:g} seconds and was not allowed to go on. Split the "
+    "work into shorter steps; do not run it again as it was.)"
+)
 # What the person is shown when the model is told, as an aside, that its instructions, or its
 # tools, changed.
 _TOLD = "told the model its instructions changed since the conversation began"
 _TOOLS_TOLD = "told the model its tools changed since the conversation began"
 _ASIDE = "told the model with this result: "  # then the first line of an aside
+_WITH_MESSAGE = "told the model with your message: "  # the same, for an aside on the person's message
+# What the `asides` functions are asked about the person's message: no call, so no tool's name.
+_MESSAGE: Mapping[str, Any] = frozendict({"name": "", "input": frozendict(), "result": "", "touched": ()})
 _SHOWN = 120  # how much of that line the person is shown
 # What the model is told of the date, before the person's message: the first of a conversation,
 # and the first of each new day.
@@ -292,6 +331,41 @@ def _undated(messages: Sequence[Json], today: str) -> bool:
     return told != today
 
 
+def _limit_question(taken: int, more: int) -> dict[str, Any]:
+    """The limit question of a reply that has `taken` model steps, as many as it was allowed: a yes
+    gives it `more`. It has no `runs`, which every question about a call has."""
+    return {
+        "name": "limit",
+        "title": f"The reply has taken {taken} model steps, its limit. Keep going?",
+        "lines": [f"A yes gives it {more} more model steps before you are asked again; a no ends it here."],
+        "input": {"steps": taken},
+        "language": "text",
+    }
+
+
+def _time_question(name: str, seconds: float) -> dict[str, Any]:
+    """The limit question of a call of the tool `name` that is still running after the `seconds` it
+    was given: a yes gives it as many again. It has no `runs`, which every question about a call
+    has."""
+    return {
+        "name": "limit",
+        "title": f"The {name} call has run for {seconds:g} seconds, its limit. Keep going?",
+        "lines": [
+            f"It is still running. A yes gives it {seconds:g} more seconds before you are asked again; "
+            "a no ends it, keeping what it has done."
+        ],
+        "input": {"seconds": seconds, "tool": name},
+        "language": "text",
+    }
+
+
+async def _cleared() -> None:
+    """Wait while an allowance this work is under is held, a question open about it: nothing new
+    starts meanwhile, and the wait counts against no time limit, the question's time being no one's."""
+    with paused():
+        await clear()
+
+
 def _asked(message: str, today: str | None, aside: str, at: str) -> dict[str, Any]:
     """The person's message as the transcript keeps it: the date first when it is told
     (`today`), then what changed in the model's instructions (`aside`), then the message. The date
@@ -299,6 +373,11 @@ def _asked(message: str, today: str | None, aside: str, at: str) -> dict[str, An
     when the message came (`records.stamp`), which a provider does not send either."""
     told = [*([_DATED.format(today)] if today else []), *([aside] if aside else []), message]
     return {"role": "user", "content": "\n\n".join(told)} | ({"today": today} if today else {}) | {"at": at}
+
+
+def _joined(*parts: str) -> str:
+    """The `parts` there are, each after a blank line."""
+    return "\n\n".join(part for part in parts if part)
 
 
 def _answer(call: Json, content: str, asides: Sequence[str], record: CallRecord) -> dict[str, Any]:
@@ -310,7 +389,8 @@ def _answer(call: Json, content: str, asides: Sequence[str], record: CallRecord)
 
 
 def asides_for(functions: Iterable[Aside], input: Json) -> list[str]:
-    """What the functions in `asides` say about one call (`name`, `input`, `result`, `touched`),
+    """What the functions in `asides` say about one call (`name`, `input`, `result`, `touched`;
+    `name` "" for the person's message),
     sorted, so the order rows added them in means nothing. A function that fails or returns something
     other than text says so in one line, and the rest still say theirs."""
     asides: list[str] = []
@@ -321,9 +401,10 @@ def asides_for(functions: Iterable[Aside], input: Json) -> list[str]:
                 raise TypeError(f"it returned a {type(said).__name__}, not text")
         except Exception as error:  # one row's function failing must not cost the input its result
             named = getattr(fn, "__qualname__", type(fn).__qualname__)
+            whole = "The call's result" if input.get("name") else "The person's message"
             said = (
                 f"(bh-02 could not make an aside with {getattr(fn, '__module__', '?')}:{named}: {error}. "
-                "The call's result is whole; tell the person this function in `asides` failed.)"
+                f"{whole} is whole; tell the person this function in `asides` failed.)"
             )
         if said.strip():
             asides.append(said.strip())
@@ -589,7 +670,13 @@ class LoopModel:
         requires: Sequence[str] = (),
         wait: float = 30.0,
         clock: Clock | None = None,
+        output: Confirm | None = None,
+        max_steps: int = 50,
+        sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
     ) -> None:
+        self._sleep = sleep  # how a call's time limit is waited for, on the clock's monotonic
+        self._output = output  # who a limit question is put to; None: nobody, so the answer is no
+        self._max_steps = max_steps
         self._model = model
         self._tools = tools
         self._transcript = transcript
@@ -728,6 +815,7 @@ class LoopModel:
         once `approval` says yes, then asked of `asides`, whose asides are told with the call it
         was made from. Answers `{"content", "failed"}`: what the caller reads, and whether that
         is why it did not run or failed rather than its result."""
+        await _cleared()
         call = _Call(self._clock)
         tool = self._tools.get(name)
         if tool is None:
@@ -751,16 +839,89 @@ class LoopModel:
             return {"content": current, "failed": True}
         tool = current
         with call.running():
-            ran = await called(tool, name, input)
+            ran = await self._bounded(tool, name, input)
         call.child = ran.child
         done = {"name": name, "input": input, "result": ran.content, "touched": ran.touched}
-        asides = await self._executor.run(partial(asides_for, tuple(self._asides or ()), done))
+        asked = asyncio.ensure_future(
+            self._executor.run(partial(asides_for, tuple(self._asides or ()), done))
+        )
+        try:
+            asides = await asyncio.shield(asked)
+        except asyncio.CancelledError:
+            self._made(name, call, await asked)  # each function has marked what it told as told
+            raise
         self._made(name, call, asides)
         return {"content": ran.content, "failed": ran.failed}
 
     def _made(self, name: str, call: _Call, asides: Sequence[str]) -> None:
         """Keep a call an input made, once it has ended: its record, and the asides told of it."""
         self._nested.append(_Made(nested_record(name, call.record()), tuple(asides)))
+
+    async def _bounded(self, tool: Tool, name: str, input: Json) -> Ran:
+        """`called`, within the tool's time limit, when it has one: the call runs in a task under an
+        allowance of its `seconds`, and each time they are spent the person is asked beside it
+        whether it goes on. The call ending first takes the question down. A no ends it (`end`) and
+        adds why to what it answers. Stopped, both tasks are cancelled and waited for, so the tool
+        has stopped its call by the time the call is answered."""
+        if not tool.seconds or (end := tool.end) is None:
+            return await called(tool, name, input)
+        allowance = Allowance(tool.seconds, self._clock.monotonic, self._sleep)
+        with under(allowance):  # the call's task, and what it makes, count against it
+            running = asyncio.create_task(called(tool, name, input))
+        beside: list[asyncio.Task[Any]] = []  # what waits beside the call: the count, a question
+        try:
+            while True:
+                spent = asyncio.create_task(allowance.spent())
+                beside.append(spent)
+                await asyncio.wait({running, spent}, return_when=asyncio.FIRST_COMPLETED)
+                if running.done():
+                    return running.result()
+                asked = asyncio.create_task(self._may_go_on(_time_question(name, tool.seconds)))
+                beside.append(asked)
+                await asyncio.wait({running, asked}, return_when=asyncio.FIRST_COMPLETED)
+                if running.done():
+                    return running.result()
+                if not asked.result():
+                    end()
+                    ran = await asyncio.shield(running)
+                    return dataclasses.replace(
+                        ran, content=f"{ran.content}\n\n{_OUT_OF_TIME.format(tool.seconds)}"
+                    )
+                allowance.renew()
+        finally:
+            unfinished = [task for task in (running, *beside) if not task.done()]
+            for task in unfinished:
+                task.cancel()
+            if unfinished:
+                await asyncio.wait(unfinished)
+
+    async def _may_go_on(self, question: Json) -> bool:
+        """A limit question's answer: the person's, asked here and never of `approval`; no when
+        there is nobody to ask. The time they take is not counted against any time limit."""
+        if self._output is None:
+            return False
+        with paused():
+            return await self._output.confirm(question)
+
+    async def _go_on(self, taken: int) -> bool:
+        """Whether a reply that has `taken` model steps may take `max_steps` more (`_may_go_on`). A
+        reply stopped while the question is open is answered as one stopped in a model step is."""
+        try:
+            return await self._may_go_on(_limit_question(taken, self._max_steps))
+        except asyncio.CancelledError:
+            self._transcript.append({"role": "assistant", "content": STOPPED})
+            raise
+
+    def _asked_of_message(self) -> asyncio.Future[list[str]]:
+        """What `asides` says about the person's message (`_MESSAGE`), asked on `executor`, over the
+        functions it holds now; a future, so a stop can wait for it. With none added, nothing is
+        run."""
+        functions = tuple(self._asides or ())
+        if not functions:
+            done: asyncio.Future[list[str]] = asyncio.get_running_loop().create_future()
+            done.set_result([])
+            return done
+        return asyncio.ensure_future(self._executor.run(partial(asides_for, functions, _MESSAGE)))
 
     def _answer_the_unanswered(self) -> None:
         """Keep the answer to each call a process that died left unanswered (`lost_answers`), in the
@@ -770,10 +931,11 @@ class LoopModel:
         for entry in lost_answers(self._transcript.messages, self._clock.now()):
             self._transcript.append(entry)
 
-    def _unanswered(self, message: str, dated: str | None, why: str, at: str) -> None:
-        """Keep the person's message (that came `at`), answered with `why`: the reply ended before
-        the model was asked, so the answer is no step and has no `step` record."""
-        self._transcript.append(_asked(message, dated, "", at))
+    def _unanswered(self, message: str, dated: str | None, why: str, at: str, aside: str = "") -> None:
+        """Keep the person's message (that came `at`, with what the model was to be told on it,
+        `aside`), answered with `why`: the reply ended before the model was asked, so the answer is
+        no step and has no `step` record."""
+        self._transcript.append(_asked(message, dated, aside, at))
         self._transcript.append({"role": "assistant", "content": why})
 
     async def reply(self, message: str) -> AsyncIterator[Json]:
@@ -811,24 +973,44 @@ class LoopModel:
         came = self._clock.now()
         at, today = stamp(came), day_of(came)
         dated = today if _undated(self._transcript.messages, today) else None
+        aside, about = "", []  # what the model is told of its instructions, and by `asides`
         if not self._ready and (waiting := [n for n in self._requires if self._tools.get(n) is None]):
             yield {"type": "note", "text": _WAITING.format(_listed(waiting))}
         try:
             await self._offer()
             aside, shown_told = await self._told()
+            asking = self._asked_of_message()
+            try:
+                about = await asyncio.shield(asking)
+            except asyncio.CancelledError:
+                about = await asking  # each function has marked what it told as told
+                raise
         except asyncio.CancelledError:
-            # stopped while the tools or the prompt were read: the message is kept all the same,
-            # answered as one stopped in its first model step is
-            self._unanswered(message, dated, STOPPED, at)
+            # stopped while the tools, the prompt or the asides were read: the message is kept all
+            # the same, answered as one stopped in its first model step is
+            self._unanswered(message, dated, STOPPED, at, _joined(aside, *about))
             raise
         except Unstarted:  # a tool it requires never came: as a model step that failed
             self._unanswered(message, dated, FAILED, at)
             raise
-        self._transcript.append(_asked(message, dated, aside, at))
+        self._transcript.append(_asked(message, dated, _joined(aside, *about), at))
         for text in shown_told:
             yield {"type": "note", "text": text}
+        for each in about:
+            yield {"type": "note", "text": _WITH_MESSAGE + each.splitlines()[0][:_SHOWN]}
         nudges = 0
+        taken, allowed = 0, self._max_steps  # model steps begun, and as many as may be (0: no limit)
         while True:
+            if allowed and taken == allowed:  # the reply would go on: after its calls, or a feedback
+                if await self._go_on(taken):
+                    allowed += self._max_steps
+                else:
+                    self._transcript.append({"role": "assistant", "content": _ENDED_AT_LIMIT.format(taken)})
+                    yield {"type": "note", "text": _AT_LIMIT.format(taken)}
+                    yield {"type": "stop", "reason": "limit"}
+                    return
+            await _cleared()  # no model step starts while a question holds this work
+            taken += 1
             tools = self._offered()
             offered = [str(spec["name"]) for spec in tools]
             settings = settings_to_record(getattr(self._model, "settings", None), self._transcript.messages)
@@ -860,7 +1042,8 @@ class LoopModel:
                 try:
                     for call in step.calls:
                         name, input = str(call["name"]), call["input"]
-                        asides, collected, made = [], None, []
+                        asides, collected, made, self._nested = [], None, [], []
+                        await _cleared()  # nor any call
                         tool = await self._callable(call, offered)
                         collected = _Call(self._clock)
                         if isinstance(tool, str):  # why it can't run
@@ -872,7 +1055,7 @@ class LoopModel:
                         else:
                             running, self._nested = True, []
                             with collected.running():
-                                ran = await called(tool, name, input)
+                                ran = await self._bounded(tool, name, input)
                             running = False
                             result, collected.child = ran.content, ran.child
                             done = {"name": name, "input": input, "result": result, "touched": ran.touched}
@@ -917,10 +1100,14 @@ class LoopModel:
                         said, kept = _NOT_RUN, []
                         # the call the stop came to keeps its record so far; any other has the time alone
                         so_far = collected if n == 0 and collected is not None else _Call(self._clock)
+                        # what the calls it made were told, not yet put with its own asides
+                        late = [each for one in self._nested for each in one.asides] if n == 0 else []
                         if n == 0 and result is not None:
-                            said, kept = "\n\n".join([result, *asides]), asides
+                            kept = sorted([*asides, *late])
+                            said = "\n\n".join([result, *kept])
                         elif n == 0 and running:
-                            said = _INTERRUPTED
+                            kept = sorted(late)
+                            said = "\n\n".join([_INTERRUPTED, *kept])
                         nested = [one.record for one in [*made, *self._nested]] if n == 0 else []
                         self._transcript.append(_answer(call, said, kept, so_far.record(nested)))
                 continue
