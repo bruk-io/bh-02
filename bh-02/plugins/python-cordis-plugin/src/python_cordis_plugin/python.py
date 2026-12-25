@@ -41,7 +41,7 @@ _REPL = (
     "Each call sends it `code`, as if you typed it at the prompt, and you get back what it "
     "printed. It is one process, whose working directory is the project, and it persists for "
     "this run of bh-02: the variables, imports and functions an input defines are there for "
-    "every later one, in this reply and later ones, and across a /model switch or a /compact. It "
+    "every later one, in later replies too, and across a /model switch or a /compact. It "
     "starts empty when bh-02 starts (a resumed session too: the conversation comes back, the "
     "variables do not), after /clear, and if the process dies (the next input says so): then "
     "define again what you need rather than assume it."
@@ -102,14 +102,15 @@ _CHECK_BY_HAND = (
 _USE = (
     "How to use it:",
     "- Work in Python, not through a shell: an input that only runs cat, grep, sed or ls "
-    "through subprocess and prints what it said leaves the REPL unused. "
+    "through subprocess and prints that leaves the REPL unused. "
     "Read a file with Path(p).read_text(), list files with Path(d).rglob('*.py') (or `git "
     "ls-files`, which leaves out what git ignores), search with re over the lines, and edit by "
     "replacing text you checked occurs once. Do several steps in one input, and keep what they "
-    "found in variables for the next. One input finds every line that names `retries`:",
+    "found in variables. One input finds every line that names `retries`:",
     "",
     _EXAMPLE,
     "",
+    "- Before you search, read or run something again, use what the REPL already holds.",
     "- Build up state: define a function once (one that runs the tests and prints only the "
     "failures, say) and call it later. A variable holds what was read, not the file: read a "
     "file again after you change it. A line before an input's output says what it added (+), "
@@ -117,8 +118,8 @@ _USE = (
     "- It is plain Python, not IPython or a notebook: no `!command` or `%magic`, and no "
     "top-level `await` (use asyncio.run). os.chdir() moves every later input too, so prefer "
     "paths (and subprocess's cwd=).",
-    "- print() what you need to see; an input's last expression is shown too, as at a REPL "
-    "prompt, its repr cut with ... where it is large (print shows it whole). Output over "
+    "- print() what you need to see; an input's last expression is shown too, its "
+    "repr cut with ... where it is large (print shows it whole). Output over "
     "20,000 characters keeps its start and its end, and is saved whole to a "
     "file the cut names: print what matters, and read the file for the middle.",
     "- Run the programs Python can't replace (tests, git, a build) with subprocess.run([...], "
@@ -127,11 +128,11 @@ _USE = (
     "captured) never reaches you, and an input runs until it ends, so give anything slow a "
     "timeout.",
     "- There is no stdin (input() fails). An input that raises answers with its traceback, each "
-    "frame with its source line and the input it is in (`<input 3>`, the REPL's third): read it "
-    "and fix the code. The person can interrupt a running input (KeyboardInterrupt); what the "
+    "frame with its source line and the input it is in (`<input 3>`, the REPL's third): "
+    "fix the code. The person can interrupt a running input (KeyboardInterrupt); what the "
     "REPL holds stays as it was.",
-    "- Several calls in one message run in order, one input each. The person sees every input "
-    "and its output as it runs, so say what a result means rather than repeat it.",
+    "- Several calls in one message run in order. The person sees each input and its output, "
+    "so say what a result means rather than repeat it.",
     "- Three kinds of function are here, and they are different things. Your own: what an input "
     "defines, plain Python in this REPL, gone when the REPL ends. The startup files': what a "
     "startup file defines, also plain Python in this REPL; it runs as your own code does, with the "
@@ -183,8 +184,8 @@ def instructions_for(
     )
     if reads:
         where += (
-            f" The jail your code runs in reads only these trees: {', '.join(reads)}. Nothing else "
-            "exists in it, the person's home directory included (at most the paths to an "
+            f" The jail your code runs in reads only these trees: {', '.join(reads)}. Nothing else can be "
+            "read in it, the person's home directory included (at most the paths to an "
             "interpreter and to bh-02's own code installed under it): no ~/.gitconfig, ~/.ssh, "
             "dotfiles or caches, so don't look for files outside these. git commits carry the "
             "person's name and email when git on their machine knows them."

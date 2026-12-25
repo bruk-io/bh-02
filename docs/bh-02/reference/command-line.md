@@ -1,7 +1,7 @@
 # Command line
 
 `bh-02` starts a session in the current directory. Its subcommands list sessions, print one laid out in
-time, follow a sub-agent's event log and check a startup file's docstrings. Each block below is the command's own
+time, print the composition, follow a sub-agent's event log and check a startup file's docstrings. Each block below is the command's own
 `--help`.
 
 ## `bh-02`
@@ -34,6 +34,7 @@ Options:
 
 Commands:
   check-examples  Check the docstrings of the functions and classes...
+  graph           Print the composition a new session here would start,...
   sessions        List this directory's sessions, newest first: each...
   trajectory      Print a session laid out in time, read-only: each...
   watch           Follow one sub-agent's event log, read-only: SESSION is...
@@ -42,6 +43,7 @@ Commands:
 - `--model` with a `--patch` that sets the model row's config is refused: the patch chooses the
   model ([Models](../using/models.md#a-patch-that-sets-the-model)).
 - `--resume` with `--no-jail` is refused: a resumed session keeps the jail it started with.
+- `--resume` with `graph` is refused: it prints what a new session would start.
 - `--resume` with `--model` carries the session on with that model.
 - `--resume` of a session another bh-02 is running is refused, exit code 1, naming the process that
   holds it, before any row starts and before the session is touched; leave that bh-02 first
@@ -71,6 +73,40 @@ Usage: bh-02 sessions [OPTIONS]
 Options:
   --help  Show this message and exit.
 ```
+
+## `bh-02 graph`
+
+```text
+Usage: bh-02 graph [OPTIONS]
+
+  Print the composition a new session here would start, without starting any
+  row: each row with what it provides, what it injects (and from which row)
+  and what restarting it reloads. It is read from the layers and the
+  components' declarations, so it needs no model and writes nothing. `--patch`
+  and `--no-jail` go before `graph`, as before a session (`bh-02 --patch
+  mine.toml graph`); for a session's own layer, pass its session.toml as a
+  `--patch`.
+
+Options:
+  --help  Show this message and exit.
+```
+
+One line per row (`id  use`), in the order the layers add them, with bh-02's own `shell`, `host` and
+`session` last. `(disabled)` marks a disabled row. Under each other row:
+
+```text
+models  models:catalog
+  provides: models
+  injects:  loader (from the shell)
+  restarting it also reloads: status, switch
+```
+
+"Also reloads" is every row that injects a key this one provides, and so on from those: what
+`/restart` of it takes with it. It is read from declarations, so a key a component only reads with
+`ctx.get` is not listed, nor are the rows a row mounts itself (a sub-agent's). What would keep a row
+from starting is said last (a key no row provides, a key two rows provide), and a `use` that names
+nothing is an `unresolved:` line under its row. `--model` changes no row's wiring, so it changes
+nothing here.
 
 ## `bh-02 watch`
 
