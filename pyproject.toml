@@ -217,6 +217,17 @@ exclude = [
     "tui_cordis_plugin.history:History.read", "tui_cordis_plugin.history:History.record",
     "tui_cordis_plugin.history:History.__aenter__",
     "tui_cordis_plugin.history:History._rewrite",             # trims a grown history file (temp file, then replace)
+    # a headless run's output: the two streams' writers (the answer to standard output, everything
+    # else to standard error) and, since the gate follows calls, each method that reaches one
+    "tui_cordis_plugin.headless:HeadlessOutput._answer", "tui_cordis_plugin.headless:HeadlessOutput._say",
+    "tui_cordis_plugin.headless:HeadlessOutput.show",         # a reply's lines as it streams, and its answer
+    "tui_cordis_plugin.headless:HeadlessOutput.notice",
+    "tui_cordis_plugin.headless:HeadlessOutput.lifecycle",    # a row that failed
+    "tui_cordis_plugin.headless:HeadlessOutput.report",       # the list of what was refused
+    "tui_cordis_plugin.headless:HeadlessOutput._noted",
+    # the history it keeps (History.record), and says once when it cannot
+    "tui_cordis_plugin.headless:HeadlessOutput.asked", "tui_cordis_plugin.headless:HeadlessOutput._keep",
+    "tui_cordis_plugin.headless:HeadlessOutput._record",
     # sessions and the command line
     "bh_02.sessions:create",                                  # makes a session's directory, meta and layer
     "bh_02.sessions:discard",                                 # removes the directory of a run that never started

@@ -1,15 +1,38 @@
-"""The rows: the app as `input`, `output` and `frame` (`output.confirm` asks in a modal); and
-the rows that push into the app's frame: the status bar's fields (the session and the model,
+"""The rows: the app as `input`, `output` and `frame` (`output.confirm` asks in a modal); the
+rows that answer in its place when nobody is at the keyboard (`headless`, `headless_agents`);
+and the rows that push into the app's frame: the status bar's fields (the session and the model,
 and the runner's grades) and the palette's commands."""
 
 import asyncio
+import sys
 from collections.abc import AsyncIterator, Iterator
 
-from bh_02_keys import APPROVAL, COMMANDS, FRAME, INPUT, LIFECYCLE, LOADER, MODELS, OUTPUT, RUNNER, SESSION
+from bh_02_keys import (
+    APPROVAL,
+    COMMANDS,
+    FRAME,
+    INPUT,
+    LIFECYCLE,
+    LOADER,
+    MODELS,
+    OUTPUT,
+    ROSTER,
+    RUNNER,
+    SESSION,
+)
 from cordis import Context, Inverse, component
 from cordis_helpers import configured, held, lost, require, while_up
 from tui_cordis_plugin import frame, render
 from tui_cordis_plugin.app import BhApp, running
+from tui_cordis_plugin.headless import (
+    HeadlessConfig,
+    HeadlessFrame,
+    HeadlessInput,
+    HeadlessOutput,
+    Roster,
+    Rostered,
+    Settles,
+)
 from tui_cordis_plugin.history import History, Replay, replayable
 from tui_cordis_plugin.ports import TuiInput, TuiOutput
 from tui_cordis_plugin.status import (
@@ -29,7 +52,7 @@ from tui_cordis_plugin.status import (
     TuiConfig,
 )
 
-__all__ = ["grades", "palette", "status", "ui"]
+__all__ = ["grades", "headless", "headless_agents", "palette", "status", "ui"]
 
 
 @component(inject=(LIFECYCLE,), provide=(INPUT, OUTPUT, FRAME))
@@ -60,6 +83,39 @@ async def ui(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     ctx.set(INPUT, TuiInput(shown.bridge))
     ctx.set(OUTPUT, output)
     ctx.set(FRAME, shown.frame)
+
+
+@component(inject=(LIFECYCLE, LOADER), provide=(INPUT, OUTPUT, FRAME))
+async def headless(ctx: Context, config: object) -> AsyncIterator[Inverse]:
+    """Fills a `ui` row when nobody is at the keyboard: `use = "tui:headless"`, which `bh-02 run`
+    puts over the layers with the task, its allowance and the session's history. The answer goes
+    to standard output and everything else to standard error; every question is answered by the
+    allowance, and what was refused is listed however the run ends."""
+    settings = configured(config, HeadlessConfig, "ui")
+    changes = require(ctx[LIFECYCLE], Changes, "ui: lifecycle")
+    loader = require(ctx[LOADER], Settles, "ui: loader")
+    history: History | None = None
+    if settings.history:
+        kept, leave_history = await held(History(settings.history))
+        yield leave_history
+        history = kept
+    output = HeadlessOutput(settings.allow, sys.stdout, sys.stderr, history)
+    yield output.report
+    yield changes.add(output.lifecycle)
+    frame = HeadlessFrame()
+    ctx.set(INPUT, HeadlessInput(settings.task, output, loader.settle, frame.idle))
+    ctx.set(OUTPUT, output)
+    ctx.set(FRAME, frame)
+
+
+@component(inject=(ROSTER, FRAME))
+def headless_agents(ctx: Context, config: object) -> Iterator[Inverse]:
+    """Hands the headless row the roster of sub-agents it waits on before the run ends
+    (`use = "tui:headless_agents"`). A row of its own: the agents row depends on `output`, so the
+    headless row can't depend on `roster`."""
+    roster: Roster = require(ctx[ROSTER], Roster, "headless-agents: roster")
+    frame = require(ctx[FRAME], Rostered, "headless-agents: frame")
+    yield frame.hand(roster)
 
 
 @component(inject=(LOADER, MODELS, SESSION, FRAME, LIFECYCLE))
