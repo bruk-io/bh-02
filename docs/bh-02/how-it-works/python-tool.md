@@ -16,12 +16,35 @@ IPython, and nothing of bh-02's is in its namespace but `tools` (below). An inpu
 - keeps what it defines: variables, functions and imports stay for later inputs.
 
 The model is told to work in Python rather than through a shell, to capture a program's output
-(output that isn't captured never reaches it), and to give a program a timeout.
+(output that isn't captured never reaches it), to give a program a timeout, and to reuse what
+the REPL holds before computing it again.
 
-What comes back is what the input printed, and the value of its last expression. Each of output
-and error is capped at 20,000 characters: a longer one keeps its first 6,000 and last 14,000,
-and the whole is saved to a file the cut names. A traceback names each line as `<input N>`, so the
-model sees the line that failed, even in a function it defined inputs ago.
+## What comes back
+
+What comes back is what the input printed, and the value of its last expression (a large one is
+cut). A traceback names each line as `<input N>`, so the model sees the line that failed, even in
+a function it defined inputs ago.
+
+**Cleaned first.** ANSI escape codes are removed, a line redrawn with carriage returns (a
+progress bar) is its last state, and four or more identical lines that are not blank become one
+line and a count of the rest. This can lose:
+
+- colour that was the only mark of a failure;
+- what a redraw replaced: earlier states, the longer tail of a line a shorter redraw only partly
+  overwrote, and text before a lone carriage return you printed (`\r\n` is just a line end);
+- escape codes you meant to read (print `repr(text)` to see them);
+- the repeated lines themselves, in a file or data you printed: only their number is told.
+
+**stdout and stderr are kept apart.** With text on only one of them, the input reads as that
+text alone. With text on both, it reads `stdout:` and its text, then `stderr:` and its text, so
+how the two were interleaved is lost.
+
+**Then capped.** stdout and stderr share 20,000 characters: stderr is sure of 6,000 and stdout of
+14,000, and either is given what the other leaves. The error (a traceback) has 20,000 of its own.
+A longer one keeps its start and its end, three tenths and seven tenths of its share (the start
+gives way where the last line needs more, so that line is not cut if it fits). The whole, as it
+was printed and before cleaning, is saved to a file the cut names, one for each stream. An output
+short enough not to be cut is saved nowhere, so what cleaning removed from it is gone.
 
 ## bh-02's other tools, from an input
 
@@ -57,10 +80,12 @@ model what the namespace holds, read from the Python process as it runs: each pu
 type and size, or a function's parameters (a default shows as `...`), never a value. The list goes under the summary request
 and into the new conversation's first message, worded as what was held when it was compacted
 (the startup files' functions are left out; they were told at startup). A new Python process starts
-empty: at launch and on a resume, after `/clear`, `/release` or `/restart python`, and when the
-last one died or its jail ended. After one that was released, died or ended with its jail, the
-first input in the new one is told its variables are gone, and why when it knows, and which names
-the old one held. After `/clear`, `/restart python` or a resume it is not told. The transcript is the record; the namespace is a cache.
+empty: at launch and on a resume, after `/clear`, `/release` or a restart of the python row
+(`/restart python`, or a new runner), and when the last one died or its jail ended. After one that
+was released, died or ended with its jail, the first input in the new one is told its variables
+are gone, and why when it knows, and which names the old one held. After a restart of the row it
+is told which names are gone too: the `held-names` row keeps them across it. After `/clear` or a
+resume it is told nothing. The transcript is the record; the namespace is a cache.
 
 Each input's output starts with one line saying what that input did to the namespace, when it did
 something: `(namespace: + hits (list, 42 items); ~ config (dict, 7 keys); - tmp)`, for names added,
@@ -88,10 +113,12 @@ The model is told of a startup file's public functions: the functions and classe
 under a name with no leading underscore. When the file sets `__all__`, exactly the callables it
 names instead, imported ones included. An import is not a function the file defines, and a name
 with a leading underscore works but is not told; nothing is marked, so the file runs unchanged
-outside bh-02. The first input is told each by name and signature, in the order the file made them:
+outside bh-02. The first input is told each by name and parameters, in the order the file made
+them. A default shows as `...`, and annotations and return types are left out (`help(name)` shows
+them), so telling a function never runs a value's `repr`:
 
 ```text
-(.bh-02/startup.py ran first: functions run_tests(path='.', *, quiet=True), changed())
+(.bh-02/startup.py ran first: functions run_tests(path=..., *, quiet=...), changed())
 ```
 
 That costs the model context in every session, so it is bounded: the first 600 characters of
@@ -109,7 +136,8 @@ the docstring convention for the file it writes: a summary line; what the signat
 the project's own field style (Google's when it has none), never the types again; then examples in
 reST, a doctest block (`>>>` calls with their output) when the output is fixed, a `::` block when it
 isn't. Control and format characters are stripped from a signature, one over 160 characters is cut
-there, and one Python can't read is `name(...)`; a name that is not an identifier is left out.
+there, and one that can't be read is `name(...)`, as an `Enum` class, an exception class with no
+`__init__` of its own and a `functools.partial` are; a name that is not an identifier is left out.
 
 The model is told this once, at startup: a new REPL runs the files and tells them again, a function
 the model defines in a later input is not announced, and after `/compact` the signatures live only
@@ -143,7 +171,7 @@ message, which would quote the file. What mypy finds in the file outside the tol
 import it can't find, a statement, a private function) comes last, as `elsewhere in the file`:
 
 ```text
-(.bh-02/startup.py ran first: functions run_tests(path='.', *, quiet=True), changed(). .bh-02/startup.py findings: run_tests D415, example, no-untyped-def; changed doctest; elsewhere in the file: import-not-found)
+(.bh-02/startup.py ran first: functions run_tests(path=..., *, quiet=...), changed(). .bh-02/startup.py findings: run_tests D415, example, no-untyped-def; changed doctest; elsewhere in the file: import-not-found)
 ```
 
 A file with no findings adds nothing. A finding is advice: it never stops a file running or hides a
