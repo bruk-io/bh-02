@@ -17,7 +17,7 @@ under a writable root (it may not replace what it can't read), and bh-02's confi
 directories under one (`trusted`: the person's `$XDG_CONFIG_HOME/bh-02` and `~/.config/bh-02`,
 when bh-02 runs from the home directory), whose models file and startup file a later session
 reads on the host and trusts. What it may not read: the credential paths under the home directory
-(`CREDENTIALS`), `hide` under the project (nothing by default), and what the `host` value names as
+(`host_paths.CREDENTIALS`), `hide` under the project (nothing by default), and what the `host` value names as
 `secrets` (the sessions' state, where Claude Code keeps its tokens). No network: the program's
 own socket (a channel brig reserves) is the one way in or out. The worker's environment is exactly a
 short allowlist: brig is handed bh-02's environment as the candidate and lets through the names
@@ -32,9 +32,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
+from host_paths import CREDENTIALS
+
 __all__ = [
     "BASELINE_ENV",
-    "CREDENTIALS",
     "SELF_MODIFYING",
     "BrigConfig",
     "Policy",
@@ -104,24 +105,6 @@ SELF_MODIFYING: tuple[str, ...] = (
     "AGENTS.md",
     "CLAUDE.md",
     ".claude",
-)
-
-
-#: What under the home directory an input may not read: the person's credentials (keys, tokens,
-#: cloud and registry logins, Claude Code's own). Relative to the home directory.
-CREDENTIALS: tuple[str, ...] = (
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".netrc",
-    ".config/gh",
-    ".docker",
-    ".kube",
-    ".npmrc",
-    ".git-credentials",
-    ".config/gcloud",
-    ".claude",
-    ".claude.json",
 )
 
 

@@ -40,6 +40,9 @@ exclude = [
     # the one appender of a file bh-02 keeps for the person: opening, writing and closing it, on a
     # thread, is what it is for
     "host_paths.appender:Appender.*",
+    # the one reader of a project's `.venv`: it reads links, stats and pyvenv.cfg, and runs nothing
+    "host_paths.venv:project_venv", "host_paths.venv:_read", "host_paths.venv:_entry",
+    "host_paths.venv:_config", "host_paths.venv:_way",
 ]
 
 [tool.pypeeker.over-exposed-module-symbol]
