@@ -294,15 +294,44 @@ async def provide_tagged(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
 async def read_tagged(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
     """A consumer that publishes **a context derived from its own** into `seen`.
 
-    The derived one intercepts a *different* key, which is §1.13's own prescription for
-    `test_metadata_is_in_place`: the overlay resolution is first-hit-wins and
-    `Context.intercept` bakes the `ι(k) ⊕_k ν` merge at derive time, so a descendant that
-    intercepted the **same** key would keep its already-merged value and the in-place write
-    would be invisible through it — a limit of §1.4 as written, not a defect.
+    The derived one intercepts a *different* key; `read_guarded` covers the same-key case.
     """
     spec.ledger.acquire(spec.name)
     spec.seen["ctx"] = ctx.intercept(BUS, "unrelated")
     spec.seen["tagged"] = ctx[TAGGED]
+    yield releasing(spec)
+
+
+class _Union:
+    """`(ℳ_k, ⊕_k, ε_k)` for a set of restrictions: nothing merged on is ever dropped."""
+
+    empty: frozenset[str] = frozenset()
+
+    def merge(self, left: Iterable[str], right: Iterable[str], /) -> frozenset[str]:
+        """`⊕_k`, the union. An entry writes its metadata as whatever iterable it parsed."""
+        return frozenset(left) | frozenset(right)
+
+
+GUARDED: Key[str, Iterable[str]] = Key(
+    "guarded", metadata=_Union(), view=lambda value, rules: f"{value}{sorted(rules)}"
+)
+"""A key an interception **restricts**: the value renders every rule it is read under."""
+
+
+@written(provide=(GUARDED,), name="provide_guarded")
+async def provide_guarded(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
+    """A provider at the restricted key."""
+    spec.ledger.acquire(spec.name)
+    ctx.set(GUARDED, spec.value)
+    yield releasing(spec)
+
+
+@written(inject=(GUARDED,), name="read_guarded")
+async def read_guarded(ctx: Any, spec: Spec) -> AsyncIterator[Inverse]:
+    """A consumer that publishes its context and one derived with an interception of its own."""
+    spec.ledger.acquire(spec.name)
+    spec.seen["ctx"] = ctx
+    spec.seen["derived"] = ctx.intercept(GUARDED, frozenset({"mine"}))
     yield releasing(spec)
 
 
@@ -395,6 +424,8 @@ CATALOGUE: dict[str, Component[Any]] = {
     "toy:pin_two": pin_two,
     "toy:provide_tagged": provide_tagged,
     "toy:read_tagged": read_tagged,
+    "toy:provide_guarded": provide_guarded,
+    "toy:read_guarded": read_guarded,
     "toy:tracked": tracked,
     "toy:touchy": touchy,
     "toy:untracked": untracked,
@@ -1455,8 +1486,7 @@ async def test_metadata_is_in_place(resolver: FakeResolver, ledger: Ledger) -> N
     """`intercept` is updated in place: no transition, no notify (line 3415).
 
     The new metadata is read through a context derived **before** the change, which is what
-    makes "updated in place" true of a running composition; §1.13's limit is honoured by
-    reading through a descendant that intercepted a *different* key.
+    makes "updated in place" true of a running composition.
     """
     reader = Spec(name="r", ledger=ledger)
     provider = Entry(id="p", url="toy:provide_tagged", config=Spec(name="p", ledger=ledger, value="v"))
@@ -1476,6 +1506,30 @@ async def test_metadata_is_in_place(resolver: FakeResolver, ledger: Ledger) -> N
     assert fiber.uid == uid
     assert ledger.acquired["r"] == loads  # no transition: the component never ran again
     assert ledger.released["r"] == 0
+
+
+async def test_a_childs_intercept_merges_with_its_groups(resolver: FakeResolver, ledger: Ledger) -> None:
+    """Definition 27: `ι[k ↦ ι(k) ⊕_k ν]` onto what is inherited, so a nested entry cannot shed
+    its group's restriction by declaring one of its own. It holds after the group's is updated
+    in place (line 3415), through the child's context and one derived from it."""
+    reader = Spec(name="r", ledger=ledger)
+    provider = Entry(id="p", url="toy:provide_guarded", config=Spec(name="p", ledger=ledger, value="v"))
+    children = (
+        Entry(id="r", url="toy:read_guarded", intercept=frozendict({"guarded": ("child",)}), config=reader),
+    )
+
+    def grouped(rule: str) -> Entry:
+        return Entry(id="g", url="cordis:group", intercept=frozendict({"guarded": (rule,)}), config=children)
+
+    runtime, loader = await load(tree(provider, grouped("group")), resolver)
+    assert reader.seen["ctx"][GUARDED] == "v['child', 'group']"
+    assert reader.seen["derived"][GUARDED] == "v['child', 'group', 'mine']"
+
+    await reapply(runtime, loader, tree(provider, grouped("tighter")))
+
+    assert ledger.acquired["r"] == 1  # in place: nothing was reloaded
+    assert reader.seen["ctx"][GUARDED] == "v['child', 'tighter']"
+    assert reader.seen["derived"][GUARDED] == "v['child', 'mine', 'tighter']"
 
 
 async def test_config_update_endpoint_equals_revision(resolver: FakeResolver, ledger: Ledger) -> None:

@@ -214,7 +214,7 @@ class _Context:
         impl = None if committed is None else committed.get(key)
         if impl is None:
             raise InactiveAccess(key, self._fiber)
-        return self._viewed(key, cast("V", impl.value))
+        return self._viewed(key, cast("Impl[V]", impl))
 
     def effect(self, callback: Callback, /, *, label: str | None = None) -> Dispose:
         """Algorithm 1 Lines 9-18 — **not simulated** (module docstring).
@@ -309,20 +309,21 @@ class _Context:
         committed = self._fiber.committed or frozendict()
         self._fiber.committed = committed | {key: impl}
 
-    def _viewed[V](self, key: Key[V, Any], value: V, /) -> V:
+    def _viewed[V](self, key: Key[V, Any], impl: Impl[V], /) -> V:
         """OD-5's access-time interception: `σ(k)(d(k) ⊕_k ι(k))` when the key declares a view.
 
-        A key with no `view` is Algorithm 2 Line 3 verbatim, the stored value untouched. `ι` is
+        The view is the bound key's, as `Context`'s is, not the one the component read with. A
+        key with no `view` is Algorithm 2 Line 3 verbatim, the stored value untouched. `ι` is
         empty in this seam (nothing here intercepts), so the merge is `d(k)` alone — read off
         `component.inject`, which is a *mapping* carrying Definition 26's declared metadata.
         The empty `ι` is built here rather than held as a module constant, because importing
         cordis builds nothing (`import-time-side-effects`, §3.3).
         """
-        view = key.view
+        view = impl.key.view
         if view is None:
-            return value
+            return impl.value
         intercepts: Intercepts = frozendict()
-        return view(value, effective_metadata(intercepts, self._fiber.inject.get(key), key))
+        return view(impl.value, effective_metadata(intercepts, self._fiber.inject.get(key), impl.key))
 
 
 @dataclass(frozen=True, slots=True)

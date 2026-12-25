@@ -169,6 +169,25 @@ async def test_drive_applies_the_keys_view_at_access_time() -> None:
     assert seen == ["raw@declared-meta"]
 
 
+async def test_drive_takes_the_view_from_the_bound_key_not_the_one_read_with() -> None:
+    """Definition 27: `k` fixes `σ(k)`. A component reading with a `Key` of its own under that
+    name gets the same access function, as it does on a real `Runtime`."""
+    seen: list[str] = []
+    plain: Key[str] = Key(VIEWED.name)
+
+    async def _apply(ctx: Any, config: None) -> AsyncIterator[Inverse | None]:
+        seen.append(ctx[plain])
+        yield None
+
+    _reads_viewed = _toy(_apply, inject={VIEWED: "declared-meta"})
+
+    async with asyncio.timeout(_TIMEOUT):
+        driven = await drive(_reads_viewed, None, **{"drive-viewed": "raw"})
+
+    assert driven.raised is None
+    assert seen == ["raw@declared-meta"]
+
+
 async def test_the_fibers_accumulator_and_view_are_the_ones_drive_collects_from() -> None:
     """§1.10a's identity claim at this scale: one accumulator, one view, no second copy."""
     seen: dict[str, Any] = {}

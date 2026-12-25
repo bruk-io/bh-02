@@ -414,7 +414,7 @@ class Context:
         impl = read(self._host.store, self._realms_for(key), key)
         if impl is None:
             return None
-        return self._viewed(key, impl.value)
+        return self._viewed(key, impl)
 
     def set[V](self, key: Key[V, Any], value: V, /) -> Dispose:
         """Algorithm 2 Lines 4-12 — **one `ctx.effect` call**, not a bare mutation (line 3118).
@@ -524,17 +524,14 @@ class Context:
         """`intercept(k, ν)` (Definition 27). Same derived shape; a **merge** with `ν` taking
         priority, never an overwrite. Never reloads anything (paper line 3415).
 
-        The merge's left operand is the `ι(k)` the chain already resolves, so `ν ⊕_k` composes
-        with an ancestor's interception; the result is still a **one-entry** overlay, so the
-        child defers every other key to its parent.
+        The child's overlay holds `ν` alone. The merge with what is inherited is made at each
+        read (`_intercepts_for`), so an ancestor's later change to `ι(k)` still reaches it.
         """
-        found, inherited = _overlaid(self, lambda ctx: ctx._intercepts, key)
-        base: Intercepts = frozendict({key: inherited}) if found else frozendict()
         return Context(
             host=self._host,
             fiber=self._fiber,
             parent=self,
-            intercepts=derive_metadata(base, key, metadata),
+            intercepts=frozendict({key: metadata}),
         )
 
     # -- instantiation (Algorithm 4) ------------------------------------------------------
@@ -705,28 +702,25 @@ class Context:
         """**Algorithm 6.**
 
         Materializes the frame chain by walking `fiber.parent.fiber` and hands it to
-        `decisions.resolve_access`, then reads `.value` off the returned `Impl` (applying the
+        `decisions.resolve_access`, then reads `.value` off the returned `Impl` (applying its
         key's `view` with `effective_metadata` if it declares one — OD-5). The Python-native
         replacement for the TS `Proxy` `get` trap (paper line 3312).
 
         **It owes Algorithm 6's two refusals their fiber.** `decisions.Frame` carries a `uid`,
-        not a fiber — §1.7 fixes its fields and the walk is pure — so `resolve_access` raises
-        `InactiveAccess(key, frame.uid)` / `UndeclaredAccess(key, frame.uid)` and the message
-        renders "fiber 3" where §1.1's contract is "#3 ('postgres')". Both are caught and
-        re-raised naming `self.registry[uid]` when that uid is still registered, falling back to
-        the bare uid. **The uid is resolved rather than substituting `self.fiber`:** Line 5's
-        failing frame is the nearest frame that *declares* the key, which may be an ancestor of
-        the accessing fiber, so a message naming the accessor would send the reader to the wrong
-        component.
+        not a fiber — §1.7 fixes its fields and the walk is pure — so the message would render
+        "fiber 3" where §1.1's contract is "#3 ('postgres')". Both are caught and re-raised.
+        Line 5 names the frame that *declares* the key, which may be an ancestor of the accessing
+        fiber: `self.registry[uid]` when that uid is still registered, the bare uid otherwise.
+        Line 6 names the accessing fiber, whose `inject` is the one missing the key.
         """
         frames = self._frames(key)
         try:
             impl = resolve_access(frames, key)
         except InactiveAccess as exc:
             raise InactiveAccess(key, self._row(exc.fiber)) from None
-        except UndeclaredAccess as exc:
-            raise UndeclaredAccess(key, self._row(exc.fiber)) from None
-        return self._viewed(key, impl.value)
+        except UndeclaredAccess:
+            raise UndeclaredAccess(key, self._fiber) from None
+        return self._viewed(key, impl)
 
     def __contains__(self, key: object, /) -> bool:
         """Whether `ctx[key]` would answer with a value rather than raise.
@@ -786,21 +780,41 @@ class Context:
         return self.realms(keys)
 
     def _intercepts_for(self, key: Key[Any, Any], /) -> Intercepts:
-        """The one-entry `Intercepts` `effective_metadata` reads `ι(k)` through."""
-        found, metadata = _overlaid(self, lambda ctx: ctx._intercepts, key)
-        return frozendict({key: metadata}) if found else frozendict()
+        """The one-entry `Intercepts` `effective_metadata` reads `ι(k)` through.
 
-    def _viewed[V](self, key: Key[V, Any], value: V, /) -> V:
+        Each context holds only its own `ν`; `ι(k)` is their `⊕_k` folded from the root down
+        (Definition 27), a nearer one taking priority. Folded at every read, so no context holds
+        a copy of an ancestor's metadata.
+        """
+        held: list[Any] = []
+        node: Context | None = self
+        while node is not None:
+            if key in node._intercepts:
+                held.append(node._intercepts[key])
+            node = node._parent_ctx
+        folded: Intercepts = frozendict()
+        for metadata in reversed(held):
+            folded = derive_metadata(folded, key, metadata)
+        return folded
+
+    def _viewed[V](self, key: Key[V, Any], impl: Impl[V], /) -> V:
         """OD-5's access-time interception: `σ(k)(d(k) ⊕_k ι(k))` when the key declares a view.
+
+        `σ(k)` and `⊕_k` come from the key the binding was **installed** under, not the `Key`
+        the reader passed: equality is by name, so a reader's own `Key` of that name would
+        otherwise choose its access function, or none. Where the two names differ (two keys
+        isolated to one realm) the view is still the provider's, and `d`, `ι` and `⊕` are those
+        of the key the reader asked for.
 
         A key with no `view` is Algorithm 2 Line 3 verbatim — the stored value, untouched —
         which is the whole of OD-5's "(a) is Algorithm 2 verbatim when interception is unused".
         """
-        view = key.view
+        view = impl.key.view
         if view is None:
-            return value
-        declared = self._fiber.inject.get(key)
-        return view(value, effective_metadata(self._intercepts_for(key), declared, key))
+            return impl.value
+        asked: Key[Any, Any] = impl.key if impl.key == key else key
+        declared = self._fiber.inject.get(asked)
+        return view(impl.value, effective_metadata(self._intercepts_for(asked), declared, asked))
 
     def _frames(self, key: Key[Any, Any], /) -> tuple[Frame, ...]:
         """Algorithm 6 Line 2's chain, materialized from `ctx.fiber` upward.

@@ -550,21 +550,23 @@ def resolve_access[V](frames: Iterable[Frame], key: Key[V, Any], /) -> Impl[V]:
     (Line 7), so `UndeclaredAccess` means "no fiber from the accessor up to the root declares
     this key", not "the accessing fiber did not" (§2.6).
 
-    `Frame` carries a uid rather than a fiber, so that is what the error names.
+    `Frame` carries a uid rather than a fiber, so that is what the error names: the declaring
+    frame's for Line 5, and for Line 6 the first frame's, the accessor whose `inject` is missing
+    the key, not the root where the walk gave up.
 
     **A frame of another realm answers neither test** (not a line of the printed algorithm). Its
     view and its declaration were resolved at its own `ρ`, so at the accessing context they are
     not `k` at all (Definition 24): Lines 4 and 5 are skipped and the walk climbs on. Without it
     an isolated subtree reads through its ancestors everything the isolation was drawn against.
     """
-    reached: Uid | None = None
+    accessor: Uid | None = None
     for frame in frames:
-        reached = frame.uid
+        accessor = frame.uid if accessor is None else accessor
         committed = frame.committed if frame.same_realm else None
         if committed is not None and key in committed:
             return cast(Impl[V], committed[key])
         if frame.same_realm and key in frame.inject:
             raise InactiveAccess(key, frame.uid)
         if frame.is_root:
-            raise UndeclaredAccess(key, frame.uid)
-    raise UndeclaredAccess(key, reached)
+            break
+    raise UndeclaredAccess(key, accessor)

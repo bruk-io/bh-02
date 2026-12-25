@@ -1688,6 +1688,77 @@ async def test_access_error_is_a_failure(runtime: Runtime, log: list[str]) -> No
     assert is_quiet(runtime)
 
 
+async def test_undeclared_access_names_the_fiber_that_made_it(runtime: Runtime, log: list[str]) -> None:
+    """Algorithm 6 Line 6 is reached at the root, but the access refused is the accessor's: the
+    error names the component whose `inject` wants the key, not the root marker."""
+
+    @component(name="leaf")
+    async def leaf(ctx: Any, probe: Probe) -> AsyncIterator[Inverse]:
+        ctx[DB]
+        yield lambda: None
+
+    @component(name="parent")
+    async def parent(ctx: Any, probe: Probe) -> AsyncIterator[Inverse]:
+        probe.cells["child"] = ctx.use(leaf, Probe(name="nested", log=probe.log))
+        yield lambda: None
+
+    probe = Probe(name="parent", log=log)
+    top = row(runtime.root.use(leaf, Probe(name="top", log=log)))
+    runtime.root.use(parent, probe)
+    await quiesce(runtime)
+
+    for fiber in (top, row(probe.cells["child"])):
+        assert isinstance(fiber.outcome, UndeclaredAccess)
+        assert fiber.outcome.fiber is fiber
+        assert f"#{fiber.uid} ('leaf') read 'db'" in str(fiber.outcome)
+
+
+class _Union:
+    """`(ℳ_k, ⊕_k, ε_k)` for a set of restrictions: nothing merged on is ever dropped."""
+
+    empty: frozenset[str] = frozenset()
+
+    def merge(self, left: frozenset[str], right: frozenset[str], /) -> frozenset[str]:
+        return left | right
+
+
+def _guarded() -> Key[str, frozenset[str]]:
+    """A key whose access function renders the restrictions it is read under."""
+    return Key("guarded", metadata=_Union(), view=lambda value, rules: f"{value}{sorted(rules)}")
+
+
+async def test_an_equal_named_key_cannot_escape_interception(runtime: Runtime, log: list[str]) -> None:
+    """Definition 27: `σ(k)(d(k) ⊕_k ι(k))`, where `k` fixes `σ(k)` and `⊕_k`. The accessor
+    names the key; a `Key` of its own with that name, declaring no `view` and no `Monoid`,
+    chooses neither."""
+    guarded = _guarded()
+    plain: Key[str, frozenset[str]] = Key("guarded")
+
+    @component(provide=(guarded,), name="provider")
+    async def provider(ctx: Any, probe: Probe) -> AsyncIterator[Inverse]:
+        ctx.set(guarded, "value")
+        yield lambda: None
+
+    @component(inject={guarded: frozenset({"declared"})}, name="reader")
+    async def reader(ctx: Any, probe: Probe) -> AsyncIterator[Inverse]:
+        held = ctx.intercept(guarded, frozenset({"outer"}))
+        probe.cells["subscript"] = held[plain]
+        probe.cells["merged"] = held.intercept(plain, frozenset({"mine"}))[plain]
+        realm = ctx.realms(frozenset({guarded}))[guarded]
+        probe.cells["get"] = held.isolate(plain, realm).get(plain)
+        yield lambda: None
+
+    probe = Probe(name="reader", log=log)
+    runtime.root.use(provider, Probe(name="provider", log=log))
+    fiber = row(runtime.root.use(reader, probe))
+    await quiesce(runtime)
+
+    assert fiber.outcome is None
+    assert probe.cells["subscript"] == "value['declared', 'outer']"
+    assert probe.cells["merged"] == "value['declared', 'mine', 'outer']"
+    assert probe.cells["get"] == "value['declared', 'outer']"
+
+
 async def test_recovery_failure_does_not_withhold_re_entry(runtime: Runtime, log: list[str]) -> None:
     """§2.5 correction 1: `decide_refresh`'s `failed` is `origin == "iteration"`, never
     `outcome is not None`.

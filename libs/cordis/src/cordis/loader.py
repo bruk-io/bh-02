@@ -476,11 +476,9 @@ class Loader:
         transition, no `notify` — which is the paper's own claim about it, and which is
         realizable only because the intercept table resolves through the parent chain (§1.4).
 
-        **One limit of "visible through descendants"**, following from §1.4 as written: the
-        overlay resolution is first-hit-wins and `Context.intercept` bakes the `ι(k) ⊕_k ν`
-        merge at derive time, so a descendant that intercepted **the same key** keeps its
-        already-merged value when this write lands on the ancestor. A descendant that
-        intercepted a different key, or none, does see it.
+        The entry's table is its own `ν` alone: `Context` merges it onto the enclosing group's at
+        each read, so every context derived from this frame sees the new value, including one
+        that intercepts the same key.
         """
         record = self._record_for(entry.id)
         record.entry = entry

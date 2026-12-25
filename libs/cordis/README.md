@@ -115,7 +115,10 @@ chain, `ctx.get(key)` never fails, `ctx.set` provides, `ctx.use` instantiates a 
 delimiter and metadata tables rather than copying them, so a realm or tag written on an ancestor
 after a child was derived is visible from that child (eq. 64) — which is what Algorithm 7's
 delimiter mechanism rests on. The store is shared: a `set` on a derived context is visible
-through the parent at the same realm.
+through the parent at the same realm. Metadata is merged with `⊕_k`
+from the root down at each read, so an intercept adds to what encloses it and a later change to an
+ancestor's still applies. The access function is the one of the key the binding was installed
+under, whichever `Key` of that name reads it.
 
 **Entry, Tree, Loader** (Definition 81, §5.2.1) — an entry is `id`, `url`, `isolate`,
 `intercept`, `config`, `disabled`; a tree is entries and named children. `cordis.composition`

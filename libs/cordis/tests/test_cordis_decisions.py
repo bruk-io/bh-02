@@ -1049,7 +1049,7 @@ def test_resolve_access() -> None:
     with pytest.raises(UndeclaredAccess) as undeclared:
         resolve_access([_frame(1), _frame(2), _frame(3, is_root=True)], DB)
     assert undeclared.value.key is DB
-    assert undeclared.value.fiber == 3
+    assert undeclared.value.fiber == 1  # the accessor, not the root
 
     # Line 5 before Line 6: the root declaring an uncommitted key is INACTIVE_ACCESS.
     with pytest.raises(InactiveAccess):
@@ -1082,7 +1082,7 @@ def test_resolve_access_passes_over_a_frame_of_another_realm() -> None:
         resolve_access([_frame(1), declaring, _frame(3, is_root=True)], DB)
     with pytest.raises(UndeclaredAccess) as at_root:
         resolve_access([_frame(1), _frame(2, inject=(DB,), is_root=True, same_realm=False)], DB)
-    assert at_root.value.fiber == 2
+    assert at_root.value.fiber == 1
     beyond = _frame(3, committed=_view((DB, inner)), is_root=True)
     assert resolve_access([_frame(1), elsewhere, beyond], DB) is inner
 
@@ -1100,4 +1100,4 @@ def test_resolve_access_on_an_exhausted_chain() -> None:
         resolve_access([], DB)
     with pytest.raises(UndeclaredAccess) as exhausted:
         resolve_access([_frame(1), _frame(2)], DB)
-    assert exhausted.value.fiber == 2
+    assert exhausted.value.fiber == 1  # the accessor

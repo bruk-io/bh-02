@@ -1119,7 +1119,7 @@ def test_access_climbs_to_the_declaring_frame(host: FakeHost, fiber: FakeFiber) 
 
     with pytest.raises(UndeclaredAccess) as undeclared:
         child.ctx[CACHE]
-    assert undeclared.value.fiber is fiber  # the root the climb reached
+    assert undeclared.value.fiber is child  # the accessor, not the root the climb reached
 
     impl = host.bind(DB, "value", fiber)
     fiber.committed = frozendict({DB: impl})
@@ -1207,7 +1207,7 @@ def test_a_cyclic_parent_chain_terminates(host: FakeHost) -> None:
 
     The printed loop terminates at Line 6, which assumes a chain that reaches the root. A
     `FiberLike` whose parent chain cycles has no root frame, and `resolve_access`' wave-3
-    ruling for a chain that runs out is `UndeclaredAccess` naming the last frame reached.
+    ruling for a chain that runs out is `UndeclaredAccess` naming the accessor.
     """
     one = FakeFiber(uid=host.fresh_uid(), name="one")
     two = FakeFiber(uid=host.fresh_uid(), name="two")
@@ -1220,7 +1220,7 @@ def test_a_cyclic_parent_chain_terminates(host: FakeHost) -> None:
     with pytest.raises(UndeclaredAccess) as caught:
         first[DB]
 
-    assert caught.value.fiber is two  # the last frame the walk reached, resolved to its row
+    assert caught.value.fiber is one  # the accessor
 
 
 # --- the read-only surface --------------------------------------------------------------------
