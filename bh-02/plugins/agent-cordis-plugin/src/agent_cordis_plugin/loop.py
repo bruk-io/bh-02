@@ -1,7 +1,7 @@
 """The loop: a reply is a model step, the calls it asked for, and the next step, until a step asks for none.
 
 A plain function of the values it declares its own contracts for (CONTRACTS.md: model,
-tools, transcript, system, approval, asides, executor). The model is offered the tools rows
+tools, transcript, system, approval, asides, prefaces, executor). The model is offered the tools rows
 register (`tools`, a broker), through the provider's standard tool calling, and each call runs
 through the tool its name has; CodeAct's `python` is one of them, the python row's. The list is
 read at a conversation's first request, after the tools the loop's config `requires` have
@@ -38,8 +38,15 @@ The model reads the asides after the result; the `tool` entry also keeps them as
 (`asides`), so a row reading a resumed transcript for what it told finds each aside whole, not
 somewhere in a text the result and the other asides share.
 
+With a message the person typed (`reply`'s `typed`), the loop asks `prefaces`, the functions rows
+have added there, what to tell the model with it: each is given what the person typed and may say
+something, which goes on the user entry before the message and is kept alone as `prefaces`. A
+reply with no `typed` (a sub-agent's prompt and mail) and the loop's own feedback ask none. A
+reply stopped before the entry is appended keeps none, so nothing counts as told that the model
+never got.
+
 Reading the prompt (every section function, which may read many files and search the project)
-and asking `asides` (which may read rule files) both run on `executor` (`executor.OneAtATime`),
+and asking `asides` and `prefaces` (which may read many files) all run on `executor` (`executor.OneAtATime`),
 never on the event loop, which the TUI shares: a slow section freezes nothing. One runs at a
 time, a reading a stopped reply left running included: the next waits for it rather than
 starting beside it. `executor` is a row of its own that depends on nothing, so a loop reloaded
@@ -96,6 +103,8 @@ __all__ = [
     "Model",
     "LoopModel",
     "Asides",
+    "Preface",
+    "Prefaces",
     "Ran",
     "Rule",
     "Step",
@@ -160,6 +169,18 @@ class Asides(Protocol):
     one call's at a time, and never beside a reading of the prompt."""
 
     def __iter__(self) -> Iterator[Aside]: ...
+
+
+type Preface = Callable[[Json], str]
+
+
+@runtime_checkable
+class Prefaces(Protocol):
+    """What the loop needs of the `prefaces` value: the functions that may say something with the
+    person's message, each called as `fn({"message"}) -> str` ('' for nothing), `message` being
+    what the person typed, on `executor`: never beside a reading of the prompt or a call's asides."""
+
+    def __iter__(self) -> Iterator[Preface]: ...
 
 
 @runtime_checkable
@@ -270,7 +291,8 @@ _ENDED_AT_LIMIT = "[this reply stopped at its step limit of {} model steps: it w
 _TOLD = "told the model its instructions changed since the conversation began"
 _TOOLS_TOLD = "told the model its tools changed since the conversation began"
 _ASIDE = "told the model with this result: "  # then the first line of an aside
-_SHOWN = 120  # how much of that line the person is shown
+_PREFACE = "told the model with your message: "  # then the first line of a preface
+_SHOWN = 400  # how much of that line the person is shown: 5 memories' names of 64 characters fit
 # What the model is told of the date, before the person's message: the first of a conversation,
 # and the first of each new day.
 _DATED = "(Today's date: {}.)"
@@ -316,13 +338,22 @@ def _limit_question(taken: int, more: int) -> dict[str, Any]:
     }
 
 
-def _asked(message: str, today: str | None, aside: str, at: str) -> dict[str, Any]:
+def _asked(
+    message: str, today: str | None, aside: str, at: str, prefaces: Sequence[str] = ()
+) -> dict[str, Any]:
     """The person's message as the transcript keeps it: the date first when it is told
-    (`today`), then what changed in the model's instructions (`aside`), then the message. The date
-    rides on the entry as `today` too, which is how a later message finds the last one told. `at`:
-    when the message came (`records.stamp`), which a provider does not send either."""
-    told = [*([_DATED.format(today)] if today else []), *([aside] if aside else []), message]
-    return {"role": "user", "content": "\n\n".join(told)} | ({"today": today} if today else {}) | {"at": at}
+    (`today`), then what changed in the model's instructions (`aside`), then each of `prefaces`,
+    then the message. The date rides on the entry as `today` too, which is how a later message
+    finds the last one told; the prefaces ride on it alone (`prefaces`, left out when there are
+    none), so what was told is read back without searching the text. `at`: when the message came
+    (`records.stamp`). A provider sends none of the three."""
+    told = [*([_DATED.format(today)] if today else []), *([aside] if aside else []), *prefaces, message]
+    return (
+        {"role": "user", "content": "\n\n".join(told)}
+        | ({"today": today} if today else {})
+        | ({"prefaces": list(prefaces)} if prefaces else {})
+        | {"at": at}
+    )
 
 
 def _answer(call: Json, content: str, asides: Sequence[str], record: CallRecord) -> dict[str, Any]:
@@ -333,25 +364,40 @@ def _answer(call: Json, content: str, asides: Sequence[str], record: CallRecord)
     return {"role": "tool", "content": content, "call_id": call["id"], "asides": list(asides), "call": record}
 
 
-def asides_for(functions: Iterable[Aside], input: Json) -> list[str]:
-    """What the functions in `asides` say about one call (`name`, `input`, `result`, `touched`),
-    sorted, so the order rows added them in means nothing. A function that fails or returns something
-    other than text says so in one line, and the rest still say theirs."""
-    asides: list[str] = []
+def _said(
+    functions: Iterable[Callable[[Json], str]], input: Json, broker: str, made: str, whole: str
+) -> list[str]:
+    """What the functions of the broker `broker` say about `input`, sorted, so the order rows added
+    them in means nothing. A function that fails or returns something other than text says so in one
+    line (it could not make `made`; `whole` is what is whole all the same), and the rest still say
+    theirs."""
+    said_by: list[str] = []
     for fn in functions:
         try:
             said = fn(input)
             if not isinstance(said, str):
                 raise TypeError(f"it returned a {type(said).__name__}, not text")
-        except Exception as error:  # one row's function failing must not cost the input its result
+        except Exception as error:  # one row's function failing must not cost the rest theirs
             named = getattr(fn, "__qualname__", type(fn).__qualname__)
+            why = " ".join(str(error).split())
             said = (
-                f"(bh-02 could not make an aside with {getattr(fn, '__module__', '?')}:{named}: {error}. "
-                "The call's result is whole; tell the person this function in `asides` failed.)"
+                f"(bh-02 could not make {made} with {getattr(fn, '__module__', '?')}:{named}: {why}. "
+                f"{whole} is whole; tell the person this function in `{broker}` failed.)"
             )
         if said.strip():
-            asides.append(said.strip())
-    return sorted(asides)
+            said_by.append(said.strip())
+    return sorted(said_by)
+
+
+def asides_for(functions: Iterable[Aside], input: Json) -> list[str]:
+    """What the functions in `asides` say about one call (`name`, `input`, `result`, `touched`)
+    (`_said`)."""
+    return _said(functions, input, "asides", "an aside", "The call's result")
+
+
+def _prefaces_for(functions: Iterable[Preface], typed: str) -> list[str]:
+    """What the functions in `prefaces` say about what the person typed (`_said`)."""
+    return _said(functions, {"message": typed}, "prefaces", "a preface", "The person's message")
 
 
 def _unanswered_calls(messages: Sequence[Json]) -> list[Json]:
@@ -610,6 +656,7 @@ class LoopModel:
         asides: Asides | None = None,
         executor: Executor | None = None,
         *,
+        prefaces: Prefaces | None = None,
         requires: Sequence[str] = (),
         wait: float = 30.0,
         clock: Clock | None = None,
@@ -625,6 +672,7 @@ class LoopModel:
         self._max_nudges = max_nudges
         self._system = system
         self._asides = asides
+        self._prefaces = prefaces
         self._requires = tuple(requires)
         self._wait = wait
         # what the model was last told (`prompt.latest`), and of how many `system` entries: the
@@ -707,6 +755,14 @@ class LoopModel:
         self._transcript.append({"role": "system", **kept_now})
         self._last = (len(kept) + 1, now)
         return changes(last, now) if last is not None else ""
+
+    async def _prefaced(self, typed: str) -> list[str]:
+        """What `prefaces` says with a message the person typed, asked on `executor` over the
+        functions it holds now; nothing for a message they did not type (`typed` empty)."""
+        functions = tuple(self._prefaces or ())
+        if not typed or not functions:
+            return []
+        return await self._executor.run(partial(_prefaces_for, functions, typed))
 
     async def _offer(self) -> None:
         """Keep the tools a conversation begins with, at its first request: once every one
@@ -811,15 +867,18 @@ class LoopModel:
         for entry in lost_answers(self._transcript.messages, self._clock.now()):
             self._transcript.append(entry)
 
-    def _unanswered(self, message: str, dated: str | None, why: str, at: str) -> None:
+    def _unanswered(self, message: str, dated: str | None, why: str, at: str, aside: str = "") -> None:
         """Keep the person's message (that came `at`), answered with `why`: the reply ended before
-        the model was asked, so the answer is no step and has no `step` record."""
-        self._transcript.append(_asked(message, dated, "", at))
+        the model was asked, so the answer is no step and has no `step` record, and the message has
+        no preface. `aside`: what changed in the instructions, when the transcript already records it
+        as told."""
+        self._transcript.append(_asked(message, dated, aside, at))
         self._transcript.append({"role": "assistant", "content": why})
 
-    async def reply(self, message: str) -> AsyncIterator[Json]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[Json]:
         """Run model steps until one answers the message, yielding what happens (CONTRACTS.md: event),
-        then flush the transcript, however the reply ended.
+        then flush the transcript, however the reply ended. `message` is what the model reads; `typed`
+        is what the person typed to it, which alone asks `prefaces` ('' for a message no person typed).
 
         Raises:
             OSError: an entry could not be written to the transcript's file, or the file was
@@ -829,7 +888,7 @@ class LoopModel:
         try:
             # closed here, not left to the event loop to finalize: a reply the person stops must
             # end its model step now, and be flushed after the entries that ending appends
-            async with contextlib.aclosing(self._reply(message)) as events:
+            async with contextlib.aclosing(self._reply(message, typed)) as events:
                 async for event in events:
                     yield event
         finally:
@@ -845,7 +904,7 @@ class LoopModel:
         if isinstance(self._transcript, _Flushable):
             await self._transcript.flush()
 
-    async def _reply(self, message: str) -> AsyncGenerator[Json]:
+    async def _reply(self, message: str, typed: str) -> AsyncGenerator[Json]:
         """`reply`, without the flush: run model steps until one answers the message."""
         await self._checked()  # before anything is kept: a refused reply leaves no entry, asks no model
         self._answer_the_unanswered()  # first: however the reply ends, the conversation is whole
@@ -854,18 +913,22 @@ class LoopModel:
         dated = today if _undated(self._transcript.messages, today) else None
         if not self._ready and (waiting := [n for n in self._requires if self._tools.get(n) is None]):
             yield {"type": "note", "text": _WAITING.format(_listed(waiting))}
+        aside = ""
         try:
             await self._offer()
             aside, shown_told = await self._told()
+            prefaces = await self._prefaced(typed)
         except asyncio.CancelledError:
-            # stopped while the tools or the prompt were read: the message is kept all the same,
-            # answered as one stopped in its first model step is
-            self._unanswered(message, dated, STOPPED, at)
+            # stopped while the tools, the prompt or the prefaces were read: the message is kept all
+            # the same, answered as one stopped in its first model step is
+            self._unanswered(message, dated, STOPPED, at, aside)
             raise
         except Unstarted:  # a tool it requires never came: as a model step that failed
             self._unanswered(message, dated, FAILED, at)
             raise
-        self._transcript.append(_asked(message, dated, aside, at))
+        self._transcript.append(_asked(message, dated, aside, at, prefaces))
+        for preface in prefaces:
+            yield {"type": "note", "text": _PREFACE + preface.splitlines()[0][:_SHOWN]}
         for text in shown_told:
             yield {"type": "note", "text": text}
         nudges = 0

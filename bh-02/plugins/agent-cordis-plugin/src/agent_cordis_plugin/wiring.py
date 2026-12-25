@@ -1,18 +1,19 @@
 """The rows: the loop, which consumes a model and provides the `loop` value; the transcript;
 `tools`, the broker of the tools the model is offered; `system`, the system prompt rows add
 sections to; `asides`, the broker of what the model is told beside a call's result; `carried`, the
-broker of what rows keep across `/compact`, told after it; `access`,
+broker of what rows keep across `/compact`, told after it; `prefaces`, the broker of what the model
+is told with the person's message; `access`,
 the broker of what is asked before a file is read or written; `executor`, where the loop reads
 the prompt and asks `asides`; and the conversation's commands, `/clear` and `/compact`.
 
 The transcript is its own row so the conversation outlives the loop: replace the `model` row
 and the loop reloads against the new provider while the conversation carries on. `asides` is
 its own row too, depending on nothing, so neither the loop nor a row adding to it reloads the
-other, as is `carried`, and `tools`, so a tool's row restarting (the python row's) reloads neither
-the loop nor another tool's row. So is `executor`, so a reloaded loop keeps the call a stopped reply left
-running and waits for it. `/clear` and `/compact` are one row's (`conversation`), over the
-model, `tools`, the loader, `commands` and `output`, which depends on neither the loop nor the
-transcript, which they restart.
+other, as are `prefaces` and `carried`, and `tools`, so a tool's row restarting (the python
+row's) reloads neither the loop nor another tool's row. So is `executor`, so a reloaded loop
+keeps the call a stopped reply left running and waits for it. `/clear` and `/compact` are one
+row's (`conversation`), over the model, `tools`, the loader, `commands` and `output`, which
+depends on neither the loop nor the transcript, which they restart.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
@@ -42,6 +43,8 @@ from agent_cordis_plugin.loop import (
     Executor,
     LoopModel,
     Model,
+    Preface,
+    Prefaces,
     Rule,
     System,
     Tools,
@@ -62,6 +65,7 @@ from bh_02_keys import (
     LOOP,
     MODEL,
     OUTPUT,
+    PREFACES,
     SYSTEM,
     TOOLS,
     TRANSCRIPT,
@@ -78,6 +82,7 @@ __all__ = [
     "conversation",
     "executor",
     "loop",
+    "prefaces",
     "system",
     "tools",
     "transcript",
@@ -137,16 +142,19 @@ class LoopConfig:
             )
 
 
-@component(inject=(MODEL, TOOLS, TRANSCRIPT, SYSTEM, APPROVAL, OUTPUT, ASIDES, EXECUTOR), provide=(LOOP,))
+@component(
+    inject=(MODEL, TOOLS, TRANSCRIPT, SYSTEM, APPROVAL, OUTPUT, ASIDES, PREFACES, EXECUTOR), provide=(LOOP,)
+)
 def loop(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills the `loop` row from a raw model: `use = "agent:loop"`. The model is offered the
     tools rows register (`tools`), read at a conversation's first request once those `requires`
     names have registered; each call runs at once when the `approval` rule says it runs unasked
     (in a runner that confines it), else only on the person's yes (`output.confirm`). A reply asks
-    the person (`output.confirm`, never the rule) before it goes past `max_steps` model steps. After each
-    call, the functions in `asides` may add an aside to its result. A call an input makes from the
+    the person (`output.confirm`, never the rule) before it goes past `max_steps` model steps. After
+    each call, the functions in `asides` may add an aside to its result; with a message the person
+    typed, those in `prefaces` may say something. A call an input makes from the
     Python process (`tools.NAME(...)`) runs the same way, served through `tools.serve`. The
-    prompt is read, and `asides` asked, on `executor`. A new ui reloads this row (through
+    prompt is read, and `asides` and `prefaces` asked, on `executor`. A new ui reloads this row (through
     `output`), which holds nothing: the transcript, the tools (the Python process's namespace
     among them) and the call in flight on `executor` are rows of their own."""
     settings = configured(config, LoopConfig, "loop")
@@ -158,6 +166,7 @@ def loop(ctx: Context, config: object) -> Iterator[Inverse]:
     output: Confirm = require(ctx[OUTPUT], Confirm, "loop: output")
     asides: Asides = require(ctx[ASIDES], Asides, "loop: asides")
     executor: Executor = require(ctx[EXECUTOR], Executor, "loop: executor")
+    prefacing: Prefaces = require(ctx[PREFACES], Prefaces, "loop: prefaces")
     looped = LoopModel(
         model,
         offered,
@@ -167,6 +176,7 @@ def loop(ctx: Context, config: object) -> Iterator[Inverse]:
         prompt,
         asides,
         executor=executor,
+        prefaces=prefacing,
         requires=settings.requires,
         wait=settings.wait,
         output=output,
@@ -203,6 +213,16 @@ def asides(ctx: Context, config: object) -> None:
     on `executor`. Each adds an aside or says nothing ('' ); none changes the result, so they
     compose in any order."""
     ctx.set(ASIDES, Hooks[Aside]())
+
+
+@component(provide=(PREFACES,))
+def prefaces(ctx: Context, config: object) -> None:
+    """Fills a `prefaces` row: `use = "agent:prefaces"`. A broker (CONTRACTS.md: prefaces): a row
+    with something to tell the model with the person's message yields `prefaces.add(fn)`, and the
+    loop calls each `fn({"message"}) -> str` with what the person typed, on `executor`. Each says
+    something or nothing (''); they compose in any order. It depends on nothing, so neither the loop
+    nor a row adding to it reloads the other."""
+    ctx.set(PREFACES, Hooks[Preface]())
 
 
 @component(provide=(CARRIED,))

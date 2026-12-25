@@ -31,7 +31,7 @@ type Event = Mapping[str, Any]
 class Loop(Protocol):
     """What the chat row needs of the `loop` value."""
 
-    def reply(self, message: str) -> AsyncIterator[Event]: ...
+    def reply(self, message: str, *, typed: str = "") -> AsyncIterator[Event]: ...
 
 
 @runtime_checkable
@@ -100,7 +100,8 @@ async def converse(
     `!` command may run for minutes, and nobody is left to read its answer), which cancels it.
     What commands left for the model (`for_model`: `!`'s output, which `commands` holds) is
     taken and put in front of the person's next message (`_told`), so the model reads it with
-    that and never during a reply. The loop's contract is unchanged: it is given one message.
+    that and never during a reply. The loop is given that one message to read, and apart from it
+    what the person typed (`typed`, the line alone), which is what its `prefaces` are asked about.
 
     Before each read it waits until no restart a command queued is pending (`jobs.settled`): a
     restart of the loop (`/clear`, `/compact`, `/model NAME`, `/restart loop`) reloads this row,
@@ -124,7 +125,7 @@ async def converse(
             continue
         told = _told(commands.take_for_model() if commands is not None else (), message)
         try:
-            await _interruptible(_show(loop.reply(told), output), input, output, commands)
+            await _interruptible(_show(loop.reply(told, typed=message), output), input, output, commands)
         except Exception as error:
             if not isinstance(error, Recoverable):
                 raise

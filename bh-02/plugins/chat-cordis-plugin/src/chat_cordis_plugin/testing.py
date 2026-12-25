@@ -8,13 +8,16 @@ __all__ = ["Angry", "Echo", "Noted", "Queued", "Screen", "Typed"]
 
 
 class Echo:
-    """A `loop` that echoes each word, and remembers everything it was asked."""
+    """A `loop` that echoes each word, and remembers everything it was asked (`seen`, and what the
+    person typed of it, `typed`)."""
 
     def __init__(self) -> None:
         self.seen: list[str] = []
+        self.typed: list[str] = []
 
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         self.seen.append(message)
+        self.typed.append(typed)
         for word in message.split():
             yield {"type": "text", "text": f"{word} "}
 
@@ -30,7 +33,7 @@ class _Slow(Exception):
 class Angry:
     """A `loop` whose every reply is a recoverable failure."""
 
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         raise _Slow()
         yield  # pragma: no cover
 
