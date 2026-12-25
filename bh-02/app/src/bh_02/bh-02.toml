@@ -97,6 +97,12 @@ use = "tui:ui"
 id = "chat"
 use = "chat:converse"
 
+# The names a python row held, kept for the one `/restart python` mounts to say they are gone; it
+# depends on the transcript, so `/clear` starts it empty.
+[[plugin]]
+id = "held-names"
+use = "python:names"
+
 # The python tool and its Python process; config `startup`: the files a new process runs first;
 # `mypy_cache`: where mypy keeps its cache for the type check of those files (default `.bh-02/mypy_cache`).
 [[plugin]]

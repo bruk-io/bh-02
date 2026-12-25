@@ -24,6 +24,7 @@ __all__ = [
     "DONE",
     "EXECUTOR",
     "FRAME",
+    "HELD_NAMES",
     "HOST",
     "INPUT",
     "JOBS",
@@ -45,6 +46,7 @@ __all__ = [
 ]
 
 HOST: Key[Any] = Key("host")
+HELD_NAMES: Key[Any] = Key("held-names")
 SESSION: Key[Any] = Key("session")
 LOADER: Key[Any] = Key("loader")
 LIFECYCLE: Key[Any] = Key("lifecycle")
