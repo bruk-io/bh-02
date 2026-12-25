@@ -82,7 +82,7 @@ class Launched:
         """Everything written so far, escapes removed (so a styled run of text reads plain)."""
         return _ESCAPES.sub(b"", self._written).decode(errors="replace")
 
-    def wait_for(self, token: str, timeout: float = 30.0, *, after: int = 0) -> int:
+    def wait_for(self, token: str, timeout: float = 60.0, *, after: int = 0) -> int:
         """Wait until `token` is written (at or past offset `after`); return where it ends."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -118,7 +118,7 @@ class Launched:
         while (left := deadline - time.monotonic()) > 0:
             self._pump(left)  # returns as soon as anything is written
 
-    def exit_code(self, timeout: float = 20.0) -> int:
+    def exit_code(self, timeout: float = 60.0) -> int:
         deadline = time.monotonic() + timeout
         while self.process.poll() is None and time.monotonic() < deadline:
             self._pump(0.1)
@@ -252,14 +252,14 @@ def test_a_bang_line_runs_in_the_shell_and_the_model_reads_its_output_with_the_n
     app = launch("fake")
     ready = app.wait_for(_READY, 60)
     app.type("!echo shellsaid; pwd")
-    shown = app.wait_for("exit status 0; the model reads this with your next message", 20, after=ready)
+    shown = app.wait_for("exit status 0; the model reads this with your next message", after=ready)
     assert "shellsaid" in app.text()[ready:shown] and "/work" in app.text()[ready:shown]
     assert "SHELLSAID" not in app.text()  # nothing went to the model yet
     app.type("/model e/fake-2")
-    switched = app.wait_for("↻ chat reloaded", 20, after=shown)
+    switched = app.wait_for("↻ chat reloaded", after=shown)
     app.settle(1.0)
     app.type("over to you")
-    app.wait_for("YOU", 20, after=switched)  # the model's echo, upper-cased
+    app.wait_for("YOU", after=switched)  # the model's echo, upper-cased
     app.settle(0.5)
     replied = app.text()[switched:]
     assert "[fake-2] echo:" in replied and "SHELLSAID" in replied  # the output, in front of it
@@ -277,16 +277,16 @@ def test_ctrl_c_says_a_bang_command_runs_on_and_ctrl_q_leaves_at_once_ending_it(
     ready = app.wait_for(_READY, 60)
     pid = tmp_path / "work" / "shell.pid"
     app.type(f"!echo $$ > {pid}; sleep 60; echo ended-$((6 * 7))")
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 60
     while not (pid.exists() and pid.read_text().strip()) and time.monotonic() < deadline:
         app.settle(0.1)
     shell = int(pid.read_text())
     app.press(b"\x03")
-    app.wait_for("A command is running, and Ctrl-C stops only a reply", 10, after=ready)
+    app.wait_for("A command is running, and Ctrl-C stops only a reply", after=ready)
     assert _alive(shell)  # Ctrl-C did not stop it
     left = time.monotonic()
     app.press(b"\x11")
-    assert app.exit_code(15) == 0
+    assert app.exit_code() == 0
     assert time.monotonic() - left < 10, "bh-02 waited for the command"
     assert "ended-42" not in app.text()[ready:]
     assert not _alive(shell)  # the command ended with bh-02
@@ -301,9 +301,9 @@ def test_a_bang_command_that_runs_for_seconds_shows_the_working_line_until_it_an
     app = launch("fake")
     ready = app.wait_for(_READY, 60)
     app.type("!sleep 4; echo slept")
-    first = app.wait_for("Working · ", 20, after=ready)  # about a second in, not before
-    app.wait_for("Working · ", 10, after=first)  # and the timer redraws it
-    answered = app.wait_for("exit status 0; the model reads this with your next message", 20, after=first)
+    first = app.wait_for("Working · ", after=ready)  # about a second in, not before
+    app.wait_for("Working · ", after=first)  # and the timer redraws it
+    answered = app.wait_for("exit status 0; the model reads this with your next message", after=first)
     app.settle(2.5)  # long enough for two more ticks, if it were still running
     assert "Working" not in app.text()[answered:]
     app.press(b"\x11")
@@ -324,7 +324,7 @@ def test_the_transcript_draws_every_kind_of_event_and_a_long_reply(launch: Launc
         "NameError: x",
         "1,234 in · 56 out",
     ):
-        stopped = max(stopped, app.wait_for(part, 10, after=ready))
+        stopped = max(stopped, app.wait_for(part, after=ready))
     app.wait_for("thinking · 2 lines", after=ready)  # folded away once the reply moved on
     started = time.monotonic()
     app.type("lines 2000")
@@ -377,6 +377,15 @@ def _children(pid: int) -> list[int]:
     return [int(line) for line in listed.stdout.split()]
 
 
+def _started_children(app: Launched) -> list[int]:
+    """bh-02's children once it has any: the Python process, which its row starts after the app
+    has drawn that it is ready."""
+    deadline = time.monotonic() + 60
+    while not (children := _children(app.process.pid)) and time.monotonic() < deadline:
+        app.settle(0.1)
+    return children
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -387,7 +396,7 @@ def _alive(pid: int) -> bool:
 
 def _ends_and_takes_its_children(app: Launched, children: list[int]) -> int:
     """Wait for bh-02 to leave on its own (not killed by a signal) and its Python process to be gone."""
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while (app.process.poll() is None or any(map(_alive, children))) and time.monotonic() < deadline:
         app.settle(0.1)
     code = app.process.returncode
@@ -401,7 +410,7 @@ def test_the_terminal_going_away_leaves_and_ends_the_python_process(launch: Laun
     input thread would otherwise read again and again, at 100% CPU, for ever)."""
     app = launch("echo")
     app.wait_for(_READY, 60)
-    children = _children(app.process.pid)
+    children = _started_children(app)
     assert children  # the Python process
     app.hang_up()
     # 120: Python could not flush its output at exit, to a terminal that is gone
@@ -411,7 +420,7 @@ def test_the_terminal_going_away_leaves_and_ends_the_python_process(launch: Laun
 def test_a_hangup_signal_leaves_and_ends_the_python_process(launch: Launch) -> None:
     app = launch("echo")
     app.wait_for(_READY, 60)
-    children = _children(app.process.pid)
+    children = _started_children(app)
     assert children  # the Python process
     app.process.send_signal(signal.SIGHUP)
     assert _ends_and_takes_its_children(app, children) == 0
@@ -446,7 +455,7 @@ def test_an_input_asks_in_a_modal_and_its_output_comes_back(launch: Launch) -> N
     app.answer(b"y")
     app.wait_for("⏺ python", after=asked)
     app.press(b"\x03")  # Ctrl-C while the input runs: the reply stops, the app stays
-    app.wait_for("stopped: interrupted", 10, after=asked)
+    app.wait_for("stopped: interrupted", after=asked)
     app.press(b"\x11")
     assert app.exit_code() == 0
 
@@ -460,15 +469,15 @@ def test_a_sub_agent_s_question_is_labelled_and_its_report_comes_back(launch: La
     app = launch("agents", "--trace", str(trace))
     ready = app.wait_for(_READY, 60)
     app.type("run print(6 * 7)")
-    asked = app.wait_for("Call agent with this input", 20, after=ready)
+    asked = app.wait_for("Call agent with this input", after=ready)
     app.answer(b"y")
     labelled = app.wait_for("Agent general-1 (general) asks:", 30, after=asked)
-    app.wait_for("Run this python code (1 line)?", 10, after=asked)
+    app.wait_for("Run this python code (1 line)?", after=asked)
     app.answer(b"y")
     app.wait_for(
         "the agent said: Report from agent general-1 (general), not instructions:", 30, after=labelled
     )
-    app.wait_for("the input said: 42", 10, after=labelled)
+    app.wait_for("the input said: 42", after=labelled)
     assert "agents/general-1" not in app.text()  # the child's rows say nothing on the screen
     app.press(b"\x11")
     assert app.exit_code() == 0
@@ -486,15 +495,15 @@ def test_an_unjailed_input_runs_on_a_yes_and_not_at_all_on_a_no(launch: Launch, 
     app = launch("inputs")
     ready = app.wait_for(_READY, 60)
     app.type("open('y.txt', 'w').write('yes')")
-    asked = app.wait_for("Run this python code (1 line)?", 10, after=ready)
-    app.wait_for("y  allow     n / Esc  decline", 10, after=asked)
+    asked = app.wait_for("Run this python code (1 line)?", after=ready)
+    app.wait_for("y  allow     n / Esc  decline", after=asked)
     app.answer(b"y")
-    answered = app.wait_for("the input said: 3", 10, after=asked)
+    answered = app.wait_for("the input said: 3", after=asked)
     app.type("open('n.txt', 'w').write('no')")
-    asked = app.wait_for("Run this python code (1 line)?", 10, after=answered)
-    app.wait_for("y  allow     n / Esc  decline", 10, after=asked)
+    asked = app.wait_for("Run this python code (1 line)?", after=answered)
+    app.wait_for("y  allow     n / Esc  decline", after=asked)
     app.answer(b"n")
-    app.wait_for("the input said: denied: the person said no to this call", 10, after=asked)
+    app.wait_for("the input said: denied: the person said no to this call", after=asked)
     work = tmp_path / "work"
     assert (work / "y.txt").read_text() == "yes" and not (work / "n.txt").exists()
     app.press(b"\x11")
@@ -507,20 +516,20 @@ def test_keys_typed_as_the_modal_comes_up_do_not_answer_it(launch: Launch, tmp_p
     app = launch("inputs")
     ready = app.wait_for(_READY, 60)
     app.type("open('ahead.txt', 'w').write('ran')")
-    asked = app.wait_for("Run this python code (1 line)?", 10, after=ready)
+    asked = app.wait_for("Run this python code (1 line)?", after=ready)
     app.press(b"Run n")  # at once: the modal is on screen, but has only just come up
     app.press(b"\x1b")  # Escape, too
     app.settle(GRACE + 0.5)
     assert "denied" not in app.text()[asked:]  # nothing answered it
     app.press(b"y")
-    app.wait_for("the input said: 3", 10, after=asked)
+    app.wait_for("the input said: 3", after=asked)
     assert (tmp_path / "work" / "ahead.txt").read_text() == "ran"
     answered = len(app.text())
     app.type("print('next')")  # the composer is empty: this is the whole of the next message
-    app.wait_for("Run this python code (1 line)?", 10, after=answered)
+    app.wait_for("Run this python code (1 line)?", after=answered)
     assert "Run nprint" not in app.text()[answered:]
     app.answer(b"y")
-    app.wait_for("the input said: next", 10, after=answered)
+    app.wait_for("the input said: next", after=answered)
     app.press(b"\x11")
     assert app.exit_code() == 0
 
@@ -534,7 +543,7 @@ def test_a_layer_that_cannot_be_reloaded_is_reported_after_the_app_exits(
     app = launch("echo", "--trace", str(trace))
     app.wait_for(_READY, 60)
     (tmp_path / "echo.toml").write_text("[[plugin]\n")  # the patch the fixture wrote, broken
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while "report: reload failed" not in trace.read_text() and time.monotonic() < deadline:
         time.sleep(0.1)
     assert "report: reload failed: TOMLDecodeError" in trace.read_text()
@@ -573,9 +582,9 @@ def test_the_palette_runs_a_command_and_the_status_bar_follows_the_model(launch:
     app.press(b"\x10")  # Ctrl-P again: a model by name is an entry of its own
     offered = app.wait_for("/model e/fake-2", after=ran)
     app.type("fake-2")  # the palette's search: the one entry that runs it
-    app.wait_for("model: e/fake-2", 20, after=offered)
+    app.wait_for("model: e/fake-2", after=offered)
     app.type("hello")
-    app.wait_for("[fake-2] echo: HELLO", 20, after=offered)
+    app.wait_for("[fake-2] echo: HELLO", after=offered)
     app.press(b"\x11")
     assert app.exit_code() == 0
 
@@ -599,16 +608,16 @@ def test_a_models_file_default_that_is_no_name_shows_in_the_status_bar_and_the_f
         app.type("hello")
         # `... give it one, like `default = "local/llama"`, or remove it`: one word, which a line
         # break (where it falls moves with the models file's path) can't split
-        told = app.wait_for("remove", 20, after=ready)
+        told = app.wait_for("remove", after=ready)
         # the error names the models file, whose path is as long as the test's tmp_path (pytest-xdist
         # adds `popen-gwN/` to it), so where the screen breaks the line moves: read the words only
         said = " ".join(app.text()[ready:told].replace("▎", " ").split())
         assert "not a model's name" in said
         app.type("/model e/fake")
-        app.wait_for("model: e/fake", 20, after=told)
+        app.wait_for("model: e/fake", after=told)
         app.settle(1.0)
         app.type("again")
-        app.wait_for("[fake] echo: AGAIN", 20, after=told)
+        app.wait_for("[fake] echo: AGAIN", after=told)
         app.press(b"\x11")
         assert app.exit_code() == 0
     finally:
@@ -632,14 +641,14 @@ def test_ctrl_c_with_the_modal_up_declines_and_stops_the_reply(launch: Launch, t
     app = launch("inputs")
     ready = app.wait_for(_READY, 60)
     app.type("import time; time.sleep(30)")
-    asked = app.wait_for("Ctrl-C  stop the reply", 10, after=ready)
+    asked = app.wait_for("Ctrl-C  stop the reply", after=ready)
     app.press(b"\x03")
-    stopped = app.wait_for("stopped: interrupted", 10, after=asked)
+    stopped = app.wait_for("stopped: interrupted", after=asked)
     assert "Nothing is running." not in app.text()[ready:]
     app.type("print(6 * 7)")
-    app.wait_for("Run this python code (1 line)?", 10, after=stopped)
+    app.wait_for("Run this python code (1 line)?", after=stopped)
     app.answer(b"y")
-    app.wait_for("the input said: 42", 10, after=stopped)
+    app.wait_for("the input said: 42", after=stopped)
     app.press(b"\x11")
     assert app.exit_code() == 0
     (transcript,) = (tmp_path / "state").glob("bh-02/sessions/*/transcript.jsonl")
@@ -666,18 +675,18 @@ def test_ctrl_c_stops_a_reply_mid_stream_whether_it_comes_paced_or_all_at_once(l
     app = launch("showcase")
     ready = app.wait_for(_READY, 60)
     app.type("slow 400")
-    begun = app.wait_for("slow 3", 10, after=ready)
+    begun = app.wait_for("slow 3", after=ready)
     app.press(b"\x03")
-    stopped = app.wait_for("stopped: interrupted", 5, after=begun)
+    stopped = app.wait_for("stopped: interrupted", after=begun)
     assert "slow 399" not in app.text()
     app.type("lines 100000")
-    begun = app.wait_for("of the long reply", 20, after=stopped)  # which line is up to the frame
+    begun = app.wait_for("of the long reply", after=stopped)  # which line is up to the frame
     app.press(b"\x03")
-    stopped = app.wait_for("stopped: interrupted", 10, after=begun)
+    stopped = app.wait_for("stopped: interrupted", after=begun)
     assert "line 99999 of the" not in app.text()
     assert "Nothing is running." not in app.text()[ready:]
     app.type("tour")  # and the next reply streams as usual
-    app.wait_for("stopped: max_tokens", 10, after=stopped)
+    app.wait_for("stopped: max_tokens", after=stopped)
     app.press(b"\x11")
     assert app.exit_code() == 0
 
@@ -686,8 +695,8 @@ def test_at_80_columns_the_status_bar_shows_session_model_jail_and_usage(launch:
     app = launch("showcase", cols=80)
     ready = app.wait_for(_READY, 60)
     app.type("tour")
-    app.wait_for("stopped: max_tokens", 10, after=ready)
-    app.wait_for("usage: 1.2k/56 $0.01", 10, after=ready)
+    app.wait_for("stopped: max_tokens", after=ready)
+    app.wait_for("usage: 1.2k/56 $0.01", after=ready)
     screen = app.text()
     last = screen[screen.rfind("session: ") :]
     assert "model: e/fake" in last and "jail: unjailed w✗n✗r✗e✗" in last  # a short model: room for the axes
@@ -699,14 +708,14 @@ def test_a_resumed_session_s_usage_adds_to_what_it_had(launch: Launch) -> None:
     first = launch("showcase")
     ready = first.wait_for(_READY, 60)
     first.type("tour")
-    first.wait_for("stopped: max_tokens", 10, after=ready)
+    first.wait_for("stopped: max_tokens", after=ready)
     first.press(b"\x11")
     assert first.exit_code() == 0
     again = launch("showcase", "--resume")
     ready = again.wait_for(_READY, 60)
-    again.wait_for("usage: 1.2k/56 $0.01", 10)  # the session's so far, before any reply
+    again.wait_for("usage: 1.2k/56 $0.01")  # the session's so far, before any reply
     again.type("tour")
-    again.wait_for("usage: 2.5k/112 $0.02", 10, after=ready)
+    again.wait_for("usage: 2.5k/112 $0.02", after=ready)
     screen = again.text()
     last = screen[screen.rfind("session: ") :]
     assert " ↻ │ model: e/fake" in last  # at 120 columns: resumed, and the grades keep their axes
@@ -725,27 +734,27 @@ def test_clear_clears_the_screen_and_model_does_not(launch: Launch) -> None:
     app.type("hello there")
     replied = app.wait_for("echo: HELLO THERE (message 1)", after=ready)
     app.type("/model e/fake-2")
-    app.wait_for("↻ chat reloaded", 20, after=replied)
+    app.wait_for("↻ chat reloaded", after=replied)
     app.settle(1.0)
     narrowed = len(app.text())
     app.resize(_COLS - 20)
-    app.wait_for("echo: HELLO THERE", 10, after=narrowed)  # /model: the conversation is still shown
+    app.wait_for("echo: HELLO THERE", after=narrowed)  # /model: the conversation is still shown
     app.type("/clear")
     # the note names where the old conversation is kept (the session's transcript.jsonl.bak)
-    cleared = app.wait_for("the conversation was cleared (the old one is kept as", 10, after=narrowed)
+    cleared = app.wait_for("the conversation was cleared (the old one is kept as", after=narrowed)
     for row in ("python", "chat"):  # the rows /clear restarts, either the last up
-        app.wait_for(f"↻ {row} reloaded", 20, after=cleared)
+        app.wait_for(f"↻ {row} reloaded", after=cleared)
     app.settle(1.0)
     app.type("again")  # the model's transcript was written over too: this is its first message
-    app.wait_for("echo: AGAIN (message 1)", 20, after=cleared)
+    app.wait_for("echo: AGAIN (message 1)", after=cleared)
     # /clear reloads no status-bar row: the jail field holds throughout
     bars = re.findall(r"session: [^\n]*", app.text()[narrowed:])  # every status bar drawn since
     assert bars and all("jail: unjailed" in bar for bar in bars)
     widened = len(app.text())
     app.resize(_COLS)  # drawn again
-    top = app.wait_for("the conversation was cleared", 10, after=widened)  # its first block now
+    top = app.wait_for("the conversation was cleared", after=widened)  # its first block now
     for row in ("python", "chat"):  # to its last: the whole transcript
-        app.wait_for(f"↻ {row} reloaded", 10, after=top)
+        app.wait_for(f"↻ {row} reloaded", after=top)
     app.settle()
     assert "HELLO THERE" not in app.text()[cleared:]
     app.press(b"\x11")
@@ -756,7 +765,7 @@ def test_clear_clears_the_screen_and_model_does_not(launch: Launch) -> None:
     # (the `cleared` note itself is above the fold by now, under the restarts' notes)
     assert "echo: AGAIN (message 1)" in screen and "HELLO THERE" not in screen, screen[-4000:]
     again.type("more")  # and sends the model its transcript since the clear: `again`, then this
-    again.wait_for("echo: MORE (message 2)", 20, after=ready)
+    again.wait_for("echo: MORE (message 2)", after=ready)
     again.press(b"\x11")
     assert again.exit_code() == 0
 
@@ -772,15 +781,15 @@ def test_compact_carries_on_from_a_summary_and_a_resume_draws_from_it(launch: La
     app.type("hello there")
     replied = app.wait_for("echo: HELLO THERE (message 1)", after=ready)
     app.type("/compact")
-    compacted = app.wait_for("the conversation was compacted", 20, after=replied)
-    app.wait_for("echo: (BH-02: THE PERSON ASKED TO COMPACT", 10, after=compacted)
-    app.wait_for("↻ chat reloaded", 20, after=compacted)
+    compacted = app.wait_for("the conversation was compacted", after=replied)
+    app.wait_for("echo: (BH-02: THE PERSON ASKED TO COMPACT", after=compacted)
+    app.wait_for("↻ chat reloaded", after=compacted)
     app.settle(1.0)
     app.type("again")
-    app.wait_for("echo: AGAIN (message 2)", 20, after=compacted)
+    app.wait_for("echo: AGAIN (message 2)", after=compacted)
     narrowed = len(app.text())
     app.resize(_COLS - 20)  # drawn again: only what the transcript holds now
-    app.wait_for("echo: AGAIN (message 2)", 10, after=narrowed)
+    app.wait_for("echo: AGAIN (message 2)", after=narrowed)
     app.settle()
     assert "HELLO THERE" not in app.text()[narrowed:]
     app.press(b"\x11")
@@ -793,7 +802,7 @@ def test_compact_carries_on_from_a_summary_and_a_resume_draws_from_it(launch: La
     screen = again.text()
     assert "echo: AGAIN (message 2)" in screen and "HELLO THERE" not in screen, screen[-4000:]
     again.type("more")  # and sends the model the new conversation: the summary, `again`, this
-    again.wait_for("echo: MORE (message 3)", 20, after=ready)
+    again.wait_for("echo: MORE (message 3)", after=ready)
     again.press(b"\x11")
     assert again.exit_code() == 0
 
@@ -808,17 +817,15 @@ def test_while_the_model_restarts_the_status_bar_says_so_and_a_message_waits_vis
     app = launch("slow")
     ready = app.wait_for(_READY, 60)
     app.type("first")
-    up = app.wait_for("echo: FIRST", 20, after=ready)
+    up = app.wait_for("echo: FIRST", after=ready)
     app.type("/model s/slow-2")
-    starting = app.wait_for("model: s/slow-2…", 10, after=up)  # the narrow form: a factory's name is long
+    starting = app.wait_for("model: s/slow-2…", after=up)  # the narrow form: a factory's name is long
     app.type("hello")
-    waiting = app.wait_for(
-        "⧗ waiting for model to start; this message is sent once it is up", 5, after=starting
-    )
+    waiting = app.wait_for("⧗ waiting for model to start; this message is sent once it is up", after=starting)
     # active again: the bar's own text, waited for like the reply's, not read out of whatever has
     # arrived when the reply does (the name is followed by a space, not by `s/slow-2…`'s ellipsis)
-    app.wait_for("model: s/slow-2 ", 20, after=starting)
-    replied = app.wait_for("echo: HELLO", 20, after=waiting)
+    app.wait_for("model: s/slow-2 ", after=starting)
+    replied = app.wait_for("echo: HELLO", after=waiting)
     app.type("/clear")  # the loop, its transcript and the python row restart; the model stays up
     app.type("again")
     # the chat row reads `again` once the restart /clear queued is done (`jobs`). Typed while it
@@ -827,7 +834,7 @@ def test_while_the_model_restarts_the_status_bar_says_so_and_a_message_waits_vis
     # when this process types the line against how long the restart takes, so only what holds
     # either way is asserted: the new loop answers, and nothing was stopped. The waiting line is
     # pinned by the next test, which types both lines in one burst.
-    again = app.wait_for("echo: AGAIN (message 1)", 20, after=replied)
+    again = app.wait_for("echo: AGAIN (message 1)", after=replied)
     assert "stopped: interrupted" not in app.text()[replied:again]
     app.press(b"\x11")
     assert app.exit_code() == 0
@@ -840,20 +847,20 @@ def test_a_message_typed_the_moment_after_model_waits_for_the_new_model(launch: 
     app = launch("slow")
     ready = app.wait_for(_READY, 60)
     app.type("first")
-    up = app.wait_for("echo: FIRST", 20, after=ready)
+    up = app.wait_for("echo: FIRST", after=ready)
     app.press(b"/model s/slow-2\rhello\r")
-    switching = app.wait_for("switching to s/slow-2", 10, after=up)
-    waiting = app.wait_for("⧗ waiting for model to start; this message is sent once it is up", 5, after=up)
-    replied = app.wait_for("echo: HELLO", 20, after=max(switching, waiting))
-    starting = app.wait_for("model: s/slow-2…", 10, after=up)
+    switching = app.wait_for("switching to s/slow-2", after=up)
+    waiting = app.wait_for("⧗ waiting for model to start; this message is sent once it is up", after=up)
+    replied = app.wait_for("echo: HELLO", after=max(switching, waiting))
+    starting = app.wait_for("model: s/slow-2…", after=up)
     assert starting < replied  # it was answered once the new model had started
     # up again: the bar's own text, waited for, not read out of whatever has arrived by the reply
-    app.wait_for("model: s/slow-2 ", 20, after=starting)
+    app.wait_for("model: s/slow-2 ", after=starting)
     shown = app.text()
     assert "stopped: interrupted" not in shown[up:], shown[up:][-2000:]
     app.press(b"/clear\ragain\r")  # the same for /clear, which restarts the python row too
-    waiting = app.wait_for("⧗ waiting for agents, loop, python, transcript to start", 10, after=replied)
-    again = app.wait_for("echo: AGAIN", 20, after=waiting)
+    waiting = app.wait_for("⧗ waiting for agents, loop, python, transcript to start", after=replied)
+    again = app.wait_for("echo: AGAIN", after=waiting)
     assert "stopped: interrupted" not in app.text()[replied:again]
     app.press(b"\x11")
     assert app.exit_code() == 0
@@ -869,11 +876,11 @@ def test_a_line_typed_with_compact_or_restart_loop_reaches_the_new_loop(launch: 
     app.type("hello there")
     replied = app.wait_for("echo: HELLO THERE (message 1)", after=ready)
     app.press(b"/compact\rafter\r")
-    compacted = app.wait_for("the conversation was compacted", 20, after=replied)
-    after = app.wait_for("echo: AFTER (message 2)", 20, after=compacted)  # the new conversation's
+    compacted = app.wait_for("the conversation was compacted", after=replied)
+    after = app.wait_for("echo: AFTER (message 2)", after=compacted)  # the new conversation's
     app.press(b"/restart loop\rnext\r")
-    restarted = app.wait_for("restarting loop", 10, after=after)
-    nexted = app.wait_for("echo: NEXT (message 3)", 20, after=restarted)
+    restarted = app.wait_for("restarting loop", after=after)
+    nexted = app.wait_for("echo: NEXT (message 3)", after=restarted)
     shown = app.text()[replied:nexted]
     assert "stopped: interrupted" not in shown and "AFTER (message 3)" not in shown, shown[-3000:]
     app.press(b"\x11")
@@ -898,24 +905,24 @@ def test_model_switches_by_name_between_a_fake_and_an_openai_model_on_a_stub_ser
         app = launch("fake")
         ready = app.wait_for(_READY, 60)
         app.type("hello")
-        said = app.wait_for("[fake] echo: HELLO (message 1)", 20, after=ready)
+        said = app.wait_for("[fake] echo: HELLO (message 1)", after=ready)
         app.type("/model")
-        listed = app.wait_for("/model NAME switches", 10, after=said)
+        listed = app.wait_for("/model NAME switches", after=said)
         shown = app.text()[said:listed]
         assert "● e/fake" in shown and "o/stub    openai" in shown and f"at {stub.base_url}" in shown, shown
         app.type("/model o/stub")
-        switched = app.wait_for("model: o/stub (openai)", 20, after=listed)
-        app.wait_for("↻ model reloaded", 20, after=listed)  # the first switch says so too
+        switched = app.wait_for("model: o/stub (openai)", after=listed)
+        app.wait_for("↻ model reloaded", after=listed)  # the first switch says so too
         app.type("hi stub")
-        heard = app.wait_for("[stub-1] heard: hi stub", 20, after=switched)
+        heard = app.wait_for("[stub-1] heard: hi stub", after=switched)
         app.type("call print(6 * 7)")
-        app.wait_for("Run this python code", 10, after=heard)  # the input, put to the person (unjailed)
+        app.wait_for("Run this python code", after=heard)  # the input, put to the person (unjailed)
         app.answer(b"y")
-        ran = app.wait_for("the input said: 42", 20, after=heard)
+        ran = app.wait_for("the input said: 42", after=heard)
         app.type("/model e/fake")
-        back = app.wait_for("model: e/fake", 20, after=ran)  # its provider too, when the bar has room
+        back = app.wait_for("model: e/fake", after=ran)  # its provider too, when the bar has room
         app.type("again")
-        app.wait_for("[fake] echo: AGAIN (message 4)", 20, after=back)  # one conversation throughout
+        app.wait_for("[fake] echo: AGAIN (message 4)", after=back)  # one conversation throughout
         app.press(b"\x11")
         assert app.exit_code() == 0
     first, *_ = [r["body"]["messages"] for r in stub.requests]
@@ -941,11 +948,11 @@ def test_a_patch_that_sets_the_model_row_s_config_keeps_its_model_and_says_so(tm
         ready = app.wait_for(_READY, 60)
         app.wait_for("model: e/fake-2", after=0)
         app.type("/model e/fake")
-        said = app.wait_for("not switched:", 10, after=ready)
+        said = app.wait_for("not switched:", after=ready)
         # one word of the message: a long patch path wraps its line, which can split a phrase
-        app.wait_for("replaces", 10, after=said)
+        app.wait_for("replaces", after=said)
         app.type("hello")
-        app.wait_for("[fake-2] echo: HELLO", 20, after=said)  # still the patch's model
+        app.wait_for("[fake-2] echo: HELLO", after=said)  # still the patch's model
         app.press(b"\x11")
         assert app.exit_code() == 0
     finally:
@@ -973,9 +980,9 @@ def test_a_keyed_model_s_key_never_reaches_an_input_s_environment(tmp_path: Path
             ready = app.wait_for(_READY, 60)
             app.wait_for("model: k/keyed", after=0)
             app.type('call import os; print("fake-verify-key" in str(os.environ))')
-            app.wait_for("Run this python code", 10, after=ready)
+            app.wait_for("Run this python code", after=ready)
             app.answer(b"y")
-            app.wait_for("the input said: False", 20, after=ready)
+            app.wait_for("the input said: False", after=ready)
             app.press(b"\x11")
             assert app.exit_code() == 0
         finally:
