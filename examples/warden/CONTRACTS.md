@@ -24,7 +24,10 @@ it) has an id of its own, unrelated to `config.name`.
 `tray` is bound as a *factory*, not a constructed value: `warden-systray:tray`'s `TrayApp`
 wraps AppKit state that must be built and run on the main thread, but the row that binds it
 runs on whichever thread the runtime happens to be on (a background one, under `--tray` -
-see `README.md`'s "Running the tray"). This is `bh-02`'s `done`/`harness` pattern
+see `README.md`'s "Running the tray"). The app lives as long as the process does, so it reads
+`processes` each time it refreshes rather than keeping the value bound at boot. Its own
+`config` is read when it is built: a change to the `tray` row's config reaches it only after
+`warden --tray` is restarted. This is `bh-02`'s `done`/`harness` pattern
 (`bh-02/CONTRACTS.md`) applied the other way: there the shell declares its own dependency on
 a binding a mode must produce; here the shell (`run_with_tray`) reads a binding no row
 depends on, through a `_Tray` Protocol of its own rather than importing

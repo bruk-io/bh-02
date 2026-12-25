@@ -773,17 +773,12 @@ async def test_group_gains_a_child_without_a_rebuild(resolver: FakeResolver, led
     assert row_of(loader, "c").parent.fiber is row_of(loader, "g")
 
 
-async def test_group_losing_a_child_is_a_revision(resolver: FakeResolver, ledger: Ledger) -> None:
-    """A child **removed** from a group's list rebuilds the group, and that is deliberate.
+async def test_group_losing_a_child_retires_that_child_alone(resolver: FakeResolver, ledger: Ledger) -> None:
+    """A child **removed** from a group's list is retired where it stands (lines 3419-3422).
 
-    `Update` is synchronous and O-Remove's premise is `θ_n = Inactive`, so a hook cannot wait
-    for the removed child's unload — and a diff that removes one child and creates another at
-    the same key would meet the retired row's standing provision claim at the new child's
-    O-Insert (Lemma 62(2)). So `group`'s hook answers `False` ("material change") for a diff
-    holding a removal and the loader falls back to `revise`, which is §4.4 Configuration's
-    composite and the calculus's own answer. The endpoint is what Theorem 80 fixes; the
-    surviving sibling is reloaded on the way, which is the cost of the ordered route and is
-    recorded here rather than left to be discovered.
+    Corollary 69: what the departing child installed is withdrawn and the fibers around it are
+    left as they were. The round retracts the child before the group's `update` hook runs
+    (§11.26), so the hook has nothing left to wait for.
     """
     provider = Entry(id="p", url="toy:provide_db", config=Spec(name="p", ledger=ledger))
     consumer = Spec(name="c", ledger=ledger)
@@ -798,9 +793,10 @@ async def test_group_losing_a_child_is_a_revision(resolver: FakeResolver, ledger
     assert loader.fiber_of("c") is None
     assert ledger.live("c") == 0  # what the departing child installed was withdrawn
     assert row_of(loader, "p").state is FiberState.ACTIVE
-    assert row_of(loader, "g").uid != before["g"]  # the ordered route rebuilds the group
-    assert row_of(loader, "p").uid != before["p"]
+    assert {name: row_of(loader, name).uid for name in ("g", "p")} == before
+    assert ledger.acquired["p"] == 1
     assert bindings(runtime, (DB,)) == {("db", "db"): "value"}
+    assert len(tuple(runtime.rows())) == 3  # the loader's service, the group, the sibling
 
 
 async def test_include_grafts_a_subtree(resolver: FakeResolver, ledger: Ledger, tmp_path: Path) -> None:
@@ -1973,15 +1969,13 @@ async def test_a_surviving_local_realm_keeps_its_atom(resolver: FakeResolver, le
     }
 
 
-async def test_a_childs_isolate_change_rebuilds_the_group(resolver: FakeResolver, ledger: Ledger) -> None:
-    """A group child's `realms` change is a rebuild of the group, and that is the ordered route.
+async def test_a_childs_isolate_change_rebuilds_that_child(resolver: FakeResolver, ledger: Ledger) -> None:
+    """A group child's `realms` change rebuilds that child, not its group.
 
-    `Update` is synchronous and Algorithm 7's shell awaits a transition at Line 9, so the only
-    child change `group`'s hook can apply itself is the in-place `metadata` write; a `realms`
-    change is one of the rest and answers `False` ("material change"), which sends the group
-    through `revise` — §4.4 Configuration's composite and the calculus's own answer. The
-    endpoint is what Theorem 80 fixes, and it is asserted here: the child's binding ends at the
-    realm the surviving chain resolves, which with its own `isolate` gone is the group's.
+    Algorithm 7 awaits a transition at Line 9 and a `group`'s hook is synchronous, so the child
+    takes §4.4's composite: retracted ahead of the hook and instantiated again by it. The
+    endpoint is what Theorem 80 fixes: the child's binding ends at the realm the surviving
+    chain resolves, which with its own `isolate` gone is the group's.
     """
     spec = Spec(name="p", ledger=ledger)
     at_beta = isolated("p", "toy:provide_db", spec, {"db": "beta"})
@@ -1992,12 +1986,13 @@ async def test_a_childs_isolate_change_rebuilds_the_group(resolver: FakeResolver
 
     runtime, loader = await load(grouped(at_beta), resolver)
     assert bindings(runtime, (DB,)) == {("beta", "db"): "value"}
-    before = row_of(loader, "g").uid
+    before = {name: row_of(loader, name).uid for name in ("g", "p")}
 
     await reapply(runtime, loader, grouped(inherited))
 
     assert bindings(runtime, (DB,)) == {("alpha", "db"): "value"}
-    assert row_of(loader, "g").uid != before  # the ordered route rebuilt the group
+    assert row_of(loader, "g").uid == before["g"]
+    assert row_of(loader, "p").uid != before["p"]
     assert row_of(loader, "p").ctx.realms(frozenset({DB}))[DB] is loader.realms["alpha"]
     assert "beta" not in loader.realms  # and the realm nobody names is gone
 
@@ -2558,6 +2553,102 @@ async def test_one_edit_may_change_config_and_disable(resolver: FakeResolver, le
         resolver,
     )
     assert ledger.acquired["a2"] == 0
+
+
+@pytest.mark.parametrize("edit", ["url", "disabled", "isolate", "config", "removed"])
+async def test_a_group_child_edit_leaves_its_siblings_running(
+    resolver: FakeResolver, ledger: Ledger, edit: str
+) -> None:
+    """Lines 3419-3422: each child is updated by the same per-field dispatch as any entry."""
+    sibling = provider("p", ledger)
+    child = Entry("c", "toy:consume_db", config=Spec("c", ledger))
+    edited = {
+        "url": [replace(child, url="toy:witness_db")],
+        "disabled": [replace(child, disabled=True)],
+        "isolate": [replace(child, isolate=frozendict({"db": "away"}))],
+        "config": [replace(child, config=Spec("c2", ledger))],
+        "removed": [],
+    }[edit]
+    before = tree(grouped("g", sibling, child))
+    after = tree(grouped("g", sibling, *edited))
+    runtime, loader = await load(before, resolver)
+    uids = {name: row_of(loader, name).uid for name in ("g", "p")}
+
+    await reapply(runtime, loader, after)
+
+    assert {name: row_of(loader, name).uid for name in ("g", "p")} == uids
+    assert ledger.acquired["p"] == 1
+    fresh_runtime, fresh = await load(after, FakeResolver(CATALOGUE))
+    ids = ("g", "p", "c")
+    assert standing(loader, runtime, *ids) == standing(fresh, fresh_runtime, *ids)
+
+
+async def test_a_group_child_that_cannot_be_instantiated_in_place_can_be_reverted(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """An edit whose child names no such key ends as a load of it would, and reverting it
+    restores the child the round had already retracted."""
+    sibling = provider("p", ledger)
+    child = Entry("c", "toy:consume_db", config=Spec("c", ledger))
+    before = tree(grouped("g", sibling, child))
+    after = tree(grouped("g", sibling, replace(child, isolate=frozendict({"nope": True}))))
+    runtime, loader = await load(before, resolver)
+
+    await reapply(runtime, loader, after)
+
+    fresh_runtime, fresh = await load(after, FakeResolver(CATALOGUE))
+    ids = ("g", "p", "c")
+    assert standing(loader, runtime, *ids) == standing(fresh, fresh_runtime, *ids)
+
+    await reapply(runtime, loader, before)
+
+    again_runtime, again = await load(before, FakeResolver(CATALOGUE))
+    assert standing(loader, runtime, *ids) == standing(again, again_runtime, *ids)
+
+
+async def test_a_group_childs_config_is_handed_to_its_update_hook(
+    resolver: FakeResolver, ledger: Ledger
+) -> None:
+    """The dispatch's `config` arm, one level down: applied in place, with no reload."""
+    spec = Spec("c", ledger, value="one")
+    child = Entry("c", "toy:tracked", config=spec)
+    runtime, loader = await load(tree(grouped("g", child)), resolver)
+    uids = {name: row_of(loader, name).uid for name in ("g", "c")}
+    changed = replace(spec, value="two")
+
+    await reapply(runtime, loader, tree(grouped("g", replace(child, config=changed))))
+
+    assert {name: row_of(loader, name).uid for name in ("g", "c")} == uids
+    assert changed.seen["live"] == "two"
+    assert ledger.acquired["c"] == 1
+
+
+async def test_a_group_childs_declining_hook_still_reloads_it(resolver: FakeResolver, ledger: Ledger) -> None:
+    """A hook that answers `False` cannot be awaited from the group's, so the group is rebuilt."""
+    spec = Spec("c", ledger, value="one")
+    child = Entry("c", "toy:tracked", config=spec)
+    runtime, loader = await load(tree(grouped("g", child)), resolver)
+    changed = replace(spec, value="two", accept=False)
+
+    await reapply(runtime, loader, tree(grouped("g", replace(child, config=changed))))
+
+    assert changed.seen["live"] == "two"
+    assert ledger.live("c") == 1
+
+
+async def test_a_nested_group_loses_a_child_without_a_rebuild(resolver: FakeResolver, ledger: Ledger) -> None:
+    """Group reconciliation and entry update recurse together down the tree (line 3422)."""
+    sibling = provider("p", ledger)
+    leaving = Entry("c", "toy:consume_db", config=Spec("c", ledger))
+    runtime, loader = await load(tree(grouped("g", grouped("h", sibling, leaving))), resolver)
+    uids = {name: row_of(loader, name).uid for name in ("g", "h", "p")}
+
+    await reapply(runtime, loader, tree(grouped("g", grouped("h", sibling))))
+
+    assert loader.fiber_of("c") is None
+    assert ledger.live("c") == 0
+    assert {name: row_of(loader, name).uid for name in ("g", "h", "p")} == uids
+    assert ledger.acquired["p"] == 1
 
 
 @pytest.mark.parametrize("field", ["intercept", "config"])

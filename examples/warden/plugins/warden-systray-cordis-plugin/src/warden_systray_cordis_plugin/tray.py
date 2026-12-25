@@ -34,14 +34,16 @@ def menu_labels(names: Sequence[str]) -> list[str]:
 
 
 class TrayApp(rumps.App):  # type: ignore[misc]
-    """A read-only listing of `processes.names`, refreshed every `config.refresh_seconds`.
+    """A read-only listing of `processes().names`, refreshed every `config.refresh_seconds`.
+
+    `processes` is read at each refresh, and answers `None` while no registry is bound.
 
     `on_quit`, if set before `.run()`, runs before the app quits: `rumps`'s own quit tears
     the process down (`NSApp terminate:`) without unwinding anything of warden's, so the
     shell sets this to its own shutdown before handing control to AppKit's run loop.
     """
 
-    def __init__(self, processes: Snapshot, config: TrayConfig) -> None:
+    def __init__(self, processes: Callable[[], Snapshot | None], config: TrayConfig) -> None:
         super().__init__(config.title, quit_button=None)
         self._processes = processes
         self.on_quit: Callable[[], None] | None = None
@@ -51,9 +53,9 @@ class TrayApp(rumps.App):  # type: ignore[misc]
 
     def _refresh(self, _timer: object) -> None:
         self.menu.clear()
-        self.menu.update(
-            [rumps.MenuItem(label, callback=None) for label in menu_labels(self._processes.names)]
-        )
+        current = self._processes()
+        names = [] if current is None else current.names
+        self.menu.update([rumps.MenuItem(label, callback=None) for label in menu_labels(names)])
         self.menu.add(rumps.separator)
         self.menu.add(rumps.MenuItem("Quit", callback=self._quit))
 
