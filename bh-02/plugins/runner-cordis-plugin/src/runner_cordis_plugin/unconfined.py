@@ -11,7 +11,7 @@ import os
 import signal
 import socket
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from host_paths import config_home
@@ -160,6 +160,13 @@ class Unjailed:
     # the file no longer names is still in bh-02's environment, and still a key. On the class, so a
     # subclass with an `__init__` of its own has it too.
     _keys: frozenset[str] = frozenset()
+    # the key variables the host knows of, beyond the default models file's: none until given
+    _named: Callable[[], Iterable[str]] = tuple
+
+    def __init__(self, named: Callable[[], Iterable[str]] = tuple) -> None:
+        """`named`: asked at each start for more variables to keep from what is started (the
+        `host` value's `key_envs`, which covers a models file the model row names)."""
+        self._named = named
 
     def report(self) -> Mapping[str, str]:
         return UNENFORCED
@@ -175,6 +182,7 @@ class Unjailed:
     async def start(self, argv_for: ArgvFor, *, cwd: str) -> _Process:
         models_file = config_home(os.environ, Path.home()) / "bh-02" / "models.toml"
         self._keys |= await asyncio.to_thread(_read_key_variables, models_file)
+        self._keys |= frozenset(await asyncio.to_thread(self._named))
         endpoint = reserved_endpoint()
         log = Path(endpoint).with_name("stderr.log")
         try:

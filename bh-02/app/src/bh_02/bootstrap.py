@@ -8,7 +8,8 @@ import os
 import re
 import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
+from functools import partial
 from importlib import resources
 from importlib.resources.abc import Traversable
 from importlib.util import find_spec
@@ -101,8 +102,14 @@ class _Host:
     trusted: tuple[str, ...] = ()
     code: tuple[str, ...] = ()
     auto_memory: str = ""
-    key_envs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     models_file: str = ""
+    #: reads the models files as they are now (`key_envs`)
+    read_keys: Callable[[], dict[str, tuple[str, ...]]] = dict
+
+    @property
+    def key_envs(self) -> Mapping[str, tuple[str, ...]]:
+        """Each variable a models file's endpoint reads its key from, read afresh each time."""
+        return self.read_keys()
 
 
 def key_variables(text: str) -> dict[str, tuple[str, ...]]:
@@ -124,16 +131,51 @@ def key_variables(text: str) -> dict[str, tuple[str, ...]]:
     return {variable: tuple(names) for variable, names in found.items()}
 
 
-def models_keys(path: Path, project: Path) -> dict[str, tuple[str, ...]]:
-    """`key_variables` of the models file at `path`: none when there is no file, it can't be read,
+_MODEL_ROW = "models:model"  # the component whose `models` setting names a models file
+
+
+def _named_models_files(entries: Iterable[object]) -> tuple[Path, ...]:
+    """The models files the model rows of `entries` (the loader's) name with their `models`
+    setting; a row that names none reads the default one. A setting that is no text names
+    nothing here: the models plugin says what is wrong with it."""
+    configs = (getattr(e, "config", None) for e in entries if getattr(e, "url", None) == _MODEL_ROW)
+    named = (config.get("models") for config in configs if isinstance(config, Mapping))
+    return tuple(dict.fromkeys(Path(name).expanduser() for name in named if isinstance(name, str) and name))
+
+
+def _merged_keys(found: Iterable[Mapping[str, tuple[str, ...]]]) -> dict[str, tuple[str, ...]]:
+    """Several models files' `key_variables` as one, each variable to every endpoint that reads it."""
+    merged: dict[str, tuple[str, ...]] = {}
+    for keys in found:
+        for variable, endpoints in keys.items():
+            merged[variable] = tuple(dict.fromkeys((*merged.get(variable, ()), *endpoints)))
+    return merged
+
+
+def models_keys(
+    path: Path | None, project: Path, entries: Callable[[], Iterable[object]] = tuple
+) -> dict[str, tuple[str, ...]]:
+    """`key_variables` of the models file at `path` and of each one a model row of `entries` (the
+    loader's, asked now) names instead. A file adds nothing when there is none, it can't be read,
     or it is in the `project` or reached through a link into it (the models plugin does not read
-    it either: the model's code could have written it)."""
-    if passes(path, roots(project)):
-        return {}
-    try:
-        return key_variables(path.read_text(encoding="utf-8"))
-    except OSError, UnicodeDecodeError:
-        return {}
+    it either: the model's code could have written it). Layers that can't be read name none."""
+    named: tuple[Path, ...] = ()
+    with contextlib.suppress(OSError, ValueError):
+        named = _named_models_files(entries())
+    found: list[dict[str, tuple[str, ...]]] = []
+    for each in (*([path] if path else []), *named):
+        if passes(each, roots(project)):
+            continue
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            found.append(key_variables(each.read_text(encoding="utf-8")))
+    return _merged_keys(found)
+
+
+@runtime_checkable
+class _Entries(Protocol):
+    """What the `host` row needs of the `loader` value: the rows as the layers compose them now."""
+
+    def entries(self) -> Sequence[object]: ...
 
 
 def unreadable(states: Iterable[str]) -> tuple[str, ...]:
@@ -234,27 +276,35 @@ def code_directories(packages: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(str(path) for each in named for path in (each, each.resolve())))
 
 
-def _host_of(config: object) -> _Host:
-    """The `host` value a row's config says: its lists as the tuples `_Host` holds."""
+def _host_of(config: object, loader: _Entries) -> _Host:
+    """The `host` value a row's config says, its lists as the tuples `_Host` holds. Its key
+    variables are read each time they are asked for (`models_keys`): from the default models file
+    (the config's `models_file`) and each one a model row names then, so an endpoint or a setting
+    written mid-session counts at once. `models_file` is the file the model row read when this
+    row started."""
     given = configured(config, _Host, "host")
+    default = Path(given.models_file) if given.models_file else None
+    named: tuple[Path, ...] = ()
+    with contextlib.suppress(OSError, ValueError):
+        named = _named_models_files(loader.entries())
     return _Host(
         paths=tuple(given.paths),
         secrets=tuple(given.secrets),
         trusted=tuple(given.trusted),
         code=tuple(given.code),
         auto_memory=given.auto_memory,
-        key_envs={variable: tuple(names) for variable, names in given.key_envs.items()},
-        models_file=given.models_file,
+        models_file=str(named[0]) if named else given.models_file,
+        read_keys=partial(models_keys, default, Path.cwd(), loader.entries),
     )
 
 
-@component(provide=(HOST,))
+@component(inject=(LOADER,), provide=(HOST,))
 def host(ctx: Context, config: object) -> None:
     """Binds what the host is (the layer files `run()` was given, what no input may read
-    or write (the sessions' state), bh-02's own code, the auto memory directory), mounted
-    by `run()` as a row of its own, so a jail can keep an input from rewriting the program it
-    runs in."""
-    ctx.set(HOST, _host_of(config))
+    or write (the sessions' state), bh-02's own code, the auto memory directory, the variables
+    keys are read from), mounted by `run()` as a row of its own, so a jail can keep an input
+    from rewriting the program it runs in."""
+    ctx.set(HOST, _host_of(config, require(ctx[LOADER], _Entries, "host: loader")))
 
 
 @component(provide=(SESSION,))
@@ -538,7 +588,6 @@ async def run(
     trusted: Iterable[str] = (),
     code: Iterable[str] = (),
     auto_memory: str = "",
-    key_envs: Mapping[str, Sequence[str]] | None = None,
     models_file: str = "",
 ) -> None:
     """Boot, wait for the chat row's own work to end (CONTRACTS.md: `done`), then unwind.
@@ -590,7 +639,6 @@ async def run(
         "trusted": list(trusted),
         "code": list(code),
         "auto_memory": auto_memory,
-        "key_envs": {variable: list(names) for variable, names in (key_envs or {}).items()},
         "models_file": models_file,
     }
     last = [
