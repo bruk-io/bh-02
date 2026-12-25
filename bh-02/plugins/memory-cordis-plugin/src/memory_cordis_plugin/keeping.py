@@ -6,6 +6,9 @@ one line for it in MEMORY.md, the index. A call is refused, with what to fix, wh
 not a slug, its `type` is not one of the four kinds, its `description` is not one line or its
 `body` is empty. `directory.py` does the writing.
 
+A memory over Claude Code's recall cap, 200 lines or 4 KB, is not refused: it is saved whole, and
+the answer to the save warns of it (`over_cap`), so the model can split or shorten it.
+
 The index is partly the person's, so the tool keeps only its own lines: those that open with a
 link to a memory's file (`- [title](NAME.md): ...`). It replaces or removes the lines for the
 memory it is asked about, one per topic file, and leaves every other line as it is, to the byte.
@@ -22,6 +25,7 @@ __all__ = [
     "Read",
     "Save",
     "index_line",
+    "over_cap",
     "topic_file",
     "topic_text",
     "understood",
@@ -34,6 +38,8 @@ _KINDS = ("user", "feedback", "project", "reference")
 _ACTIONS = ("save", "read", "delete")
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _LONGEST = 64  # characters in a name: the file's name, and its line in the index
+_RECALL_LINES = 200  # what Claude Code's recall shows of a memory file, at most
+_RECALL_BYTES = 4 * 1024
 # `memory.md` and MEMORY.md are one file on a disk that ignores case (macOS's)
 _TAKEN = "memory"
 
@@ -151,6 +157,19 @@ def topic_file(name: str) -> str:
 def topic_text(save: Save) -> str:
     """The topic file of `save`: the frontmatter, then the body."""
     return f"---\nname: {save.name}\ndescription: {save.description}\ntype: {save.kind}\n---\n\n{save.body}\n"
+
+
+def over_cap(text: str) -> str | None:
+    """What the model is warned of when the topic file `text` is over the recall cap, 200 lines
+    or 4 KB (its frontmatter counted, since recall shows it too); None when it is within both."""
+    lines, size = len(text.splitlines()), len(text.encode())
+    if lines <= _RECALL_LINES and size <= _RECALL_BYTES:
+        return None
+    return (
+        f"warning: the memory is {lines} lines and {size} bytes, and recall shows only the first "
+        f"{_RECALL_LINES} lines or {_RECALL_BYTES // 1024} KB of one; it was saved whole, so split it "
+        "by topic or summarise it and save again"
+    )
 
 
 def index_line(save: Save) -> str:

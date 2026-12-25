@@ -3,6 +3,7 @@ server: what it asks, how it fails, that it does not block the event loop, and t
 never asks at all."""
 
 import asyncio
+import threading
 import time
 from dataclasses import dataclass
 from functools import partial
@@ -156,24 +157,27 @@ async def test_a_server_that_does_not_answer_in_time_is_said_at_the_deadline(tmp
 
 
 async def test_asking_a_slow_server_does_not_block_the_event_loop(tmp_path: Path) -> None:
-    """A TUI shares the loop: a ticker keeps ticking while `/model` waits for a server."""
-    ticks = 0
+    """A TUI shares the loop: a ticker keeps ticking while `/model` waits for a server, which
+    answers only once it has ticked: a call that blocked the loop would get no answer."""
+    ticks, answer = 0, threading.Event()
 
     async def tick() -> None:
         nonlocal ticks
         while True:
             await asyncio.sleep(0.01)
             ticks += 1
+            if ticks >= 25:
+                answer.set()
 
-    with StubServer(models=["m"], delay=0.6) as server:
-        catalog = _catalog(tmp_path, server.base_url)
+    with StubServer(models=["m"], answer=answer) as server:
+        catalog = _catalog(tmp_path, server.base_url, get=partial(httpx_get, deadline=30))
         ticker = asyncio.create_task(tick())
         try:
             await catalog.refresh()
         finally:
             ticker.cancel()
     assert _names(catalog) == ["local/m"]
-    assert ticks >= 25  # about 60 passes of the event loop in 0.6 s; a blocking call would leave a handful
+    assert ticks >= 25  # the loop ran while the server was waited for
 
 
 def _mock(handler: Any) -> Any:
