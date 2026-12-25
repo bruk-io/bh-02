@@ -132,10 +132,11 @@ class Runner:
 
     async def release(self) -> str:
         """`/release`: each owner stops its own process (`on_release`), then the mechanism lets
-        go of what it holds on the host; what each says, in that order. The runner is then
-        `released` until its next start."""
+        go of what it holds on the host; what the owners said, sorted (the order rows added their
+        stops in means nothing), then what the mechanism says. The runner is then `released`
+        until its next start."""
         self._released = True  # before anything waits: from here on, an owner that waits starts nothing
-        said = [await stop() for stop in tuple(self._releases)]
+        said = sorted([await stop() for stop in tuple(self._releases)])
         said.append(await self._mechanism.release())
         return " ".join(part for part in said if part)
 

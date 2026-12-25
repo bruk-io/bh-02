@@ -304,3 +304,18 @@ async def test_cleared_drops_the_conversation_from_the_screen_and_a_resume_start
         blocks = second.query_one(ChatView).blocks()
         assert blocks[:2] == [("note", "the conversation was cleared"), ("user", "› after")]
         assert all("old reply" not in text and "hello" not in text for _, text in blocks)
+
+
+async def test_a_table_streamed_a_character_at_a_time_past_a_piece_is_drawn_whole() -> None:
+    """Its rows cross the point a piece settles at: it stays one piece, so its columns line up."""
+    text = "intro\n" * 20 + "| name | n |\n|---|---|\n" + "| a | 1 |\n" * 10 + "| much longer | 2 |\n\nend"
+    app = BhApp()
+    async with app.run_test(size=_SIZE) as pilot:
+        chat_view = app.query_one(ChatView)
+        for character in text:
+            chat_view.event({"type": "text", "text": character})
+        await pilot.pause()
+        (stream,) = chat_view.query(Stream)
+        drawn = "\n".join(str(piece.content) for piece in stream.query(Static))
+        assert "a           │ 1" in drawn and "much longer │ 2" in drawn
+        assert "|" not in drawn

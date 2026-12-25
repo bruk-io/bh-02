@@ -1256,6 +1256,17 @@ async def test_an_entry_that_raises_is_left_out_and_compact_goes_on(tmp_path: Pa
     assert str(FileTranscript(str(path)).messages[0]["content"]).endswith("kept: a\nkept: b)")
 
 
+async def test_carried_lines_are_told_in_one_order_whichever_row_came_up_first(tmp_path: Path) -> None:
+    """`carried` is a broker, so what `/compact` tells of it must not say in what order rows
+    added to it (the paper's Definition 44)."""
+    path = _session(tmp_path)
+    model = Scripted([text("x holds 42."), stop("end_turn")])
+    await _compact(path, model, carried=[_says("kept: b"), _says("kept: a")])
+    ((sent, _),) = model.requests
+    assert str(sent[-1]["content"]).endswith("(bh-02, read just now:\nkept: a\nkept: b)")
+    assert str(FileTranscript(str(path)).messages[0]["content"]).endswith("kept: a\nkept: b)")
+
+
 async def test_nothing_carried_asks_and_seeds_as_before(tmp_path: Path) -> None:
     path = _session(tmp_path)
     for carried in ([], [_says("")], [_raises]):

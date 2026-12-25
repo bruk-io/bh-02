@@ -16,7 +16,15 @@ def tray(ctx: Context, config: object) -> None:
     whichever thread's event loop the runtime is on, but `TrayApp` wraps AppKit state that
     belongs to the main thread. The shell, the one thing that owns the main thread, calls
     the factory there, then `.run()`.
+
+    The app it builds outlives this row's episodes, so it is handed a read of `processes`,
+    not the value bound now: a reloaded registry is the one it lists.
     """
     settings = configured(config, TrayConfig, "warden-systray:tray")
-    processes = require(ctx[PROCESSES], Snapshot, "warden-systray:tray: processes")
-    ctx.set(TRAY, lambda: TrayApp(processes, settings))
+    require(ctx[PROCESSES], Snapshot, "warden-systray:tray: processes")
+
+    def bound_now() -> Snapshot | None:
+        current = ctx.get(PROCESSES)  # `get`, which answers after this episode has ended
+        return current if isinstance(current, Snapshot) else None
+
+    ctx.set(TRAY, lambda: TrayApp(bound_now, settings))

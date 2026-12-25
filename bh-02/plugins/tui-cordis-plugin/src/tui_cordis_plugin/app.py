@@ -25,6 +25,9 @@ While a reply runs or a command does, a line above the composer says for how lon
 redrawn by a timer that starts and stops with them): a reply is what streams (`ReplyStarted`,
 `ReplyEnded`), a command is a line the bridge says is being handled (`Handling`).
 
+When that line is done (a reply finished, a command answered) and the terminal has said it lost
+the focus, the app rings the terminal's bell.
+
 Questions (`output.confirm`) are shown one at a time, the rest queued: an interrupted reply
 withdraws its own (shown or queued), and Ctrl-C with one up answers no to every open question
 but a sub-agent's: the reply it stops withdraws its foreground child's, and a background
@@ -336,6 +339,10 @@ class BhApp(App[None]):
         this is how the app knows it is."""
         self._handling = message.busy
         self._follow_working()
+        # The bridge's word now, not the message's: a line kept for the next read is handed out
+        # as that read begins, so the bell waits for the last of them.
+        if not self.app_focus and not self.bridge.handling and not self.bridge.ended:
+            self.bell()
 
     def _follow_working(self) -> None:
         """The line that says for how long runs while a reply streams or a line is being handled

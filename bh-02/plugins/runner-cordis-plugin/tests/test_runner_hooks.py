@@ -78,6 +78,22 @@ async def test_release_asks_each_owner_to_stop_its_own_then_the_mechanism_and_sa
     assert said == "The Python process is stopped. Nothing holds /w/private.txt."
 
 
+async def test_what_the_owners_said_on_release_does_not_depend_on_which_added_its_stop_first() -> None:
+    """`on_release` is a broker's hook, so the answer is the same whichever row came up first."""
+
+    def owner(said: str) -> Any:
+        async def stop() -> str:
+            return said
+
+        return stop
+
+    runner = Runner(cast(Mechanism, _Mechanism([])))
+    runner.on_release(owner("b: stopped."))
+    runner.on_release(owner("a: stopped."))
+    said = await runner.release()
+    assert said == "a: stopped. b: stopped. Nothing holds /w/private.txt."
+
+
 async def test_a_start_ends_a_release_and_is_told_to_each_watcher() -> None:
     mechanism = _Mechanism([])
     runner = Runner(cast(Mechanism, mechanism))

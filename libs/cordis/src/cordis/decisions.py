@@ -48,6 +48,7 @@ from cordis.model import (
 )
 
 __all__ = [
+    "BindingTest",
     "Claim",
     "Frame",
     "Origin",
@@ -65,6 +66,7 @@ __all__ = [
     "plan_insert",
     "provided",
     "quiet",
+    "readers",
     "realm_test",
     "relied",
     "relied_coarse",
@@ -333,7 +335,27 @@ def provided(store: Store, uid: Uid, /) -> frozenset[Key[Any, Any]]:
     return frozenset(impl.key for impl in store.values() if impl.fiber.uid == uid)
 
 
-def binding_test(held: Mapping[Key[Any, Any], frozenset[Realm]], /) -> NotifyTest:
+@dataclass(frozen=True, slots=True)
+class BindingTest:
+    """Algorithm 3 Line 5's realm half, read at the realms some bindings occupy.
+
+    `held` is those realms per key. They are also what `readers` is asked about, which is why
+    this is a value rather than a closure.
+    """
+
+    held: Mapping[Key[Any, Any], frozenset[Realm]]
+
+    @property
+    def realms(self) -> frozenset[Realm]:
+        """Every realm a binding in `held` occupies."""
+        return frozenset[Realm]().union(*self.held.values())
+
+    def __call__(self, candidate: Candidate, key: Key[Any, Any], /) -> bool:
+        """Line 5's second conjunct, against the realms `key` is held at."""
+        return realm_of(candidate.realms, key) in self.held.get(key, frozenset())
+
+
+def binding_test(held: Mapping[Key[Any, Any], frozenset[Realm]], /) -> BindingTest:
     """**Algorithm 3 Line 5's realm half read at the provider's own bindings** (line 3293).
 
     The `NotifyTest` Algorithm 5 Lines 19 and 25 pass. `realm_test(fiber.ctx.realms(...))` is
@@ -352,12 +374,21 @@ def binding_test(held: Mapping[Key[Any, Any], frozenset[Realm]], /) -> NotifyTes
     `realm_test` stays what `Runtime.notify` builds when no test is passed; nothing here
     replaces it.
     """
+    return BindingTest(held)
 
-    def at_the_binding(candidate: Candidate, key: Key[Any, Any], /) -> bool:
-        """Line 5's second conjunct, against the realms this fiber provides the key at."""
-        return realm_of(candidate.realms, key) in held.get(key, frozenset())
 
-    return at_the_binding
+def readers(realms: AbstractSet[Realm], rows: Iterable[Candidate], /) -> frozenset[Uid]:
+    """The rows that resolve some declared key to one of `realms`, **whatever key changed there**.
+
+    Not a line of Algorithm 3, whose Line 5 asks for a changed key in `fiber.inject`.
+    Resolution does not ask that: two keys at one realm share one binding (Definition 24, paper
+    line 1082), so a declaration of one is satisfied by the other's. Notified by key alone,
+    such a row was never told the binding had arrived or gone, and sat ACTIVE on a withdrawn
+    value, or INACTIVE with its dependency bound, with the composition quiet (Theorem 80).
+    """
+    return frozenset(
+        row.uid for row in rows if any(realm_of(row.realms, key) in realms for key in row.inject)
+    )
 
 
 def plan_insert(
@@ -499,7 +530,7 @@ def decide_refresh(
 
 
 def decide_reload_exit(
-    *, target: Target | NoTarget, started_against: Target | NoTarget, raised: bool
+    *, target: Target | NoTarget, started_against: Target | NoTarget, raised: bool, stale: bool = False
 ) -> ReloadExit:
     """**Algorithm 5 Lines 17-23.**
 
@@ -507,8 +538,15 @@ def decide_reload_exit(
     whether the new target is ⊥ or a different set of providers" (paper line 3221). A raise
     forces `"chain_unload"` (§4.4 Failure: "a raise exits `Reloading` by the route of an
     aborting L-Divert whose premise on the target view is dropped").
+
+    **`stale` says the committed view no longer holds** (not a line of the printed algorithm):
+    some provider in it has left service, or has withdrawn the binding committed to. The target
+    alone cannot say so, being provider uids: a provider that withdrew and installed afresh
+    while this load ran leaves it as it was, and lines 3277-3279 name that round trip as how a
+    replacement propagates. Landing ACTIVE on the withdrawn value is a quiet state no load from
+    scratch reaches (Theorem 80).
     """
-    if raised:
+    if raised or stale:
         return "chain_unload"
     if target == started_against:
         return "active"

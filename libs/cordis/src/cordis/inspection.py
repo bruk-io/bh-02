@@ -229,18 +229,11 @@ class Inspection:
         them, which is what `calculus.quiet` is for (the oracle the tests cross-check this
         against, and the one route that does recompute).
 
-        **The two readings are not the same at every settled state, and §11.2 is where they
-        part company.** A fiber is refreshed by a notification for a key it *declares*
-        (Algorithm 3 Line 5's membership conjunct) while its declaration *resolves* by realm
-        (Definition 24), so a composition that puts two keys at one realm can install or
-        withdraw a binding that satisfies or breaks a declaration without ever notifying its
-        holder. At such a state no transition is in flight, the recorded target is stale — ⊥
-        where `target_n(γ)` is not, or non-⊥ where the provision has gone — and this answers
-        `True`. §11.2 records that divergence, declines to make notification follow the realm
-        (that is a change to Algorithm 3's printed premise and the owner's to take), and says
-        the guarantee is to be read narrowly: **the system does not notice that state, and
-        `quiet` does not either.** One `Runtime.refresh` on the fiber is what reconciles the two
-        readings; `calculus.quiet` recomputes and is therefore the reading that disagrees.
+        **The two readings can differ where a table is rewritten by hand.** A notification
+        reaches every row that resolves a declared key to the changed realm (`DESIGN.md` §12),
+        so a binding arriving or going is noticed. `Runtime.rewrite_context` notifies nobody:
+        until one `Runtime.refresh`, this answers from the recorded target and
+        `calculus.quiet`, which recomputes, disagrees.
         """
         rows = (
             Quiescence(

@@ -436,7 +436,8 @@ class Loader:
         `Runtime.settle`/`idle` after it. The retirements of phase 1 are awaited, because an
         O-Remove is what makes room for a later O-Insert. **Phase 1 retracts every entry that
         releases a claim, not only the removed ones** (§11.26): an entry the tree removes, moves
-        to another group, disables or repoints, and a reassignment that cannot be made in place.
+        to another group, disables or repoints, a reassignment that cannot be made in place, and
+        a group's child with a new `config` that nothing can take in place.
         A reassignment made in place releases in phase 2 and claims in the last (`_reconcile`),
         so this waits for its entry to have unloaded too.
 
@@ -644,22 +645,30 @@ class Loader:
 
     async def _apply_config(self, entry: Entry, config: Any, /) -> None:
         """`apply_config`, for a caller already holding the loader's lock."""
-        record = self._record_for(entry.id)
-        revised = dataclasses.replace(entry, config=config)
-        hook = record.component.update
+        if not self._update_in_place(entry.id, config):
+            await self._revise(dataclasses.replace(entry, config=config))
+
+    def _takes_config_in_place(self, record: _Record, /) -> bool:
+        """Whether the entry has an episode and a hook to hand a new payload to."""
         live = record.fiber.state is FiberState.ACTIVE
-        if live and hook is not None and record.cell is not None:
-            previous = record.cell.payload
-            record.cell.payload = config
-            try:
-                applied = hook(record.fiber.ctx, previous, config)
-            except BaseException:
-                record.cell.payload = previous  # or the retry is handed `old == new`
-                raise
-            if applied:
-                record.entry = dataclasses.replace(record.entry, config=config)
-                return
-        await self._revise(revised)
+        return live and record.component.update is not None and record.cell is not None
+
+    def _update_in_place(self, entry_id: str, config: Any, /) -> bool:
+        """Hand `config` to the entry's `update` hook: `True` where the hook applied it."""
+        record = self._record_for(entry_id)
+        hook, cell = record.component.update, record.cell
+        if not self._takes_config_in_place(record) or hook is None or cell is None:
+            return False
+        previous = cell.payload
+        cell.payload = config
+        try:
+            applied = hook(record.fiber.ctx, previous, config)
+        except BaseException:
+            cell.payload = previous  # or the retry is handed `old == new`
+            raise
+        if applied:
+            record.entry = dataclasses.replace(record.entry, config=config)
+        return applied
 
     async def disable(self, entry: Entry, /) -> None:
         """**§5.2.1's `disabled` change**, set: `fiber.retire()` and nothing else.
@@ -994,9 +1003,10 @@ class Loader:
     def _departing(self, places: Mapping[str, Mapping[str | None, Entry]], /) -> tuple[str, ...]:
         """The held ids whose fiber the new configuration has no use for, where it stands.
 
-        Removed, moved to another group (or to or from none), disabled, repointed, or a group's
-        child reassigned: each releases a claim that the round's creations may need, and a
-        group's `update` hook cannot wait for a release (§11.26). `places` is `_places` of the
+        Removed, moved to another group (or to or from none), disabled, repointed, a group's
+        child reassigned, or a group's child with a new `config` and no episode or hook to take
+        it: each releases a claim that the round's creations may need, and a group's `update`
+        hook cannot wait for a release (§11.26). `places` is `_places` of the
         new tree. A row the configuration did not put where it is - `include`'s own, which
         come from its file, or one a direct `enable` mounted - is left alone.
         """
@@ -1020,8 +1030,16 @@ class Loader:
             if (
                 entry is None
                 or entry.disabled
-                or (before is not None and before.url != entry.url)
-                or (before is not None and group_id is not None and before.isolate != entry.isolate)
+                or before is not None
+                and (
+                    before.url != entry.url
+                    or (group_id is not None and before.isolate != entry.isolate)
+                    or (
+                        group_id is not None
+                        and before.config != entry.config
+                        and not self._takes_config_in_place(record)
+                    )
+                )
             ):
                 departing.append(entry_id)
         return tuple(departing)
@@ -1569,39 +1587,51 @@ class Loader:
     def _reconcile_group(self, ctx: Context, old: tuple[Entry, ...], new: tuple[Entry, ...], /) -> bool:
         """`group`'s `update` hook: lines 3419-3422's keyed diff over child ids.
 
-        It applies the changes an `Update` hook *can* apply — a hook is synchronous, and
-        `ctx.use` and `apply_metadata` both are too — and answers `False` for the rest, which
-        sends the whole group through `revise`, §4.4 Configuration's composite and the
-        calculus's own answer for a revision.
+        It creates, removes and updates each child where the group stands, and answers `False`
+        for what a synchronous hook cannot do, which sends the whole group through `revise`.
 
-        **A removal is one of the rest, deliberately.** Retiring a child is synchronous, but
-        *removing* its row is not — O-Remove's premise is `θ_n = Inactive` and the unload is a
-        task — so a diff that removes one child and creates another at the same key would meet
-        the retired row's standing provision claim at the new child's O-Insert (Lemma 62(2)).
-        Rebuilding the group is the ordered route, and `apply`'s own phases are the same
-        ruling one level up.
+        **A child this group holds no fiber for needs no wait.** `apply`'s first phase has
+        already retracted every child that is removed, disabled, repointed, reassigned, or
+        given a `config` it cannot take in place (`_departing`), so what is left is to
+        instantiate the ones the new list still names. A child that does hold one is updated in
+        place: its `intercept`, and its `config` through its own `update` hook, which for a
+        nested group is this method again. The rest answer `False`: a removal or a
+        reassignment handed to `apply_config` directly, which retracted nothing, and a hook
+        that declines, as does a child that cannot be instantiated.
         """
-        changes = tuple(
-            change
-            for change in reconcile_children(old, new)
+        gained: list[Entry] = []
+        patched: list[tuple[Entry, tuple[Change, ...]]] = []
+        for change in reconcile_children(old, new):
             # A child disabled on both sides declares no fiber, so there is nothing to apply.
-            if not (change.old and change.new and change.old.disabled and change.new.disabled)
-        )
-        for change in changes:
+            if change.old and change.new and change.old.disabled and change.new.disabled:
+                continue
             record = self._records.get(change.id)
-            if change.kind == "remove":
+            if record is None or record.fiber.parent.fiber is not ctx.fiber:
+                if change.new is not None and not change.new.disabled:
+                    gained.append(change.new)
+                continue
+            # A "create" of a child already held was left by an update that raised part way.
+            if change.kind != "update" or change.new is None:
                 return False
-            if change.kind == "update" and (tuple(change.changes) != ("metadata",) or record is None):
+            if not {"metadata", "config"}.issuperset(change.changes):
                 return False
-            # Left by an update that raised part way: only a rebuild can take it from here.
-            if change.kind == "create" and record is not None and record.fiber.parent.fiber is ctx.fiber:
+            if "config" in change.changes and not self._takes_config_in_place(record):
                 return False
-        gained = tuple(change.new for change in changes if change.kind == "create" and change.new is not None)
-        self._graft(gained, ctx)  # index every gained component, then instantiate
-        for change in changes:
-            if change.kind == "update" and change.new is not None:
-                _isolate, intercepts = resolve_names(change.new, self._keys.get)
-                self.apply_metadata(change.new, intercepts)
+            patched.append((change.new, change.changes))
+        for entry, changes in patched:
+            if "config" in changes and not self._update_in_place(entry.id, entry.config):
+                return False
+        try:
+            self._graft(tuple(gained), ctx)  # index every gained component, then instantiate
+        except Exception:
+            # Raised from here it would leave the group recording the old list, with a child
+            # the round retracted gone for good: reverting the edit would be no change. The
+            # rebuild fails the group with it instead, as a load of the new list does.
+            return False
+        for entry, changes in patched:
+            if "metadata" in changes:
+                _isolate, intercepts = resolve_names(entry, self._keys.get)
+                self.apply_metadata(entry, intercepts)
         return True
 
 

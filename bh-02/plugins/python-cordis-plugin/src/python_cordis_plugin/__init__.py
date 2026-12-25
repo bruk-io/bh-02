@@ -5,7 +5,9 @@ composition's `runner`, and the `python(code)` tool, which runs an input in it, 
 from python_cordis_plugin.client import (
     Access,
     Calls,
+    HeldNames,
     Jailed,
+    Keeper,
     PythonProcess,
     PythonProcessConfig,
     Rule,
@@ -13,18 +15,21 @@ from python_cordis_plugin.client import (
     worker_argv,
 )
 from python_cordis_plugin.python import PYTHON, instructions_for, shown_call
-from python_cordis_plugin.wiring import tool
+from python_cordis_plugin.wiring import names, tool
 
 __all__ = [
     "PYTHON",
     "Access",
     "Calls",
+    "HeldNames",
     "Jailed",
+    "Keeper",
     "PythonProcess",
     "PythonProcessConfig",
     "Rule",
     "Runner",
     "instructions_for",
+    "names",
     "shown_call",
     "tool",
     "worker_argv",

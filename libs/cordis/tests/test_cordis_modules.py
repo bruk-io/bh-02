@@ -538,6 +538,34 @@ def test_plan_module_reload_skips_a_parent_that_is_not_loaded() -> None:
     assert plan.parents == frozendict()
 
 
+def test_plan_module_reload_leaves_a_declined_module_loaded() -> None:
+    """Algorithm 9 stops at `declined` (Line 4), so a declined submodule of an accepted package
+    is not evicted with it, nor is anything beneath it. A module accepted beneath a declined
+    package still is."""
+    loaded = frozenset({"pkg", "pkg.state", "pkg.state.deep", "pkg.other", "lib", "lib.new"})
+
+    plan = plan_module_reload(
+        frozenset({"pkg", "lib.new"}), (), loaded, declined=frozenset({"pkg.state", "lib"})
+    )
+
+    assert plan.evict == frozenset({"pkg", "pkg.other", "lib.new"})
+    assert plan.keep == frozenset({"pkg.state", "lib"})
+    assert plan.restart == frozenset()
+
+
+def test_a_changed_external_asks_for_a_restart_and_is_not_evicted() -> None:
+    """Paper lines 3491-3492: an external cannot be hot-replaced and triggers a full restart."""
+    _, imports = _imports({"native": frozenset()})
+    classification = classify_modules(frozenset({"native"}), frozenset({"native"}), imports)
+
+    plan = plan_module_reload(
+        classification.accepted, (), frozenset({"native"}), declined=classification.declined
+    )
+
+    assert plan.evict == frozenset()
+    assert plan.restart == frozenset({"native"})
+
+
 # --- the three phases together -------------------------------------------------------------
 
 
@@ -565,7 +593,7 @@ def test_phases_compose_and_every_stale_entry_is_evicted() -> None:
 
     classification = classify_modules(frozenset({"lib"}), frozenset({"vendor"}), imports)
     grown, stale = detect_stale((e_app, e_other), classification.accepted, classification.declined, imports)
-    plan = plan_module_reload(grown, stale, loaded)
+    plan = plan_module_reload(grown, stale, loaded, declined=classification.declined)
 
     assert classification == Classification(accepted=frozenset({"lib"}), declined=frozenset({"vendor"}))
     assert stale == (e_app,)

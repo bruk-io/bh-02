@@ -126,3 +126,4 @@ nav:
   - Contributing:
       - Working on the code: contributing/index.md
       - Building these docs: contributing/docs.md
+      - Baselines from real sessions: contributing/baselines.md
