@@ -16,6 +16,7 @@ from subagents_cordis_plugin import (
     AgentType,
     Asker,
     Labelled,
+    Progress,
     Report,
     agents_dir,
     background_flag,
@@ -27,6 +28,7 @@ from subagents_cordis_plugin import (
     report_of,
     timeout_seconds,
     unknown_type,
+    waited,
 )
 
 
@@ -289,6 +291,21 @@ def test_a_timeout_that_is_no_number_is_refused_saying_what_to_give(value: objec
     assert isinstance(said, str)
     assert said.startswith(f"error: agent_wait's `timeout` is {value!r}, not a number of seconds")
     assert "such as timeout=30" in said and "leave it out to wait until all" in said
+
+
+def test_agent_wait_words_each_agent_still_running_after_the_reports() -> None:
+    running = [
+        Progress("general-1", "calling python", steps=3, limit=30, seconds=12.4, tool="python"),
+        Progress("explore-1", "thinking", steps=0, limit=20, seconds=0.2),
+        Progress("general-2", "waiting to start"),
+    ]
+    assert waited([("general-3", "Report from agent general-3 (general)")], running, [], []) == (
+        "Report from agent general-3 (general)\n\n"
+        "Still running (agent_wait again for their reports):\n"
+        "- general-1: calling python; 3 of 30 model steps used; running 12 s; last tool python\n"
+        "- explore-1: thinking; 0 of 20 model steps used; running 0 s; last tool none yet\n"
+        "- general-2: waiting to start"
+    )
 
 
 _LOG = "/s/abc/agents/general-1/events.jsonl"

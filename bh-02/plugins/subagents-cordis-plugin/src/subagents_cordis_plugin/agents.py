@@ -26,6 +26,7 @@ import asyncio
 import collections
 import contextlib
 import dataclasses
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -35,6 +36,7 @@ from subagents_cordis_plugin.child import (
     ChildRow,
     Entry,
     Listed,
+    Progress,
     Steps,
     agents_dir,
     asked_why,
@@ -415,8 +417,13 @@ class _Live:
         place: PurePath | None,
         hand: Hand,
         changed: Callable[[], None],
+        limit: int,
     ) -> None:
         self.name, self.kind, self.background, self.place, self.hand = name, kind, background, place, hand
+        self.limit = limit  # its type's model steps
+        self.steps = Steps()  # how far its reply has come
+        self.since: float | None = None  # when it got its slot, on the row's clock
+        self.tool: str | None = None  # the last tool it called
         self._changed = changed
         self.doing = "waiting to start"
         self.child: _Child | None = None
@@ -424,6 +431,14 @@ class _Live:
 
     def seen(self, event: Json) -> None:
         self.doing = doing(event, self.doing)
+        self.steps = stepped(self.steps, event)
+        if event.get("type") == "tool_call":
+            self.tool = str(event.get("name", "?"))
+
+    def progress(self, now: float) -> Progress:
+        """How far it has come by `now`, for `agent_wait`."""
+        seconds = None if self.since is None else now - self.since
+        return Progress(self.name, self.doing, self.steps.ended, self.limit, seconds, self.tool)
 
     async def stop(self) -> None:
         """End it: its realm retired (its python program with it); one not yet mounted never is."""
@@ -444,8 +459,16 @@ class Agents:
     slots of the children running, and its background runs."""
 
     def __init__(
-        self, loader: Rows, mount: Mount, output: Output, types: Types, config: AgentsConfig
+        self,
+        loader: Rows,
+        mount: Mount,
+        output: Output,
+        types: Types,
+        config: AgentsConfig,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._clock = clock
         self._loader = loader
         self._mount = mount
         self._output = output
@@ -532,7 +555,7 @@ class Agents:
         except BaseException:  # re-raised: no child exists, so the start is not spent
             self._started -= 1
             raise
-        live = self._live[name] = _Live(name, kind.name, background, place, hand, self._changed)
+        live = self._live[name] = _Live(name, kind.name, background, place, hand, self._changed, kind.steps)
         self._places[name] = place
         self._changed()
         run = self._run(live, kind, str(input.get("prompt", "")), rows)
@@ -563,9 +586,15 @@ class Agents:
                     done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                     finished += sorted(runs[run] for run in done)
         reports = [(n, _outcome(n, self._background[n])) for n in finished]
-        running = [n for run, n in runs.items() if not run.done()]
+        running = [self._progress(n) for run, n in runs.items() if not run.done()]
         unknown = [n for n in dict.fromkeys(names) if n not in self._background]
         return {"content": waited(reports, running, unknown, list(self._background))}
+
+    def _progress(self, name: str) -> Progress:
+        """How far the background agent `name`, whose run has not ended, has come."""
+        live = self._live.get(name)
+        # gone from the live ones, its run still writing its log and its usage
+        return Progress(name, "finishing") if live is None else live.progress(self._clock())
 
     async def agent_send(self, input: Json) -> dict[str, Any]:
         """Leave `input["text"]` for the running child `input["name"]`, to read framed as from
@@ -663,6 +692,7 @@ class Agents:
         try:
             await log.write(started_record(name, kind.name, prompt, live.background))
             async with self._slot(name, kind.name):
+                live.since = self._clock()
                 if live.stopped:
                     return (report := ended(name, kind.name, "it was stopped before it started"))
                 live.doing = "starting"
@@ -802,11 +832,9 @@ async def _driven(
     if loop is None:
         stalled = child.stalled() or "its loop never came up"
         return ended(name, kind.name, f"its conversation did not start within {start:g} seconds: {stalled}")
-    steps = Steps()
 
     async def reply() -> bool:
         """The reply to its end; whether the step limit ended it."""
-        nonlocal steps
         message = prompt
         while True:
             stream = loop.reply(message)
@@ -815,8 +843,7 @@ async def _driven(
                     events.append(event)
                     await log.write(event)
                     live.seen(event)
-                    steps = stepped(steps, event)
-                    if limited(steps, event, kind.steps):
+                    if limited(live.steps, event, kind.steps):
                         return True
             finally:
                 aclose = getattr(stream, "aclose", None)
