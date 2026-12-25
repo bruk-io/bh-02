@@ -48,12 +48,12 @@ class Slow(Exception):
 
 
 class Echo:
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         yield {"type": "text", "text": message}
 
 
 class Angry:
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         raise Slow()
         yield
 
@@ -123,7 +123,7 @@ class OneMessage:
 
 
 class Upper:
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         yield {"type": "text", "text": message.upper()}
 
 

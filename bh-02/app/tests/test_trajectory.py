@@ -942,3 +942,15 @@ def test_the_whole_layout_of_a_session(tmp_path: Path) -> None:
             "      call python  no result recorded",
         ]
     )
+
+
+def test_a_message_is_shown_without_what_recall_told_with_it() -> None:
+    """The date, what changed and each preface are the loop's: the person's words alone are shown."""
+    recalled = "Recalled from memory: deploy-steps\n\ndeploy-steps:\n> run it\n\n> twice"
+    prefaces = [recalled, "another\n\nrow's"]
+    content = "\n\n".join(["(Today's date: 2026-10-17.)", *prefaces, "how do I deploy?"])
+    dated = user(content, "2026-10-18T03:47:12.345Z", today="2026-10-17", prefaces=prefaces)
+    later = user("\n\n".join([prefaces[0], "and again?"]), "2026-10-18T03:48:00.000Z", prefaces=[prefaces[0]])
+    answer = assistant("so", None)
+    (conversation,) = laid(file(jsonl(dated, answer, later, answer))).conversations
+    assert [reply.message for reply in conversation.replies] == ["how do I deploy?", "and again?"]

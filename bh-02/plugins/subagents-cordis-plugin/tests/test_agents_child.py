@@ -44,6 +44,7 @@ _PARENT = [
     _Entry("model", "models:model", {"state": "/s/abc/claude", "default": "opus"}),
     _Entry("python", "python:tool", disabled=True),
     _Entry("memory", "memory:files", {"root": "/p"}),
+    _Entry("prefaces", "agent:prefaces"),
     _Entry("chat", "chat:converse"),
 ]
 _KEPT = ("loop", "tools", "transcript", "model", "python")
@@ -250,6 +251,7 @@ def test_the_default_rows_give_a_child_the_guidance_and_never_auto_memory() -> N
     uses = [r.use for r in _guided(kept=kept)]
     assert "memory:files" in uses and "memory:on_touch" in uses and "commands:registry" in uses
     assert "memory:auto" not in uses
+    assert "agent:prefaces" in uses  # its loop's own, empty: nothing is told with its prompt or mail
 
 
 def test_a_child_never_gets_auto_memory_whatever_the_layer_names() -> None:

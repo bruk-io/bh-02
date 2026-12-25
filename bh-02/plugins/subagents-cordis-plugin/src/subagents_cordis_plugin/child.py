@@ -4,18 +4,17 @@ Pure: nothing here opens a file, starts a process or touches the runtime; `agent
 what these decide.
 
 A child's rows are the parent's own, as its loader mounted them (`loop`, `tools`, `transcript`,
-`model`, `system`, `asides`, `carried`, `access`, `executor`, `python`, and the project's guidance: `memory`
-and `on-touch`), each under an id prefixed `agents/NAME/`, so a model row a `--patch` replaced
-with a fake is the child's too. Of the tool rows a type may grant (the agents row's `tools`),
-only those its type grants. The agents row writes what is the child's own: its transcript in its
-own state directory, the model's Claude Code state beside it, and the model its type (or the
-call, once the person said yes) names. Rows of the sub-agents plugin join them inside the
-realm: `subagents:output`, the child's `output` (a labelled `confirm`, nothing else), and
-`subagents:child`, its type's section of the prompt and the hand its `loop` is passed to the
-agents row by; and, beside a memory row, a `commands:registry` of the child's own, since the
-sealed realm reads no `commands` from outside. Never the auto memory row: children writing one
-directory would race the parent.
-"""
+`model`, `system`, `asides`, `prefaces`, `carried`, `access`, `executor`, `python`, and the
+project's guidance: `memory` and `on-touch`), each under an id prefixed `agents/NAME/`, so a
+model row a `--patch` replaced with a fake is the child's too. Of the tool rows a type may grant
+(the agents row's `tools`), only those its type grants. The agents row writes what is the
+child's own: its transcript in its own state directory, the model's Claude Code state beside it,
+and the model its type (or the call, once the person said yes) names. Rows of the sub-agents
+plugin join them inside the realm: `subagents:output`, the child's `output` (a labelled
+`confirm`, nothing else), and `subagents:child`, its type's section of the prompt and the hand
+its `loop` is passed to the agents row by; and, beside a memory row, a `commands:registry` of
+the child's own, since the sealed realm reads no `commands` from outside. Never the auto memory
+row: children writing one directory would race the parent."""
 
 import contextlib
 import datetime

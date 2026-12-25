@@ -38,6 +38,9 @@ from agent_cordis_plugin import (
     stamp,
     transcript,
 )
+from agent_cordis_plugin import (
+    prefaces as composed_prefaces,
+)
 from agent_cordis_plugin.testing import noon, on
 from bh_02_keys import APPROVAL, EXECUTOR, LOOP, MODEL, OUTPUT, SYSTEM, TOOLS, TRANSCRIPT
 from cordis import Component, Context, Runtime, component
@@ -374,6 +377,7 @@ async def test_swapping_the_model_reloads_the_loop_and_keeps_the_transcript() ->
     rt = Runtime()
     rt.root.use(transcript)
     rt.root.use(asides)
+    rt.root.use(composed_prefaces)
     rt.root.use(executor)
     rt.root.use(loop)
     rt.root.use(shouting_and_system)
@@ -1665,6 +1669,170 @@ class _Never:
 
     def unasked(self, question: Json) -> bool:
         return False
+
+
+def _users(transcript: MemoryTranscript) -> list[Json]:
+    return [m for m in transcript.messages if m["role"] == "user"]
+
+
+def _notes(events: Sequence[Json]) -> list[str]:
+    return [str(e["text"]) for e in events if e["type"] == "note"]
+
+
+async def test_a_preface_goes_on_the_person_s_message_after_the_date_and_what_changed() -> None:
+    """Each function in `prefaces` is given what the person typed; what it says goes on the user
+    entry after the date and any change in the instructions and before the message, sorted, and is
+    kept alone in `prefaces`; the person sees its first line. With nothing said the entry has no
+    `prefaces`. `asides` is not asked about a message."""
+    given: list[Json] = []
+
+    def recalled(said: Json) -> str:
+        given.append(said)
+        return "Zebra preface.\nIts second line." if said["message"] == "typed words" else ""
+
+    prefaces: Hooks[Callable[[Json], str]] = Hooks()
+    for fn in (recalled, _saying("Apple preface."), _saying("")):
+        prefaces.add(fn)
+    asides: Hooks[Callable[[Json], str]] = Hooks()
+    asides.add(_saying("beside a result"))
+    where, transcript = _Where(), MemoryTranscript()
+    scripted = Scripted([text("one")], [text("two")])
+    model = LoopModel(
+        scripted,
+        as_tool(Shouting()),
+        transcript,
+        Confined(),
+        system=where,
+        asides=asides,
+        prefaces=prefaces,
+        clock=on("2026-10-07"),
+    )
+    [e async for e in model.reply("held output\n\ntyped words", typed="typed words")]
+    where.text_now = "in /b"
+    events = [e async for e in model.reply("typed words", typed="typed words")]
+    assert given == [{"message": "typed words"}, {"message": "typed words"}]
+    preface = "Zebra preface.\nIts second line."
+    first, second = _users(transcript)
+    assert first["content"] == "\n\n".join(
+        ["(Today's date: 2026-10-07.)", "Apple preface.", preface, "held output", "typed words"]
+    )
+    assert first["prefaces"] == second["prefaces"] == ["Apple preface.", preface]
+    assert second["content"] == "\n\n".join(
+        [changes("in /a", "in /b"), "Apple preface.", preface, "typed words"]
+    )
+    shown = [t for t in _notes(events) if t.startswith("told the model with your message: ")]
+    assert shown == [
+        "told the model with your message: Apple preface.",
+        "told the model with your message: Zebra preface.",
+    ]
+    assert "beside a result" not in str(transcript.messages)
+
+    silent: Hooks[Callable[[Json], str]] = Hooks()
+    silent.add(_saying("  \n"))
+    nothing = MemoryTranscript()
+    quiet = LoopModel(Scripted([text("ok")]), as_tool(Shouting()), nothing, Confined(), prefaces=silent)
+    [e async for e in quiet.reply("go", typed="go")]
+    assert "prefaces" not in _users(nothing)[0]
+
+
+async def test_a_preface_function_that_fails_is_told_in_one_line_and_the_reply_goes_on() -> None:
+    def broken(said: Json) -> str:
+        raise RuntimeError("no memory directory")
+
+    def wrong(said: Json) -> str:
+        return 3  # type: ignore[return-value]
+
+    prefaces: Hooks[Callable[[Json], str]] = Hooks()
+    for fn in (broken, wrong, _saying("still said")):
+        prefaces.add(fn)
+    transcript = MemoryTranscript()
+    model = LoopModel(Scripted([text("ok")]), as_tool(Shouting()), transcript, Confined(), prefaces=prefaces)
+    events = [e async for e in model.reply("go", typed="go")]
+    assert events[-1] == {"type": "stop", "reason": "answered"}
+    said = _users(transcript)[0]["prefaces"]
+    assert "still said" in said and len(said) == 3
+    failures = [s for s in said if s.startswith("(bh-02 could not make a preface with ")]
+    assert len(failures) == 2 and all("\n" not in f and "`prefaces`" in f for f in failures)
+    assert any("broken: no memory directory" in f for f in failures)
+    assert any("returned a int, not text" in f for f in failures)
+
+
+async def test_only_what_the_person_typed_asks_the_prefaces() -> None:
+    """A reply with no `typed` (a sub-agent's prompt and mail) asks nothing, and neither does the
+    loop's own nudge to the model about a step that didn't count."""
+    given: list[Json] = []
+
+    def recalled(said: Json) -> str:
+        given.append(said)
+        return "a preface"
+
+    prefaces: Hooks[Callable[[Json], str]] = Hooks()
+    prefaces.add(recalled)
+    transcript = MemoryTranscript()
+    scripted = Scripted([text("a prompt")], [stop("max_tokens")], [text("done")])
+    model = LoopModel(scripted, as_tool(Shouting()), transcript, Confined(), prefaces=prefaces)
+    [e async for e in model.reply("a parent's prompt")]
+    assert given == [] and "prefaces" not in _users(transcript)[0]
+    [e async for e in model.reply("go on", typed="go on")]
+    assert given == [{"message": "go on"}]  # once: the fed-back nudge asked none
+    nudge = next(m for m in _users(transcript) if m.get("feedback"))
+    assert "prefaces" not in nudge and "a preface" not in nudge["content"]
+
+
+async def test_a_reply_stopped_while_the_prefaces_are_made_keeps_none_and_what_changed_is_kept() -> None:
+    """Nothing counts as told that the model never got: the message is kept, answered as stopped,
+    with no preface. A change in the instructions, already recorded as told, rides on it."""
+    started = threading.Event()
+
+    def slow(said: Json) -> str:
+        started.set()
+        time.sleep(0.2)
+        return "never told"
+
+    prefaces: Hooks[Callable[[Json], str]] = Hooks()
+    prefaces.add(slow)
+    where, transcript = _Where(), MemoryTranscript()
+    model = LoopModel(
+        Scripted([text("one")]),
+        as_tool(Shouting()),
+        transcript,
+        Confined(),
+        system=where,
+        prefaces=prefaces,
+        clock=on("2026-10-07"),
+    )
+    await _collect(model, "first")
+    where.text_now = "in /b"
+
+    async def run() -> None:
+        async for _ in model.reply("second", typed="second"):
+            pass
+
+    task = asyncio.create_task(run())
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    kept = _users(transcript)[-1]
+    assert "prefaces" not in kept and "never told" not in kept["content"]
+    assert kept["content"] == f"{changes('in /a', 'in /b')}\n\nsecond"
+    assert transcript.messages[-1] == {"role": "assistant", "content": STOPPED}
+
+
+async def test_a_note_holds_all_of_five_names_of_64_characters() -> None:
+    """The person is shown the name of every memory recalled, with their message or a result."""
+    line = "Recalled from memory: " + ", ".join(letter * 64 for letter in "abcde")
+    prefaces: Hooks[Callable[[Json], str]] = Hooks()
+    prefaces.add(_saying(line + "\nthe rest"))
+    asides: Hooks[Callable[[Json], str]] = Hooks()
+    asides.add(_saying(line + "\nthe rest"))
+    scripted = Scripted([call("c1", "python", code="a")], [text("done")])
+    model = LoopModel(
+        scripted, as_tool(Shouting()), MemoryTranscript(), Confined(), asides=asides, prefaces=prefaces
+    )
+    notes = _notes([e async for e in model.reply("go", typed="go")])
+    assert f"told the model with your message: {line}" in notes
+    assert f"told the model with this result: {line}" in notes
 
 
 class _Time:

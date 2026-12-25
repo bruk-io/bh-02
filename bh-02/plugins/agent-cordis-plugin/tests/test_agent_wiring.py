@@ -17,6 +17,7 @@ from agent_cordis_plugin import (
     carried,
     executor,
     loop,
+    prefaces,
     transcript,
 )
 from bh_02_keys import (
@@ -27,6 +28,7 @@ from bh_02_keys import (
     LOOP,
     MODEL,
     OUTPUT,
+    PREFACES,
     SYSTEM,
     TOOLS,
     TRANSCRIPT,
@@ -85,6 +87,7 @@ async def test_loop_binds_a_model_over_what_it_was_given(brought_up: Any) -> Non
             APPROVAL: _Rule(),
             OUTPUT: _Person(),
             ASIDES: Hooks(),
+            PREFACES: Hooks(),
             EXECUTOR: OneAtATime(),
         },
     )
@@ -101,6 +104,15 @@ async def test_asides_binds_an_empty_broker(brought_up: Any) -> None:
     rt, _ = await brought_up(asides)
     broker = rt.root.get(ASIDES)
     assert isinstance(broker, Hooks) and list(broker) == []
+    await rt.shutdown()
+
+
+async def test_prefaces_binds_an_empty_broker_that_depends_on_nothing(brought_up: Any) -> None:
+    assert not resolve("agent:prefaces").inject
+    rt, _ = await brought_up(prefaces)
+    broker = rt.root.get(PREFACES)
+    assert isinstance(broker, Hooks) and list(broker) == []
+    assert rt.root.get(ASIDES) is None
     await rt.shutdown()
 
 

@@ -33,7 +33,7 @@ async def test_converse_shows_a_recoverable_failure_and_carries_on() -> None:
 
 async def test_a_failure_without_the_recoverable_shape_is_a_bug_and_propagates() -> None:
     class Broken:
-        async def reply(self, message: str) -> AsyncIterator[str]:
+        async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[str]:
             raise RuntimeError("no kind, no message")
             yield  # pragma: no cover
 
@@ -46,7 +46,7 @@ async def test_a_reply_abandoned_mid_stream_is_closed() -> None:
     closed: list[bool] = []
 
     class Model:
-        async def reply(self, message: str) -> AsyncIterator[str]:
+        async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[str]:
             try:
                 yield "a"
                 yield "b"
@@ -70,7 +70,7 @@ async def test_an_interrupt_stops_the_reply_says_so_and_the_session_carries_on()
         def __init__(self) -> None:
             self.closed = False
 
-        async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+        async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
             try:
                 yield {"type": "text", "text": "thinking about " + message}
                 await asyncio.Event().wait()  # a reply that never ends on its own
@@ -97,7 +97,7 @@ async def test_the_stop_notice_carries_the_notes_rows_have_for_it() -> None:
         def __init__(self) -> None:
             self.started = False
 
-        async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+        async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
             self.started = True
             await asyncio.Event().wait()
             yield {}  # pragma: no cover
@@ -216,7 +216,7 @@ async def test_what_a_command_holds_never_reaches_a_reply_already_running() -> N
             self.seen: list[str] = []
             self.go = asyncio.Event()
 
-        async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+        async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
             self.seen.append(message)
             await self.go.wait()
             yield {"type": "text", "text": "done"}
@@ -243,3 +243,12 @@ async def test_a_command_that_answers_with_events_has_them_shown_as_they_are() -
     await converse(echo, Typed("/clear", None), screen, Noted())
     assert screen.events == [{"type": "cleared"}, {"type": "note", "text": "cleared"}]
     assert echo.seen == []
+
+
+async def test_the_loop_is_told_what_the_person_typed_apart_from_what_commands_held() -> None:
+    """The message carries the `!` output held for the model; `typed` is the person's line alone,
+    and a command reaches no loop."""
+    echo, commands = Echo(), Noted()
+    await converse(echo, Typed("!make", "/rows", "why did it fail?", "thanks", None), Screen(), commands)
+    assert echo.seen == ["(the person ran make)\n\nwhy did it fail?", "thanks"]
+    assert echo.typed == ["why did it fail?", "thanks"]

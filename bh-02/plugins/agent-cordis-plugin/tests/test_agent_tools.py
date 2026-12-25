@@ -22,6 +22,7 @@ from agent_cordis_plugin import (
     called,
     executor,
     loop,
+    prefaces,
     shown,
     tools,
     transcript,
@@ -259,6 +260,7 @@ def _composition(
     rt.root.use(around)
     rt.root.use(transcript)
     rt.root.use(asides)
+    rt.root.use(prefaces)
     rt.root.use(executor)
     rt.root.use(tools)
     rt.root.use(loop, LoopConfig(requires=requires, wait=wait))
