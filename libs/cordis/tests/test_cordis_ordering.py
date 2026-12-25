@@ -34,6 +34,7 @@ from cordis import (
     Runtime,
     Target,
     component,
+    compose_effects,
 )
 from cordis.decisions import provided
 
@@ -600,27 +601,27 @@ class Stack:
         return pop
 
 
-def _sync_value(stack: Stack) -> Callable[[], Effect]:
-    return lambda: stack.push("armed")
+def _sync_value(stack: Stack, entry: str = "armed") -> Callable[[], Effect]:
+    return lambda: stack.push(entry)
 
 
-def _sync_iterator(stack: Stack) -> Callable[[], Effect]:
+def _sync_iterator(stack: Stack, entry: str = "armed") -> Callable[[], Effect]:
     def callback() -> Iterator[Inverse | None]:
-        yield stack.push("armed")
+        yield stack.push(entry)
 
     return callback
 
 
-def _async_iterator(stack: Stack) -> Callable[[], Effect]:
+def _async_iterator(stack: Stack, entry: str = "armed") -> Callable[[], Effect]:
     async def callback() -> AsyncIterator[Inverse | None]:
-        yield stack.push("armed")
+        yield stack.push(entry)
 
     return callback
 
 
-def _coroutine(stack: Stack) -> Callable[[], Effect]:
+def _coroutine(stack: Stack, entry: str = "armed") -> Callable[[], Effect]:
     async def callback() -> Inverse:
-        return stack.push("armed")
+        return stack.push(entry)
 
     return callback
 
@@ -686,6 +687,91 @@ async def test_a_binding_is_readable_as_soon_as_set_returns(runtime: Runtime) ->
     await quiesce(runtime)
 
     assert seen == ["db"]
+
+
+async def _lived(
+    runtime: Runtime, apply: Callable[[Any], AsyncIterator[Inverse | None]], stack: Stack, /
+) -> list[str]:
+    """Load `apply` as a component, read what it applied, retire it, and check the reverts."""
+
+    @component()
+    async def under_test(ctx: Any, _: None) -> AsyncIterator[Inverse | None]:
+        async for inverse in apply(ctx):
+            yield inverse
+
+    fiber = row(runtime.root.use(under_test))
+    await quiesce(runtime)
+    applied = list(stack.entries)
+    fiber.retire()
+    await quiesce(runtime)
+    assert stack.broken == [], "an inverse met a state its own application did not produce"
+    assert stack.entries == []
+    assert fiber.outcome is None
+    return applied
+
+
+async def test_two_effects_are_the_effect_of_their_composite(runtime: Runtime) -> None:
+    """**Theorem 13** through `ctx.effect`: `effect(g)` then `effect(f)` applies and reverts as
+    `effect(f ⋄ g)` does, each beside what the component does next."""
+
+    def separately(stack: Stack) -> Callable[[Any], AsyncIterator[Inverse | None]]:
+        async def apply(ctx: Any) -> AsyncIterator[Inverse | None]:
+            ctx.effect(_sync_value(stack, "g"))
+            ctx.effect(_sync_value(stack, "f"))
+            yield stack.push("inline")
+
+        return apply
+
+    def composed(stack: Stack) -> Callable[[Any], AsyncIterator[Inverse | None]]:
+        async def apply(ctx: Any) -> AsyncIterator[Inverse | None]:
+            ctx.effect(compose_effects(_sync_value(stack, "f"), _sync_value(stack, "g")))
+            yield stack.push("inline")
+
+        return apply
+
+    apart, together = Stack(), Stack()
+    assert await _lived(runtime, separately(apart), apart) == ["g", "f", "inline"]
+    assert await _lived(runtime, composed(together), together) == ["g", "f", "inline"]
+
+
+@pytest.mark.parametrize("shape", [_sync_value, _sync_iterator, _async_iterator, _coroutine])
+async def test_a_tracked_effect_does_what_the_untracked_one_does(
+    runtime: Runtime, shape: Callable[[Stack], Callable[[], Effect]]
+) -> None:
+    """**Theorem 14** through `ctx.effect`: tracking leaves the forward behaviour the effect's
+    own, at the call, and records its own inverse rather than a wrapping of it."""
+    stack = Stack()
+    seen: list[list[str]] = []
+
+    @component()
+    async def tracking(ctx: Any, _: None) -> None:
+        ctx.effect(shape(stack))
+        seen.append(list(stack.entries))
+
+    fiber = row(runtime.root.use(tracking))
+    await quiesce(runtime)
+    fiber.retire()
+    await quiesce(runtime)
+
+    assert seen == [["armed"]]
+    assert stack.broken == []
+    assert stack.entries == []
+
+
+async def test_a_run_of_effects_reverts_in_exact_reverse_order(runtime: Runtime) -> None:
+    """**Theorem 16** over a sequence: effects of every shape, with inline code between them,
+    each handed back the state its own application produced."""
+    stack = Stack()
+    shapes = (_sync_value, _sync_iterator, _async_iterator, _coroutine)
+
+    async def apply(ctx: Any) -> AsyncIterator[Inverse | None]:
+        for index, shape in enumerate(shapes):
+            ctx.effect(shape(stack, f"armed{index}"))
+            yield stack.push(f"inline{index}")
+
+    applied = await _lived(runtime, apply, stack)
+
+    assert applied == [name for i in range(len(shapes)) for name in (f"armed{i}", f"inline{i}")]
 
 
 # --- the dependents ------------------------------------------------------------------------

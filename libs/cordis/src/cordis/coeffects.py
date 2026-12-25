@@ -81,13 +81,10 @@ def apply_operation[V, X, B](
     paper line 1829). The in-place mutation line 3277 calls unobserved is a mutation of the
     bound *value*, which is visible through the shared record; a lift is not. So an X-9
     `ctx.perform` over a value its dependents read through `committed` owes them either an
-    `Impl`-level commit or a `notify`, and neither is decided here. **It also owes `installed_at`
-    a word** (§11): `Context.set`'s inverse finds what it installed by the `Impl`'s own identity,
-    so a lift applied to a live binding through an X-9 `ctx.perform` would leave that inverse
-    unable to find it and silently withdraw nothing. X-9 must commit the replacement *at* the
-    slot in a way the `set` that installed it can still follow — or hand the lift the install's
-    own record rather than a fresh one. Nothing in the port calls this function today (it has no
-    caller in `src/`, by design), so the obligation is X-9's and not a live hazard.
+    `Impl`-level commit or a `notify`, and neither is decided here. `Context.set`'s inverse does
+    follow the lift: the fresh record keeps its `Impl.install`, which is what `installed_at`
+    matches. Nothing in the port calls this function today (it has no caller in `src/`, by
+    design).
     """
     impl = store[realm]
     value, revert, outcome = op.act(arg, impl.value)
@@ -152,8 +149,8 @@ def plan_set[V](
 
 
 def installed_at(store: Store, installed: Impl[Any], /) -> Realm | None:
-    """**The slot one install occupies now**, by the `Impl`'s own identity, or `None` for an
-    install the store no longer holds anywhere (§11).
+    """**The slot one install occupies now**, by `Impl.install`, or `None` for an install the
+    store no longer holds anywhere (§11).
 
     OD-4(a) rules that `set`'s inverse withdraws "the realm captured at install" — Algorithm 2
     Line 6 reads `ρ(k)` once, inside the callback, and Line 10's `delete` closes over that one
@@ -173,10 +170,14 @@ def installed_at(store: Store, installed: Impl[Any], /) -> Realm | None:
     splice moved it", which is "remove what I installed" read at the install rather than at a
     realm symbol. It is **not** a `(provider, key)` search: a fiber may legally install one key
     at two realms through two derived contexts, so `(provider, key)` cannot tell those two
-    installs apart while the `Impl` can.
+    installs apart while `install` can.
+
+    It is the token and not the record, because `apply_operation` writes a fresh record at the
+    realm (`Impl` is frozen): matched by identity, `set`'s inverse found nothing after a lift
+    and left the binding behind (Theorem 16).
     """
     for realm, held in store.items():
-        if held is installed:
+        if held.install is installed.install:
             return realm
     return None
 

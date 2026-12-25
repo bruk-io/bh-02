@@ -51,9 +51,10 @@ from collections.abc import Coroutine, Iterable
 from collections.abc import Set as AbstractSet
 from typing import Any
 
-from cordis.coeffects import realm_of
+from cordis.coeffects import installed_at, realm_of
 from cordis.context import Context
 from cordis.decisions import (
+    BindingTest,
     Reliance,
     binding_test,
     candidates,
@@ -61,6 +62,7 @@ from cordis.decisions import (
     decide_reload_exit,
     decide_unload_exit,
     provided,
+    readers,
     realm_test,
     relied,
     resolve,
@@ -390,8 +392,11 @@ class Runtime:
         `test` is **constructed here when the caller passes none** —
         `decisions.realm_test(...)`, a closure over the *notifying* context's realm table,
         which is what Algorithm 3 Line 5 compares against and which no `NotifyTest` can see for
-        itself. Iterates the **whole** registry. Returns the fibers it refreshed "so that a
-        caller can wait for them" (paper line 3140) — it does **not** wait.
+        itself. With that default, or a `binding_test` passed in, a row that declares **any**
+        key resolving to one of the changed realms is refreshed too (`decisions.readers`); a
+        test of the caller's own selects alone. Iterates the **whole** registry. Returns the
+        fibers it refreshed "so that a caller can wait for them" (paper line 3140) — it does
+        **not** wait.
 
         The membership half of Line 5 is `decisions.candidates`' own, so a substituted `test`
         (Algorithm 7 Line 18's `affected`) replaces the realm test alone. No traversal order is
@@ -403,8 +408,15 @@ class Runtime:
         changed = frozenset(keys)
         if not changed:
             return frozenset()
-        decided = test if test is not None else realm_test(ctx.realms(changed))
-        chosen = candidates(changed, tuple(self._candidate(row) for row in self._rows.values()), decided)
+        moved: frozenset[Realm] = frozenset()  # the realms a reader under another key sees
+        if test is None:
+            origin = ctx.realms(changed)
+            test = realm_test(origin)
+            moved = frozenset(realm_of(origin, key) for key in changed)
+        elif isinstance(test, BindingTest):
+            moved = test.realms
+        rows = tuple(self._candidate(row) for row in self._rows.values())
+        chosen = candidates(changed, rows, test) | readers(moved, rows)
         refreshed = frozenset(self._rows[uid] for uid in chosen if uid in self._rows)
         for fiber in refreshed:
             self.refresh(fiber)
@@ -645,9 +657,14 @@ class Runtime:
                 restart = True
                 return
             fiber.committed = view  # Line 14 — committed BEFORE Line 15 runs, in one block
+
+            def left() -> bool:
+                """A provider in the committed view has taken L-Leave, notified or not."""
+                return any(impl.fiber.state is not FiberState.ACTIVE for impl in view.values())
+
             raised = await attempt(  # Line 15; Line 16 is a no-op (the one accumulator cell)
                 fiber.apply,
-                lambda: fiber.target == target and fiber.origin != "iteration",
+                lambda: fiber.target == target and fiber.origin != "iteration" and not left(),
                 fiber.dispose,
                 epoch=fiber.dispose.epoch,
             )
@@ -655,14 +672,15 @@ class Runtime:
             # §4.4: that raise leaves `Reloading` for `Unloading` too, whatever the target view
             # has done since, and ACTIVE would be a failed fiber no rule could deactivate.
             failed = raised is not None or fiber.origin == "iteration"
-            match decide_reload_exit(target=fiber.target, started_against=target, raised=failed):
+            stale = left() or any(installed_at(self._store, impl) is None for impl in view.values())
+            match decide_reload_exit(target=fiber.target, started_against=target, raised=failed, stale=stale):
                 case "active":
                     fiber.state = FiberState.ACTIVE  # Line 18
                     held = self._provided_realms(fiber)
                     # Line 19, with Line 5's realm test read at the realms this fiber's own
                     # bindings occupy rather than at the realms its context resolves (§10.1):
                     # a provision installed through `ctx.isolate(k, r).set(k, v)` sits at `r`,
-                    # and `realm_test(fiber.ctx.realms(...))` rejects exactly the dependents
+                    # and the realm test read at `fiber.ctx` rejects exactly the dependents
                     # that hold it — leaving them INACTIVE for ever with the composition quiet.
                     self.notify(fiber.ctx, frozenset(held), binding_test(held))
                     fiber.inertia = None  # Line 20 — AFTER the notify
@@ -797,6 +815,7 @@ class Runtime:
                 # Recorded and **fallen through to Line 26**, never jumped past it.
                 cancelled = cancelled if cancelled is not None else exc
             try:
+                fiber.dispose.disarm()  # paper line 3296: every effect halts at once
                 await unwind(fiber.dispose.chain)  # Line 26 — LIFO, sequential
             except asyncio.CancelledError as exc:
                 cancelled = cancelled if cancelled is not None else exc
@@ -1043,6 +1062,7 @@ class Runtime:
             await self._settle_within(grace)
         # The root's own unload, counted as a transition: `settle()` waits for it and for what
         # it notifies, and its failure reaches `idle()`.
+        self._marker.dispose.disarm()
         self.spawn_transition(unwind(self._marker.dispose.chain))
         try:
             await self._settle_within(grace)
