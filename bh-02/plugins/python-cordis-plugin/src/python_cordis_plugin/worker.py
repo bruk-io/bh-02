@@ -8,7 +8,9 @@ jail decides what it may touch.
 Wire: newline-delimited JSON. The host sends ``{"op": "hello"}`` once (a readiness probe
 connects and closes without a word, so the worker keeps accepting until one speaks), then
 ``{"op": "exec", "code", "ask"}`` per input, and the worker ends every input with
-``{"op": "done", "output", "error", "touched", "refused", "names", "unlisted"}``: `names` the
+``{"op": "done", "output", "stderr", "error", "touched", "refused", "names", "unlisted"}``:
+`output` what the input printed to stdout and `stderr` what it printed to stderr, both and the
+error cleaned (`_cleaned`) and capped (`_budgets`); `names` the
 namespace's public names as ``[[name, description], ...]`` in namespace order (`_listed`: a type, a
 size for the built-in containers and strings, a signature for a function or class, never a value
 and never anything of the model's code run), `unlisted` how many it left out for want of room;
@@ -52,8 +54,10 @@ import tempfile
 import threading
 import time
 import traceback
+from array import array
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from itertools import islice
+from itertools import groupby, islice
 from sys import _getframe, addaudithook, modules
 from types import BuiltinFunctionType, FrameType, FunctionType, MethodType, ModuleType
 from typing import Any
@@ -62,6 +66,10 @@ __all__ = ["input_traceback", "main", "split_last_expression"]
 
 _MAX_OUTPUT = 20_000
 _HEAD = 6_000  # of an output cut to `_MAX_OUTPUT`, how much is its start; the rest is its end
+_STDERR = 6_000  # what stderr is sure of when stdout wants the whole cap too
+_FOLD = 4  # the shortest run of identical lines told as one line and a count
+# CSI (colour, cursor), OSC (titles, links) ended by BEL or ST, and the two- and three-byte escapes
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[ -/]*[0-~])")
 _INPUT = "<input"  # how every input's file name starts: the third input is `<input 3>`
 # the project's files one input's `touched` names at most: a walk of a big tree stays one line
 _TOUCHED = 1_000
@@ -354,6 +362,44 @@ def _described(value: object) -> str:
     return str(type.__dict__["__name__"].__get__(kind))[:_KIND]
 
 
+def _told_signature(value: object) -> str | None:
+    """A startup file's function as it is told (the host's startup input calls this): `_signature`,
+    for anything callable. What `functools.cache` or `wraps` made is read by the function it
+    wraps; any other object that is called is not read."""
+    if isinstance(value, type) or type(value) in _CALLABLES:
+        return _signature(value)
+    wrapped = dict.get(object.__getattribute__(value, "__dict__"), "__wrapped__")
+    return _signature(wrapped) if type(wrapped) is FunctionType else None
+
+
+def _redrawn(line: str) -> str:
+    """A line redrawn with carriage returns as it ended up: what followed the last one that wrote."""
+    return next((part for part in reversed(line.split("\r")) if part), "")
+
+
+def _cleaned(text: str) -> str:
+    """`text` as the model is shown it: no ANSI escape codes, each carriage-return redraw its
+    last state, and a run of `_FOLD` or more identical lines (blank ones apart) one line and how
+    many more there were."""
+    lines = _ANSI.sub("", text).replace("\r\n", "\n").split("\n")
+    shown: list[str] = []
+    for line, run in groupby(map(_redrawn, lines)):
+        count = sum(1 for _ in run)
+        if count >= _FOLD and line.strip():
+            shown += [line, f"... [the line above, {count - 1:,} more times]"]
+        else:
+            shown += [line] * count
+    return "\n".join(shown)
+
+
+def _budgets(out: int, err: int) -> tuple[int, int]:
+    """How many characters of stdout and of stderr are shown, of `out` and `err` there are:
+    `_MAX_OUTPUT` between them, stderr sure of `_STDERR` and stdout of the rest, and either
+    given what the other leaves."""
+    stderr = min(err, max(_STDERR, _MAX_OUTPUT - out))
+    return _MAX_OUTPUT - stderr, stderr
+
+
 def _listed(namespace: Mapping[str, Any]) -> tuple[list[list[str]], int]:
     """The namespace's names for the host's `names` and how many were left out: in namespace
     order, `[name, description]` (`_described`), leaving out names with a leading underscore
@@ -480,6 +526,16 @@ class _Shown(reprlib.Repr):
             return self.repr_str(x, level)
         if kind is int:
             return self.repr_int(x, level)
+        if kind is array:
+            return self._repr_array(x)
+        if kind is deque:
+            if id(x) in self._open:
+                return "[...]"
+            self._open.add(id(x))
+            try:
+                return self._repr_deque(x, level)
+            finally:
+                self._open.discard(id(x))
         if kind not in (list, tuple, dict, set, frozenset):
             return self.repr_instance(x, level)
         if id(x) in self._open:
@@ -509,6 +565,27 @@ class _Shown(reprlib.Repr):
                 pieces.append(self.fillvalue)
             inside = ", ".join(pieces)
         return f"{{{inside}}}" if type(x) is set else f"frozenset({{{inside}}})"
+
+    def _repr_deque(self, x: deque[Any], level: int) -> str:
+        """A deque as `repr` writes it (`reprlib` leaves out `maxlen`), its items read one at a
+        time, so a large one is never written whole to be cut."""
+        pieces = [self.repr1(each, level - 1) for each in islice(x, self.maxlist)] if level > 0 else []
+        if len(x) > len(pieces):
+            pieces.append(self.fillvalue)
+        bound = "" if x.maxlen is None else f", maxlen={x.maxlen}"
+        return f"deque([{', '.join(pieces)}]{bound})"
+
+    def _repr_array(self, x: array[Any]) -> str:
+        """An array as `repr` writes it, only as much of it read as is shown."""
+        head = f"array({x.typecode!r}"
+        if not x:
+            return f"{head})"
+        if x.typecode in ("u", "w"):  # text: cut as a string is
+            return f"{head}, {self.repr_str(x[: self.maxstring + 1].tounicode(), 1)})"
+        pieces = [self.repr1(each, 0) for each in x[: self.maxlist]]
+        if len(x) > self.maxlist:
+            pieces.append(self.fillvalue)
+        return f"{head}, [{', '.join(pieces)}])"
 
     def repr_dict(self, x: dict[Any, Any], level: int) -> str:
         if not x:
@@ -626,7 +703,7 @@ class _Repl:
         )
 
     def _run(self, code: str) -> dict[str, Any]:
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         error: str | None = None
         self._inputs += 1
         name = f"{_INPUT} {self._inputs}>"
@@ -637,7 +714,7 @@ class _Repl:
         self._touched, self._answered, self._refused = {}, {}, []
         self.running = True
         try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 shown = self._own(*split_last_expression(code, name), name)
                 if shown is not None:
                     print(shown)
@@ -659,12 +736,18 @@ class _Repl:
         finally:
             self.running = False
             self._had.update(self._namespace)
-        output = self._capped(out.getvalue(), "")
+        printed, warned = out.getvalue(), err.getvalue()
+        shown, complained = _cleaned(printed), _cleaned(warned)
+        room, warning_room = _budgets(len(shown), len(complained))
+        kind = "-stderr" if shown.strip() and complained.strip() else ""  # both saved: two files
+        output = self._capped(printed, shown, "", room)
+        stderr = self._capped(warned, complained, kind, warning_room)
         names, unlisted = _listed(self._namespace)
         return {
             "op": "done",
             "output": output,
-            "error": error and self._capped(error, "-error"),
+            "stderr": stderr,
+            "error": error and self._capped(error, _cleaned(error), "-error", _MAX_OUTPUT),
             "touched": list(self._touched),
             "refused": list(self._refused),
             "names": names,
@@ -683,23 +766,25 @@ class _Repl:
         finally:
             self._hearing = False
 
-    def _capped(self, text: str, kind: str) -> str:
-        """At most `_MAX_OUTPUT` characters of `text`: the host reads one line per message, so
-        neither what an input printed nor its traceback may be unbounded. A longer one keeps its
-        start and its end (where a test run's summary and a traceback's error are), says how
-        much was cut, and is saved whole to a file the next input can read."""
-        if len(text) <= _MAX_OUTPUT:
+    def _capped(self, printed: str, text: str, kind: str, room: int) -> str:
+        """At most `room` characters of `text`, which is `printed` cleaned: the host reads one
+        line per message, so neither what an input printed nor its traceback may be unbounded. A
+        longer one keeps its start and its end (where a test run's summary and a traceback's error
+        are), says how much was cut, and `printed` is saved whole, as it was, to a file the next
+        input can read."""
+        if len(text) <= room:
             return text
         try:
             self._saved = self._saved or tempfile.mkdtemp(prefix="bh-02-inputs-")
             path = os.path.join(self._saved, f"input-{self._inputs}{kind}.txt")
-            with open(path, "w", encoding="utf-8") as whole:
-                whole.write(text)
+            with open(path, "w", encoding="utf-8", newline="") as whole:
+                whole.write(printed)
             where = f"; all of it is in {path}"
         except OSError:
             where = ""
-        cut = len(text) - _MAX_OUTPUT
-        return f"{text[:_HEAD]}\n... [{cut} characters cut here{where}] ...\n{text[-(_MAX_OUTPUT - _HEAD) :]}"
+        cut = len(text) - room
+        head = room * _HEAD // _MAX_OUTPUT
+        return f"{text[:head]}\n... [{cut} characters cut here{where}] ...\n{text[-(room - head) :]}"
 
 
 def _hook(heard: Callable[[tuple[Any, ...]], None]) -> Callable[[str, tuple[Any, ...]], None]:

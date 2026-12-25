@@ -4,12 +4,13 @@ The python tool: a persistent Python namespace in a process of its own (the Pyth
 started by whatever runner the composition names, and the `python(code)` tool, which runs an
 input in it: the python row registers it with `tools` (`agent:tools`, a broker), tells the model
 about it in the system prompt's `python` section, and registers the process's stop with the
-runner for `/release`. It binds no key. Whether an input runs unasked is the `approval` rule's
+runner for `/release`. The `python` row binds no key. Whether an input runs unasked is the `approval` rule's
 (`runner:approval`, the runner plugin's), and asking the person is the loop's.
 
 | Row | Binds | Consumes |
 |---|---|---|
-| `python:tool` | nothing: registers `python` with `tools` (`PYTHON`, its call the `PythonProcess`'s `call(input) -> {"content", "touched"}`, shown as its code, `shown_call`), adds the `system` section `python` (`instructions()`), and registers `stopped()` with the runner (`/release`); config: `root` (default `.`), `grace` (seconds an interrupted input gets), `startup` (the files a new Python process runs first, in order: default the person's `$XDG_CONFIG_HOME/bh-02/startup.py`, then the project's `.bh-02/startup.py`), `mypy_cache` (where mypy keeps its cache for the type check of those files: default `.bh-02/mypy_cache`, from `root`) | `runner` (`start`, and of the process it starts `report()`, `notice()`, `reads()` and `writes()`, the last where the person's startup file is not read on the host; `report()` before any; `on_release`: its stop), `approval` (`confined`), `tools` (`register`: `python`), `system` (`add`: `python`), `access` (`asking`, `refusal`: before an input opens a project file), `carried` (`add`: `carried()`, what `/compact` says of the namespace) |
+| `python:names` | `held-names` (`HeldNames`: `keep(names)`, `take()`): the names a `python` row held, kept as it leaves and taken by the next one | `transcript`, only so that a new conversation (`/clear`) starts with none |
+| `python:tool` | nothing: registers `python` with `tools` (`PYTHON`, its call the `PythonProcess`'s `call(input) -> {"content", "touched"}`, shown as its code, `shown_call`), adds the `system` section `python` (`instructions()`), and registers `stopped()` with the runner (`/release`); config: `root` (default `.`), `grace` (seconds an interrupted input gets), `startup` (the files a new Python process runs first, in order: default the person's `$XDG_CONFIG_HOME/bh-02/startup.py`, then the project's `.bh-02/startup.py`), `mypy_cache` (where mypy keeps its cache for the type check of those files: default `.bh-02/mypy_cache`, from `root`) | `runner` (`start`, and of the process it starts `report()`, `notice()`, `reads()` and `writes()`, the last where the person's startup file is not read on the host; `report()` before any; `on_release`: its stop), `approval` (`confined`), `tools` (`register`: `python`), `system` (`add`: `python`), `access` (`asking`, `refusal`: before an input opens a project file), `carried` (`add`: `carried()`, what `/compact` says of the namespace), `held-names` (read with `get`, not declared, so a composition without that row, a sub-agent's among them, runs the tool all the same) |
 
 `PythonProcess` (`client.py`) is the value the row enters (given `tools` too, the `Calls` it offers
 an input: `specs()`, `call(name, input)`): `call(input)`, `instructions()`, `run(code) -> str`, `confined` (the `approval` rule's), `report()`, `notice()` and `reads()` (its own start's:
@@ -30,7 +31,7 @@ programs with `subprocess.run(..., capture_output=True, text=True, timeout=...)`
 they print as data, since one not captured never reaches the input, no stdin, the person sees
 every input); and where its code runs, and under a jail that reads by allowlist (Linux) the
 trees it reads (`reads`, its start's `reads()`) and that nothing else, the home directory
-included, is there, and, confined, where it may write (`elsewhere`: the project, and what its
+included, can be read, and, confined, where it may write (`elsewhere`: the project, and what its
 start's `writes()` names outside it, the auto memory directory among them). `confined` is what
 the model is
 told (`instructions_for`) and whether the startup files run unasked, and it is the `approval`
@@ -42,10 +43,12 @@ one row's, is in the runner plugin's README.
 `worker.py` is the process: standard library only (the gate's `worker-stdlib-only`), run by
 path as `python -I worker.py SOCKET`, so nothing of the host crosses into a jail with it. Its
 one channel is the Unix socket: newline-delimited JSON (`hello`, then `exec` in and `done` out
-per input; a `done`'s output and error are capped at 20,000 characters each, so a line stays
-under the host's 1 MiB read limit: a longer one keeps its first 6,000 and last 14,000, since a
-test run's summary and an error's message come last, and is saved whole to a file in the
-Python process's temporary directory, which the cut names). Each input is compiled as `<input N>`, its
+per input; a `done` carries `output` (stdout), `stderr` and `error`). The two streams have
+20,000 characters between them and the error 20,000 of its own, so a line stays under the
+host's 1 MiB read limit. A longer one keeps its start and its end (the first 3 tenths and the
+last 7 of its budget: 6,000 and 14,000 of the whole), since a test run's summary and an error's
+message come last, and is saved whole, as printed, to a file in the Python process's temporary
+directory, which the cut names). Each input is compiled as `<input N>`, its
 source registered with `linecache`, so a traceback shows each frame's line and the input it is
 in, a function defined three inputs back included. A `NameError` for a name the namespace has
 never held says the REPL is new and what empties one, since that is the usual cause after a
@@ -56,7 +59,28 @@ namespace survives; with no input running, SIGINT is ignored. An input's last ex
 shown, its `repr` cut where it is large (`_Shown`, a `reprlib.Repr`: at most 100 items of a list,
 tuple or set, 50 of a dict, 4,000 characters of a string or of another object's own `repr`, 200
 digits of an int, 100 levels and 10,000 values in all, `...` where it left something out; a value
-within those reads exactly as `repr` gives it, sets and dicts in their own order), and `print` is the observation channel, never cut but by the output cap. An audit hook (`sys.addaudithook`) hears each
+within those reads exactly as `repr` gives it, sets and dicts in their own order), and `print` is the observation channel, never cut but by the output cap. A `deque` and an `array` are
+read an item at a time like a list (100 items), so a large one is never written whole to be cut.
+
+**Cleaned before the cap** (`_cleaned`, each of stdout, stderr and the error): ANSI escape codes
+are removed, a line redrawn with carriage returns (a progress bar) is its last state (what
+followed the last one that wrote anything), and four or more identical lines that are not blank
+are one line and `... [the line above, N more times]`. What this can lose: colour that was the
+only mark of a failure; the longer tail of a line that a shorter redraw only partly overwrote,
+and earlier states a redraw replaced, a lone carriage return in text you printed among them
+(`\r\n` is just a line end); escape codes you meant to look at (print `repr(text)` to see
+them); and, in a file or data you printed, how many identical lines there were, which the note
+states in place of the lines. The file a cut output is saved to is as printed, but an output
+short enough not to be cut is saved nowhere.
+
+**stderr apart from stdout.** When only one of them has text, the input reads as that text
+alone. When both have, it reads `stdout:`, its text, `stderr:`, its text, so how the two were
+interleaved is not told. stderr is sure of 6,000 of the 20,000 characters and stdout of
+14,000, and either is given what the other leaves; a cut one is saved to its own file
+(`input-N.txt`, `input-N-stderr.txt`). The transcript record's shape is unchanged: the result
+is one string, labels and all.
+
+An audit hook (`sys.addaudithook`) hears each
 file the input's own code opens with `open` or `pathlib` (an `open` event whose mode is a
 string), read or written, under the directory the Python process started in (the project root, where
 the jail starts it), and the `done` names them (`touched`, absolute, each once, at most 1,000,
@@ -123,9 +147,10 @@ compared (never a `repr`). An input that changes nothing adds nothing, and when 
 cut at 200 names no line is told, since a name past the cut would look removed. After a worker
 died or was stopped, the new one's first input is also told which names the dead one last held,
 apart from the startup files' (`(the earlier REPL's names are gone: hits, edit, config)`, same cap),
-once, in the same parenthesis as the aside that the REPL was started again, after it. A restart
-of the row (`/clear`, `/restart python`), a new
-session or a resume has no earlier listing and adds nothing. The python section of the system
+once, in the same parenthesis as the aside that the REPL was started again, after it. After a
+restart of the row (`/restart python`, or a new runner) the new row's first input is told the
+same, from `held-names` (the `python:names` row), where the old row put its names as it left. A
+new conversation (`/clear`), a new session or a resume has nothing earlier to tell. The python section of the system
 prompt has one sentence saying the line exists.
 
 Before the input's own Python opens one of those files, the same audit hook can ask bh-02 about
@@ -204,8 +229,10 @@ project's startup file is its to edit, and names the person's, which comes befor
 Which functions the model is told of is decision-0006's point 1, and the Python process decides it,
 where the objects are. Confined, a startup file's input prints, last and on a line of its own, one
 line of JSON (`client._startup_input`): `{"told": [[name, signature], ...]}`, each name with
-`str(inspect.signature(...))` (null when that fails: a builtin without a signature, a default
-whose `repr` raises), at most 640 characters of it. A name is told when it has no leading
+its signature as the namespace listing words one (`worker._told_signature`: a default is `=...`
+and annotations are left out, so no value's `repr` runs; what `functools.cache` or `wraps` made
+is read by the function it wraps; null when it can't be read), at most 640 characters of it.
+`help(name)` still shows the annotations. A name is told when it has no leading
 underscore and its value is a function, method or class that is `callable`, was not an object the
 namespace held before the file ran, and has the namespace's `__name__` as its `__module__`: a def,
 a class or a lambda the file's code made. An import is not one (its `__module__` is another
@@ -229,8 +256,8 @@ and the cut, not the separators). The first function that does not fit ends the 
 it and every function after it, in that file and in the files that run after it, is told by name
 only, so nothing is left out. The budget is threaded through the opening's loop as a value
 (`startup_ran(name, when, line, left)` returns the aside and what is left), not kept on
-`PythonProcess`. The first input is told `(PATH ran first: functions run_tests(path='.', *,
-quiet=True), changed(); by name only: more, other)`; a file that tells none, `PATH ran next: no
+`PythonProcess`. The first input is told `(PATH ran first: functions run_tests(path=..., *,
+quiet=...), changed(); by name only: more, other)`; a file that tells none, `PATH ran next: no
 public functions`. `help(name)` shows a function's docstring and `inspect.getsource(name)` its
 source, as for any function: both are pulled, and cost nothing until the model asks. `_keep` says
 all this once, in the `python` section, which stays fixed for a conversation (which functions are

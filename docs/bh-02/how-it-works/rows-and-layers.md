@@ -49,6 +49,9 @@ alone:
 - **`tools`**, the broker of the model's tools (each a standard spec and the function that runs a
   call, offered in name order), depends on nothing. A tool's row restarting (the python row's, on
   `/clear`) reloads neither the loop nor any other row.
+- **`held-names`** (`python:names`) is a row of its own over `transcript`: it outlives a
+  `/restart python`, so the new Python process is told which names the old one held, and a new
+  conversation (`/clear`) starts it empty.
 - **`models`** (`models:catalog`) is the models there are and which one the model row names, read
   fresh each time and depending on the loader alone. `/model` (the `switch` row) and
   the status bar read it, not `model`, so a switch reloads neither.

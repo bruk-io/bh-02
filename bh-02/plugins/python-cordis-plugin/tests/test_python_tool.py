@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from bh_02_keys import ACCESS, APPROVAL, CARRIED, RUNNER, SYSTEM, TOOLS
+from bh_02_keys import ACCESS, APPROVAL, CARRIED, RUNNER, SYSTEM, TOOLS, TRANSCRIPT
 from cordis import Context, Fiber, Runtime, component
 from python_cordis_plugin import (
     PYTHON,
@@ -26,6 +26,7 @@ from python_cordis_plugin import (
     PythonProcess,
     PythonProcessConfig,
     instructions_for,
+    names,
     shown_call,
     tool,
     worker_argv,
@@ -416,7 +417,7 @@ async def test_a_startup_file_tells_the_functions_and_classes_it_defines_and_not
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("run_tests()")
         assert first == (
-            "(.bh-02/startup.py ran first: functions run_tests(path='.', *, quiet=True), changed(), "
+            "(.bh-02/startup.py ran first: functions run_tests(path=..., *, quiet=...), changed(), "
             "Suite(root), square(x), Handler(). .bh-02/startup.py findings: "
             "run_tests example, no-untyped-def; changed example, no-untyped-def; "
             "Suite D101, example, no-untyped-def; "
@@ -592,7 +593,7 @@ def _private(x):
         first = await k.run("[bare(1), late(2), _private(3), run(4)]")
         listing, findings = first.splitlines()[0], first.splitlines()[1]
         assert listing.startswith(
-            "(.bh-02/startup.py ran first: functions run(cmd: str) -> str, Tests(), bare(x), late(x)"
+            "(.bh-02/startup.py ran first: functions run(cmd), Tests(), bare(x), late(x)"
         )
         assert findings == "[1, 2, 3, 4]"
         assert listing.endswith(
@@ -611,7 +612,7 @@ async def test_a_finding_stops_nothing_and_hides_nothing(tmp_path: Path) -> None
         first = await k.run("show(run(1)), WIDTH, TOOLS")
     assert first == (
         f"({person} ran first: functions show(x). {_bare(person, 'show')}. "
-        ".bh-02/startup.py ran next: functions run(cmd: str) -> str, Tests())\n('<1>', 80, 2)"
+        ".bh-02/startup.py ran next: functions run(cmd), Tests())\n('<1>', 80, 2)"
     )
 
 
@@ -624,7 +625,7 @@ async def test_a_file_with_no_findings_and_one_that_tells_nothing_add_nothing_to
         first = await k.run("WIDTH")
     assert first == (
         f"({person} ran first: no public functions. "
-        ".bh-02/startup.py ran next: functions run(cmd: str) -> str, Tests())\n80"
+        ".bh-02/startup.py ran next: functions run(cmd), Tests())\n80"
     )
 
 
@@ -748,16 +749,16 @@ async def test_the_first_function_that_does_not_fit_closes_the_budget_for_the_fi
 async def test_a_told_function_s_signature_is_cleaned_cut_or_dots_whatever_its_defaults_repr_does(
     tmp_path: Path,
 ) -> None:
-    """A default's repr can be anything and the file is model-written: raw control characters go,
-    a long one is cut at 160 characters, and one that raises, or a `__signature__` Python
-    rejects, is `name(...)`: the listing never fails the file."""
+    """A default is `=...` whatever its repr would do, a long signature is cut at 160 characters,
+    and one that can't be read is `name(...)`: the listing never fails the file. (What the host
+    strips from a signature is `signed`'s, tested in `test_python_listing.py`.)"""
+    long = ", ".join(f"argument{n}" for n in range(30))
     _project_s(
         tmp_path,
         "class _Raw:\n    def __repr__(self):\n        return '<\\x1b[31m\\nred>'\n\n"
-        "class _Long:\n    def __repr__(self):\n        return 'L' * 500\n\n"
         "class _Boom:\n    def __repr__(self):\n        raise RuntimeError('no repr')\n\n"
         "def colored(a=_Raw()): pass\n\n"
-        "def long(a=_Long()): pass\n\n"
+        f"def long({long}): pass\n\n"
         "def boom(a=_Boom()): pass\n\n"
         "def unreadable(): pass\n\n"
         "unreadable.__signature__ = 5\n",
@@ -766,8 +767,8 @@ async def test_a_told_function_s_signature_is_cleaned_cut_or_dots_whatever_its_d
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("1")
     assert first == (
-        "(.bh-02/startup.py ran first: functions colored(a=<[31mred>), "
-        f"long(a={'L' * 157}…, boom(...), unreadable(...). "
+        "(.bh-02/startup.py ran first: functions colored(a=...), "
+        f"long{f'({long})'[:160]}…, boom(a=...), unreadable(...). "
         f"{_bare('.bh-02/startup.py', 'colored', 'long', 'boom', 'unreadable', elsewhere=elsewhere)})\n1"
     ), first
 
@@ -2316,7 +2317,7 @@ async def test_a_startup_file_is_type_checked_strictly_and_the_aside_names_the_c
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("clean(1)")
     assert first == (
-        "(.bh-02/startup.py ran first: functions untyped(a, b), wrong(a: int) -> int, clean(a: int) -> int. "
+        "(.bh-02/startup.py ran first: functions untyped(a, b), wrong(a), clean(a). "
         ".bh-02/startup.py findings: untyped no-untyped-def; wrong operator; "
         "elsewhere in the file: import-not-found)\n1"
     )
@@ -2335,7 +2336,7 @@ async def test_an_import_the_repl_can_not_make_is_import_not_found_to_mypy_too(t
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("repr(helper_bh)")
     assert first == (
-        "(.bh-02/startup.py ran first: functions clean(a: int) -> int. "
+        "(.bh-02/startup.py ran first: functions clean(a). "
         ".bh-02/startup.py findings: elsewhere in the file: import-not-found)\n'None'"
     )
 
@@ -2357,7 +2358,7 @@ async def test_a_name_the_repl_provides_is_declared_with_a_bare_annotation_and_t
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path)), tools=offering) as k:
         first = await k.run("echo('hi')")
         assert first == (
-            "(.bh-02/startup.py ran first: functions echo(text: str) -> str)\n"
+            "(.bh-02/startup.py ran first: functions echo(text))\n"
             "(bh-02's other tools, run by bh-02 when you call one: tools.echo; help(tools.NAME) "
             "says what one takes)\n'echo: hi'"
         )
@@ -2514,3 +2515,115 @@ async def test_the_first_input_of_a_new_repl_names_the_names_the_dead_one_held()
 async def test_a_fresh_repl_has_no_earlier_names_to_tell() -> None:
     async with _process(Unjailed(), PythonProcessConfig()) as k:
         assert await k.run("x = 1") == "(namespace: + x (int))"
+
+
+async def test_both_streams_are_labelled_and_one_alone_reads_as_it_did() -> None:
+    async with _process(Unjailed(), PythonProcessConfig()) as k:
+        await k.run("import sys")
+        assert await k.run("print('out'); print('err', file=sys.stderr)") == "stdout:\nout\nstderr:\nerr"
+        assert await k.run("print('err', file=sys.stderr)") == "err"
+        assert await k.run("print('out')") == "out"
+        both = await k.run("x = 1; print('out'); print('err', file=sys.stderr)")
+        assert both == "(namespace: + x (int))\nstdout:\nout\nstderr:\nerr"
+
+
+async def test_a_startup_file_that_writes_to_stderr_is_still_listed(tmp_path: Path) -> None:
+    _project_s(tmp_path, "import sys\n\ndef sh(cmd):\n    return cmd\n\nprint('warned', file=sys.stderr)\n")
+    async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
+        first = await k.run("1")
+    assert ".bh-02/startup.py ran first: functions sh(cmd)." in first, first
+
+
+async def test_a_startup_file_s_defaults_are_told_as_dots_and_no_repr_of_them_runs(tmp_path: Path) -> None:
+    _project_s(
+        tmp_path,
+        "import functools\n\n"
+        "asked: list[int] = []\n\n"
+        "class _Loud:\n"
+        "    def __repr__(self) -> str:\n"
+        "        asked.append(1)\n"
+        "        return 'SECRET-REPR'\n\n"
+        "def edit(path, old=_Loud(), *, new: str = 'x'): pass\n\n"
+        "@functools.cache\n"
+        "def cached(a, b=_Loud()): pass\n",
+    )
+    async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
+        first = await k.run("len(asked)")
+    assert "functions edit(path, old=..., *, new=...), cached(a, b=...)." in first, first
+    assert "SECRET-REPR" not in first and first.endswith("\n0"), first
+
+
+async def _restarted(rt: Runtime, row: Fiber, brokers: _Brokers) -> Fiber:
+    """The python row retired and mounted again, as `/restart python` does."""
+    row.retire()
+    await row
+    await rt.settle()
+    fresh = rt.root.use(tool)
+    assert isinstance(fresh, Fiber)
+    await rt.settle()
+    return fresh
+
+
+async def test_a_restarted_python_row_s_first_input_names_the_names_the_old_one_held() -> None:
+    """`/restart python` builds a new row: the `held-names` row, which stays, carries the names over.
+    A new conversation (`/clear` restarts the transcript, and `held-names` with it) has none."""
+    runner = Runner(Unjailed())
+    brokers, carrying = _Brokers(), _Carrying()
+
+    @component(provide=(RUNNER, APPROVAL, TOOLS, SYSTEM, ACCESS, CARRIED))
+    def around(ctx: Context, config: None) -> None:
+        ctx.set(CARRIED, carrying)
+        ctx.set(RUNNER, runner)
+        ctx.set(APPROVAL, Approval(runner))
+        ctx.set(TOOLS, brokers)
+        ctx.set(SYSTEM, brokers)
+        ctx.set(ACCESS, brokers)
+
+    @component(provide=(TRANSCRIPT,))
+    def conversation(ctx: Context, config: None) -> None:
+        ctx.set(TRANSCRIPT, object())
+
+    async def said(code: str) -> str:
+        return str((await brokers.tools["python"][1]({"code": code}))["content"])
+
+    rt = Runtime()
+    rt.root.use(around)
+    talk = rt.root.use(conversation)
+    keeper = rt.root.use(names)
+    row = rt.root.use(tool)
+    assert isinstance(talk, Fiber) and isinstance(keeper, Fiber) and isinstance(row, Fiber)
+    await rt.settle()
+    await said("hits = [1]\nx = 2")
+    row = await _restarted(rt, row, brokers)
+    row = await _restarted(rt, row, brokers)  # twice with no input between: still told
+    first = await said("y = 3")
+    assert first.startswith(
+        "(the REPL was started again; what earlier inputs defined is gone. "
+        "the earlier REPL's names are gone: hits, x)\n"
+    ), first
+    assert await said("z = 4") == "(namespace: + z (int))"  # told once
+    talk.retire()  # `/clear`: the transcript and the python row restart together
+    row.retire()
+    await talk
+    await row
+    rt.remove(talk)
+    await rt.settle()
+    rt.root.use(conversation)
+    row = rt.root.use(tool)
+    await rt.settle()
+    assert await said("w = 1") == "(namespace: + w (int))"
+    await rt.shutdown()
+
+
+def test_the_section_says_to_reuse_what_the_repl_holds_and_is_no_longer() -> None:
+    """The lengths are what the section was before the rule (TASK-0173.03 AC2)."""
+    for confined, plain, full in ((True, 6797, 7540), (False, 5734, 6262)):
+        told = instructions_for(confined)
+        assert "Before you search, read or run something again, use what the REPL already holds" in told
+        assert len(told) <= plain
+        assert len(instructions_for(confined, theirs=("/h/startup.py",), reads=("/a",))) <= full
+
+
+def test_an_allowlist_says_nothing_else_can_be_read_not_that_nothing_else_exists() -> None:
+    told = instructions_for(True, reads=("/a",))
+    assert "Nothing else can be read in it" in told and "Nothing else exists" not in told
