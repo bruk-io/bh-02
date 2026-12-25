@@ -575,6 +575,21 @@ def test_a_gate_without_fix_runs_one_plain_check(
     assert checks == [_PLAIN]
 
 
+def test_a_removed_members_leftover_src_is_not_written_into_the_list(
+    arch_check: ModuleType, gate: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A removed member's `src/` stays on disk while its `__pycache__` does (git removes only what it
+    tracks), and the globs still match it: a directory with no .py file is not a src path."""
+    cache = gate / "members/gone/src/gone/__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "mod.cpython-315.pyc").write_bytes(b"")
+
+    assert _run(arch_check, gate, capfd) == (0, "")
+
+    assert arch_check.sync_src(gate) == ["members/a/src"]
+    assert "members/gone" not in (gate / "pyproject.toml").read_text()
+
+
 def test_the_src_list_is_written_through_a_temporary_file_renamed_over_the_old_one(
     arch_check: ModuleType, gate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
