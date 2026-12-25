@@ -38,7 +38,8 @@ their own:
   change to what they show reloads them instead of the app. What they show is never replaced by
   `/clear` or `/model`, so neither reloads the status bar.
 
-`/rows` shows each row and its state. [The app](../reference/app.md#the-compositions) has the
+`bh-02 graph` prints, without starting anything, each row, what it provides and injects, and what
+restarting it reloads ([command line](../reference/command-line.md#bh-02-graph)). `/rows` shows each row and its state. [The app](../reference/app.md#the-compositions) has the
 shipped rows and what each depends on.
 
 ## Why the shipped rows are cut where they are
