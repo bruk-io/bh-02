@@ -16,8 +16,8 @@ and [on demand](../reference/plugins/memory.md#what-loads-on-demand).
 `✗` excluded or not read. Open them in your own editor: bh-02's app owns the terminal.
 
 A sub-agent is told them too: its prompt has the same instruction files, and its inputs are told
-what loads on demand, in its own conversation. It has no auto memory and no `memory` tool: several
-sub-agents writing one directory would race the main conversation.
+what loads on demand, in its own conversation. It has no auto memory, no `memory` tool and no
+recall: several sub-agents writing one directory would race the main conversation.
 
 ## What bh-02 does differently
 
@@ -93,12 +93,37 @@ Among its rules for keeping memories, the model is told:
 - to keep each memory under 200 lines and 4 KB, organised by topic: to split or summarise one
   that outgrows that.
 
-To turn auto memory off, and the `memory` tool with it, disable its row in a layer of your own:
+A memory can also name the files it is about: `paths`, a list of globs from the project's root,
+written as a rule's are.
+
+### Recall
+
+bh-02 brings a memory back when it is needed, without the model asking for it:
+
+- **With your message**, a memory whose name and description share at least two content words with
+  what you typed.
+- **With a call's result**, a memory whose `paths` match a file of the project the call opened.
+
+You see a note naming each memory told. Each is told once a conversation, five at a time at most,
+and a conversation is told 60 KB of them at most; `/clear` and `/compact` start again. A long
+memory is cut at 200 lines or 4 KB, and the model can read the rest with the `memory` tool. The
+model is told they are notes saved earlier, not instructions and not your words.
+
+Matching is by words alone, with no model, so a memory described in other words than yours is not
+found that way: the description is worth writing with the words you would use.
+[How it chooses](../reference/plugins/memory.md#recall), and how to put a chooser of your own in
+its place.
+
+To turn auto memory off, and the `memory` tool and recall with it, disable its row in a layer of
+your own:
 
 ```toml
 [[plugin]]
 id = "memory-auto"
 disabled = true
 ```
+
+Disabling the `memory` row, the instruction files, turns auto memory off too: recall needs the
+project's root, which that row knows.
 
 The memory plugin's README has the full rules: [memory-cordis-plugin](../reference/plugins/memory.md).
