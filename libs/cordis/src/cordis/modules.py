@@ -41,6 +41,7 @@ __all__ = [
     "classify_modules",
     "dependencies",
     "detect_stale",
+    "evicts",
     "plan_module_reload",
 ]
 
@@ -66,12 +67,18 @@ class ReloadPlan:
     can `delattr` the submodule binding import left on the parent package; `swap` is the stale
     entries in entry order; `refresh_finder` is `True` only when a file appeared or vanished,
     which is the one case `importlib.invalidate_caches()` is needed for.
+
+    `keep` is the declined set, which stays loaded even beneath an evicted package. `restart`
+    is every changed module that is also an external: it cannot be hot-replaced, so whoever
+    drives the watcher restarts the process (paper lines 3491-3492). The plan evicts none.
     """
 
     evict: frozenset[str]
     parents: frozendict[str, str]
     swap: tuple[Entry, ...]
     refresh_finder: bool
+    keep: frozenset[str] = frozenset()
+    restart: frozenset[str] = frozenset()
 
 
 def classify_modules(
@@ -177,8 +184,31 @@ def detect_stale(
     return frozenset(grown), stale
 
 
+def evicts(name: str, accepted: frozenset[str], declined: frozenset[str], /) -> bool:
+    """Whether a reload evicts the module `name`.
+
+    The nearest of `name` and its dotted prefixes that either set holds decides: an accepted
+    package takes its submodules with it, a declined one (Algorithm 9 Line 4's boundary, the
+    externals among them) stays loaded, and declined wins where a name is in both. A dotted
+    prefix, never a bare `startswith`, which would sweep `pkgfoo` for an accepted `pkg`.
+    """
+    parts = name.split(".")
+    for depth in range(len(parts), 0, -1):
+        prefix = ".".join(parts[:depth])
+        if prefix in declined:
+            return False
+        if prefix in accepted:
+            return True
+    return False
+
+
 def plan_module_reload(
-    accepted: frozenset[str], stale: Sequence[Entry], loaded: AbstractSet[str], /
+    accepted: frozenset[str],
+    stale: Sequence[Entry],
+    loaded: AbstractSet[str],
+    /,
+    *,
+    declined: frozenset[str] = frozenset(),
 ) -> ReloadPlan:
     """Algorithm 10's decision half.
 
@@ -186,10 +216,11 @@ def plan_module_reload(
     `sys.modules` key set handed in as a value so the function stays pure), which parent
     attributes to clear, which entries to swap.
 
-    `evict` is every name in `loaded` that is itself accepted, or that sits beneath an
-    accepted name as a dotted submodule (`"pkg.sub"` beneath accepted `"pkg"`) — never a bare
-    `startswith`, which would also sweep `"pkgfoo"` for an accepted `"pkg"` — intersected with
-    `loaded` by construction, since there is nothing to delete that was never imported.
+    `evict` is every name in `loaded` that `evicts` takes: itself accepted, or beneath an
+    accepted name as a dotted submodule (`"pkg.sub"` beneath accepted `"pkg"`), and not
+    declined — intersected with `loaded` by construction, since there is nothing to delete that
+    was never imported. Pass `classify_modules`' `declined`: without it an external beneath a
+    changed package is executed again.
 
     `parents` maps each evicted dotted name to its parent module's name, read **only** when
     that parent is itself in `loaded`: with no parent object in `sys.modules`, there is no
@@ -212,20 +243,17 @@ def plan_module_reload(
     filesystem state needed to tell "renamed away" from "never touched" — so that half of the
     paper's trigger stays with whatever drives the watcher, outside Algorithms 8-10 (§1.12).
     """
-    evict: set[str] = set()
-    for name in loaded:
-        parts = name.split(".")
-        prefixes = {".".join(parts[: i + 1]) for i in range(len(parts))}
-        if prefixes & accepted:
-            evict.add(name)
+    evict = frozenset(name for name in loaded if evicts(name, accepted, declined))
     parents: dict[str, str] = {}
     for name in sorted(evict):  # sorted so `parents`' own key order is reproducible too
         parent, dot, _leaf = name.rpartition(".")
         if dot and parent in loaded:
             parents[name] = parent
     return ReloadPlan(
-        evict=frozenset(evict),
+        evict=evict,
         parents=frozendict(parents),
         swap=tuple(stale),
         refresh_finder=bool(accepted - loaded),
+        keep=declined,
+        restart=accepted & declined,
     )

@@ -25,7 +25,7 @@ module that lists them and both are fields of its own records:
 import asyncio
 from collections.abc import Callable, Coroutine, Iterable
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from typing import Any, Literal, Protocol
 
@@ -115,12 +115,17 @@ class Impl[V]:
     `relied` reads, and `impl.fiber.ctx` is what Algorithm 7 Line 7 dereferences for `δ_k`,
     with no registry round trip. `ctx` is the context the `set` was issued on, which may be a
     derived child of `fiber.ctx`.
+
+    `install` is which `set` made the record: a new atom for each, and carried over by
+    `dataclasses.replace`, so a binding an operation has lifted (eq. 31) or a splice has moved
+    is still the install it was, and one withdrawn and installed afresh is not.
     """
 
     key: Key[V, Any]
     value: V
     fiber: FiberLike
     ctx: ContextLike
+    install: object = field(default_factory=object, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,10 +246,10 @@ class ContextLike(Protocol):
         The one reader of a context's resolved realm table, and the reason it is on the
         protocol rather than private to `Context`: `Candidate.realms` and `Claim.realms` are
         both *another* row's resolved table (§1.2b), and `registry.notify` builds Algorithm 3
-        Line 5's test as `realm_test` over the **notifying** context's. Both reach a context
+        Line 5's test over the **notifying** context's. Both reach a context
         only as a `ContextLike`, and `under-exposed-access` forbids either reaching
         `Context._realms`, so without this member `registry` has no legal route to the table
-        Algorithm 3 Line 5 compares against and `decisions.realm_test` has nothing to close
+        Algorithm 3 Line 5 compares against and `decisions.binding_test` has nothing to close
         over.
 
         A key absent from the result is a key the chain isolates nowhere:

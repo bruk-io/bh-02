@@ -1161,3 +1161,70 @@ def test_restoring_the_caches_restores_a_re_exported_name(workspace: Path) -> No
 
     assert package.thing is bound
     assert sys.modules["hmr_probe_shadow.thing"] is submodule
+
+
+# -- a module Algorithm 8 declined, under a package the batch reloads ------------------------
+
+_APP = """
+    from cordis import Component
+    from hmr_probe_app import logic
+
+    IMPORTS = frozenset({"hmr_probe_app.logic"})
+
+
+    def apply(ctx, config):
+        config.append(("run", logic.VERSION, logic.state))
+
+
+    component = Component(apply=apply, inject=frozendict(), provide=frozenset(), name="app")
+"""
+
+_LOGIC = """
+    from hmr_probe_app import native, state
+
+    IMPORTS = frozenset({{"hmr_probe_app.native", "hmr_probe_app.state"}})
+    VERSION = {version!r}
+"""
+
+
+@pytest.mark.parametrize("edit", [_LOGIC.format(version="v2"), _BROKEN], ids=["applied", "rolled back"])
+async def test_a_reload_leaves_declined_and_external_submodules_loaded(workspace: Path, edit: str) -> None:
+    """The submodules Algorithm 8 declined keep their module objects, bound on the package as
+    before, whether the batch is applied or rolled back."""
+    (workspace / "hmr_probe_app").mkdir()
+    _write(workspace, "hmr_probe_app/__init__", _APP)
+    _write(workspace, "hmr_probe_app/logic", _LOGIC.format(version="v1"))
+    _write(workspace, "hmr_probe_app/state", "IMPORTS = frozenset()\n")
+    _write(workspace, "hmr_probe_app/native", "IMPORTS = frozenset()\n")
+    events: list[tuple[str, str, object]] = []
+    entry = Entry(id="app", url="hmr_probe_app", config=events)
+    booted = await boot(Tree(entries=(entry,), children=frozendict()), resolver=ModuleResolver())
+    await _settle(booted.runtime)
+    state = sys.modules["hmr_probe_app.state"]
+    native = sys.modules["hmr_probe_app.native"]
+
+    _write(workspace, "hmr_probe_app/logic", edit)
+    imports = ModuleResolver().imports
+    classified = classify_modules(
+        frozenset({"hmr_probe_app.logic"}), frozenset({"hmr_probe_app.native"}), imports
+    )
+    accepted, stale = detect_stale((entry,), classified.accepted, classified.declined, imports)
+    plan = plan_module_reload(accepted, stale, frozenset(sys.modules), declined=classified.declined)
+
+    async def reload() -> None:
+        async with asyncio.timeout(10):
+            await reload_modules(booted.runtime.root, plan, (entry,), booted.loader)
+
+    if edit == _BROKEN:
+        with pytest.raises(SyntaxError):
+            await reload()
+    else:
+        await reload()
+    await _settle(booted.runtime)
+
+    package = sys.modules["hmr_probe_app"]
+    assert sys.modules["hmr_probe_app.state"] is state and package.state is state
+    assert sys.modules["hmr_probe_app.native"] is native and package.native is native
+    assert events[-1] == ("run", "v1" if edit == _BROKEN else "v2", state)
+
+    await booted.runtime.shutdown()

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from cordis.effects import Accumulator, Callback, Dispose, Inverse, advance, read_callback, unwind
-from cordis.errors import EffectAbandoned, ReentrantDispose, StrayCancellation
+from cordis.errors import EffectAbandoned, RecoveryFailed, ReentrantDispose, StrayCancellation
 
 __all__ = ["DISPOSE_GRACE", "Dispose", "Guard", "Spawn", "arm", "attempt", "execute", "landing"]
 
@@ -259,6 +259,13 @@ def arm(
     **`episode` is the fiber's accumulator**, for an effect whose `accumulator` is not it: one
     registered by a step that was still in flight when the fiber began to leave (`landing`).
 
+    **An effect is disarmed by its own `dispose`** (Lines 13-14), once that coroutine runs, and by
+    `Accumulator.disarm` on `episode`'s cell, which a teardown calls before it applies anything
+    (paper line 3296). **A raise from a disarmed effect's step is not reported to `on_raise`**:
+    the disposal awaiting that step (Line 15) raises it, after the inverses have run. So a
+    step that fails while its fiber is being torn down fails the recovery, and only a raise from
+    an armed effect fails the fiber's iteration.
+
     **A step's own `CancelledError` is not a raise once the effect is disarmed, or `leaving`
     answers that its fiber is**: the disposal, or the teardown around it, cancelled what the
     step was waiting on (a newer inverse cancelling its task, say).
@@ -271,18 +278,27 @@ def arm(
     mine = Accumulator()  # this effect's own inverses: the sink `execute` writes into
     owner = accumulator if episode is None else episode
     step = _Step(owner, owner.epoch)
+    begun = owner.disarms
+    unreported: BaseException | None = None  # a raise for the disposal to deliver
     done: asyncio.Task[None] | None = None  # the shared completion record
     running: asyncio.Task[Any] | None = None  # the callback's task, known from its first line
 
+    def live() -> bool:
+        """The guard: neither this handle nor a teardown of its fiber has disarmed it."""
+        return armed and owner.disarms == begun
+
     async def run() -> BaseException | None:
-        nonlocal running
+        nonlocal running, unreported
         running = asyncio.current_task()
         _STEP.set(step)
-        raised = await attempt(callback, lambda: armed, mine)
-        if isinstance(raised, StrayCancellation) and (not armed or leaving()):
+        raised = await attempt(callback, live, mine)
+        if isinstance(raised, StrayCancellation) and (not live() or leaving()):
             return None  # the teardown's doing, so nothing failed and nothing is reported
         if raised is not None:
-            on_raise(raised)  # §4.4 Failure, AT THE RAISE and not at disposal
+            if live():
+                on_raise(raised)  # §4.4 Failure, AT THE RAISE and not at disposal
+            else:
+                unreported = raised
         return raised
 
     async def recover() -> None:
@@ -343,7 +359,12 @@ def arm(
             try:
                 # Line 16, iterative, LIFO, sequential. What the step registered after its
                 # fiber stopped taking inverses is newer than what it yielded.
-                await unwind(step.late.chain + mine.chain)
+                try:
+                    await unwind(step.late.chain + mine.chain)
+                except RecoveryFailed as exc:
+                    if unreported is not None:
+                        raise exc from unreported
+                    raise
             finally:
                 # §11: Line 16 has run, so this handle is `idΓ` from here on - `dispose` is
                 # at-most-once and a later caller awaits this same completed task - and the
@@ -360,6 +381,8 @@ def arm(
             raise cancellation
         if abandoned is not None:
             raise EffectAbandoned(label, abandoned, grace)
+        if unreported is not None:
+            raise unreported  # Line 15's "await task": the step failed with nobody else told
 
     async def dispose() -> None:
         nonlocal armed, done
