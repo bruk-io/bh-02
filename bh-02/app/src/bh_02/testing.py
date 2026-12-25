@@ -43,7 +43,7 @@ __all__ = [
 class _Echo:
     """Replies `echo:` and the message upper-cased, a word at a time (so it streams)."""
 
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         yield {"type": "text", "text": "echo:"}
         for word in message.upper().split():
             yield {"type": "text", "text": f" {word}"}
@@ -72,13 +72,15 @@ _CHANGED = "(End of what changed.)\n\n"  # how the loop's aside on changed instr
 
 def _words(message: Mapping[str, Any]) -> str:
     """What the person typed, from a user entry: its content without what `agent:loop` puts
-    first, the date on an entry that carries `today` and an aside that the model's instructions
-    changed (CONTRACTS.md: message)."""
+    first, the date on an entry that carries `today`, an aside that the model's instructions
+    changed and each of its `prefaces` (CONTRACTS.md: message)."""
     content = str(message.get("content") or "")
     content = content.partition("\n\n")[2] if message.get("today") else content
-    return (
-        content.partition(_CHANGED)[2] if content.startswith("(bh-02: ") and _CHANGED in content else content
-    )
+    if content.startswith("(bh-02: ") and _CHANGED in content:
+        content = content.partition(_CHANGED)[2]
+    for preface in message.get("prefaces") or ():
+        content = content.removeprefix(f"{preface}\n\n")
+    return content
 
 
 class _EchoModel:
@@ -245,7 +247,7 @@ class _Showcase:
     once (a burst: the reply never waits); `slow N` streams N lines paced like a model's,
     one every 50 ms, so a Ctrl-C can land mid-reply."""
 
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         words = message.split()
         count = int(words[1]) if len(words) == 2 and words[1].isdigit() else None
         if words[:1] == ["lines"] and count is not None:
@@ -286,7 +288,7 @@ class _Unprintable:
 class _Bomb:
     """Replies with one text event the ui fails to draw, so the app crashes mid-reply."""
 
-    async def reply(self, message: str) -> AsyncIterator[dict[str, Any]]:
+    async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, Any]]:
         yield {"type": "text", "text": _Unprintable()}
 
 

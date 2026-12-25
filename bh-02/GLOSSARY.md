@@ -143,9 +143,10 @@ and [cordis-helpers](../libs/cordis-helpers/README.md) add (layers, `lifecycle`,
 - **auto memory** (row `memory-auto`): `memory:auto`: memories the model keeps for itself across conversations (a `MEMORY.md` index and a file per memory), as Claude Code's auto memory, outside the repository; the model saves, reads and deletes them with the **memory tool** (`memory`), which runs in bh-02's own process, outside the jail ([Memory](../docs/bh-02/using/memory.md#auto-memory)).
 - **conversation** (row): `agent:conversation`: `/clear` and `/compact`, each a new conversation written over the transcript's file ([agent-cordis-plugin](plugins/agent-cordis-plugin/README.md)).
 - **asides** (row and key): `agent:asides`: a broker of functions rows add, each of which may add an aside to a call's result.
+- **prefaces** (row and key): `agent:prefaces`: a broker of functions rows add, each of which may add text the model is told with the message you typed (a **preface**), kept on the message's entry apart from your words.
 - **access** (row and key): `agent:access`: a broker of functions rows add that a tool asks before it opens a file, each answering go ahead or why not.
 - **carried** (row and key): `agent:carried`: a broker of functions rows add, each giving one line of what the row keeps across `/compact` (the python row: its namespace's names), told in the summary request and the new conversation's first message.
-- **executor** (row and key): `agent:executor`: where the loop reads the prompt and asks `asides`, in a thread off the app's event loop, one call at a time.
+- **executor** (row and key): `agent:executor`: where the loop reads the prompt and asks `asides` and `prefaces`, in a thread off the app's event loop, one call at a time.
 - **touched**: the files a call opened, as its tool answers (an input's: what its own Python code opened, `touched()`).
 - **on-touch** (row): `memory:on_touch`: memory that loads on demand (a subdirectory's CLAUDE.md, a rule whose `paths` match), told whole as an aside to the first input in a conversation that opens a file it covers.
 - **extension**: a plugin the model writes itself, `.bh-02/plugins/NAME.py` in the project, which bh-02 loads while it runs ([The model's extensions](../docs/bh-02/extending/extensions.md)).

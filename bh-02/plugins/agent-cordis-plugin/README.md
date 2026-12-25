@@ -2,16 +2,19 @@
 
 A harness-owned agent loop, the transcript it reads, `tools`, the tools it offers the model,
 `system`, the system prompt it sends, `asides`, what it tells the model beside a call's result,
+`prefaces`, what it tells the model with your message,
 `access`, what is asked before a file is read or written, `executor`, where it reads the prompt
-and asks `asides`, and `/compact`, which begins a new conversation from the model's summary.
+and asks `asides` and `prefaces`, and `/compact`, which begins a new conversation from the model's
+summary.
 
 | Row | Binds | Consumes |
 |---|---|---|
-| `agent:loop` | `loop`; config: `max_nudges` (default 2), `requires` (the tools a conversation can't begin without; the shipped layer: `["python"]`), `wait` (how long it waits for them, and for a tool restarting; 30 s) | `model` (`complete`, `tool_changes`, `settings`), `tools` (`specs`, `get`, `ready`, `serve`), `transcript` (`messages`, `append`; `flush`, if it has one), `system` (`text`), `approval` (`unasked`), `output` (`confirm`), `asides` (iterated), `executor` (`run`) |
+| `agent:loop` | `loop`; config: `max_nudges` (default 2), `requires` (the tools a conversation can't begin without; the shipped layer: `["python"]`), `wait` (how long it waits for them, and for a tool restarting; 30 s) | `model` (`complete`, `tool_changes`, `settings`), `tools` (`specs`, `get`, `ready`, `serve`), `transcript` (`messages`, `append`; `flush`, if it has one), `system` (`text`), `approval` (`unasked`), `output` (`confirm`), `asides` (iterated), `prefaces` (iterated), `executor` (`run`) |
 | `agent:tools` | `tools`: a `ToolBroker`, the tools rows register with `register(spec, run, *, runs, show)`, offered in name order | |
 | `agent:transcript` | `transcript`; config: `path` (a JSON-lines file, made 0600 and written off the event loop), in memory when unset | |
 | `agent:system` | `system`: the system prompt (`text()`: who the model is, the working directory and branch (its `.git/HEAD`, read from the root through no link), then the sections rows add, sorted by name); a broker, `add(name, section)`; config: `root` (default `.`) | |
 | `agent:asides` | `asides`: a `Hooks` (cordis-helpers) of functions rows add with `add(fn)` | |
+| `agent:prefaces` | `prefaces`: a `Hooks` of `({"message"}) -> str` functions rows add with `add(fn)`, what the model is told with a message you typed | |
 | `agent:carried` | `carried`: a `Hooks` of `() -> str` functions rows add with `add(fn)`, each one line of what the row keeps across `/compact` (the python row's: its namespace's names) | |
 | `agent:access` | `access`: an `Access`, the functions rows add with `before_read(fn)` and `before_write(fn)`, which a tool asks before it opens a file (`refusal(kind, path)`) | |
 | `agent:executor` | `executor`: a `OneAtATime`, which runs a call off the event loop once the one before it has ended | |
@@ -86,6 +89,18 @@ row of its own, depending on nothing, so neither the loop nor a row adding to it
 other; a row that adds to it (`memory:on_touch`) depends on `transcript`, so `/clear` starts it
 afresh and it tells a new conversation again; it reads its `messages` too, so a resumed one is
 not told again an aside a `tool` entry's `asides` hold (CONTRACTS.md: transcript).
+
+With a message you typed, the loop calls every function in `prefaces` with `{"message": ...}`,
+what you typed and nothing else (`reply(message, *, typed)`: `message` is what the model reads,
+which `!`'s output may be in front of; `typed` is your line alone, and only a non-empty one asks).
+What they return goes on the user entry, sorted, after the date and any change in the
+instructions and before the message, and the entry keeps it alone as `prefaces`, so what was
+told is read back without searching the text; you see a `note` for each, by its first line. One
+that fails says so in one line. A sub-agent's prompt and mail are not typed, and neither is the
+loop's own feedback to the model, so none of them asks. A reply stopped before the entry is
+appended keeps no preface (the message is kept and answered as stopped, with any change in the
+instructions it was about to tell). `prefaces` is a row of its own, depending on nothing, like
+`asides`, which keeps its own shape: it is told beside a call's result, never with your message.
 
 Each model step is classified by `stops.classify` (pure; the table is in its docstring): only
 `act` runs calls, only `answered` ends the reply, and a

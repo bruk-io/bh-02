@@ -63,6 +63,7 @@ doesn't have gets).
 | `models` | `models:catalog` | |
 | `transcript` | `agent:transcript` | `path` (the session's `transcript.jsonl`) |
 | `asides` | `agent:asides` | |
+| `prefaces` | `agent:prefaces` | |
 | `carried` | `agent:carried` | |
 | `access` | `agent:access` | |
 | `executor` | `agent:executor` | |
@@ -126,11 +127,12 @@ models:switch           registers /model                   depends on Commands, 
 agent:transcript        binds Transcript                   depends on nothing
 agent:system            binds System                       depends on nothing (its config)
 agent:asides            binds Asides                       depends on nothing
+agent:prefaces          binds Prefaces                     depends on nothing
 agent:carried           binds Carried                      depends on nothing
 agent:access            binds Access                       depends on nothing
 agent:executor          binds Executor                     depends on nothing
 agent:tools             binds Tools                        depends on nothing
-agent:loop              binds Loop                         depends on Model, Tools, Transcript, System, Approval, Output, Asides, Executor
+agent:loop              binds Loop                         depends on Model, Tools, Transcript, System, Approval, Output, Asides, Prefaces, Executor
 agent:conversation      registers /clear, /compact         depends on Model, Tools, Carried, Loader, Commands, Output, Jobs (the transcript row's file, not Transcript)
 memory:files            binds Memory, registers /memory    depends on System, Commands, Host
 memory:on_touch         adds memory loaded on demand       depends on Memory, Asides, Transcript, Access
@@ -152,7 +154,7 @@ subagents:parent        binds Asker, Roster, registers agent tools depends on To
 
 A sub-agent (`agent`, the agents row) is not a row of these layers: each call mounts one child
 under the agents row, a sealed cordis realm (`ctx.seal`) whose own loader runs copies of `loop`, `tools`,
-`transcript`, `model`, `system`, `asides`, `carried`, `access`, `memory`, `on-touch`, `executor` and `python` as the
+`transcript`, `model`, `system`, `asides`, `prefaces`, `carried`, `access`, `memory`, `on-touch`, `executor` and `python` as the
 parent's loader mounted them, each under `agents/NAME/` (its transcript in the session's
 `agents/NAME/`), plus a `commands:registry` of its own (for `memory`), `subagents:output` (its `output`: a
 `confirm` over `asker`, labelled) and `subagents:child` (its type's section of the prompt); never
@@ -234,7 +236,7 @@ has its rows' config and the keys' methods each one uses.
 
 | Package | Binds / registers | Consumes |
 |---|---|---|
-| [`agent-cordis-plugin`](../plugins/agent-cordis-plugin/README.md) | `loop`, `tools`, `transcript`, `system`, `asides`, `carried`, `access`, `executor`; `/clear` and `/compact` (`agent:conversation`) | `model`, `tools`, `transcript`, `system`, `approval`, `output`, `asides`, `carried`, `executor`, `loader`, `commands`, `jobs` |
+| [`agent-cordis-plugin`](../plugins/agent-cordis-plugin/README.md) | `loop`, `tools`, `transcript`, `system`, `asides`, `prefaces`, `carried`, `access`, `executor`; `/clear` and `/compact` (`agent:conversation`) | `model`, `tools`, `transcript`, `system`, `approval`, `output`, `asides`, `carried`, `executor`, `loader`, `commands`, `jobs` |
 | [`subagents-cordis-plugin`](../plugins/subagents-cordis-plugin/README.md) | `asker`, the `agent`, `agent_wait`, `agent_send` and `agent_stop` tools and `/agents` (`subagents:parent`); inside a child's realm, its `output` (`subagents:output`) and its type's section (`subagents:child`) | `tools`, `system`, `output`, `loader`, `host`, `commands`, `model`; in a child, `asker`, `loop`, `system` |
 | [`chat-cordis-plugin`](../plugins/chat-cordis-plugin/README.md) | `done` (`chat:converse`, the chat itself) | `loop`, `input`, `output`, `commands`, `jobs` |
 | [`commands-cordis-plugin`](../plugins/commands-cordis-plugin/README.md) | `commands` (the broker), `jobs`; `/rows`, `/explain`, `/restart` (`commands:operator`); the `!` prefix (`commands:shell_command`) | `output`, `commands`, `loader`, `jobs` |
