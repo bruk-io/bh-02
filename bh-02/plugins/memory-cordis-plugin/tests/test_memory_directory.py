@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from memory_cordis_plugin import AutoMemory, call, frontmatter, keep, understood
+from memory_cordis_plugin import AutoMemory, Save, call, frontmatter, keep, topic_text, understood
 
 _DIRECTORY_SAVE: dict[str, Any] = {
     "action": "save",
@@ -283,3 +283,35 @@ def test_two_saves_started_at_once_from_two_processes_both_keep_their_line(
         index = (memory / "MEMORY.md").read_text()
         for name in names:
             assert f"({name}.md)" in index, f"round {round_}: {name!r}'s line is missing: {index!r}"
+
+
+def _body_for(lines: int = 1, size: int = 0) -> str:
+    """A body that makes the saved topic file `lines` lines past its frontmatter and blank line,
+    or `size` bytes long in all."""
+    if size:
+        empty = topic_text(Save("prefers-tabs", "feedback", "Tabs, not spaces", ""))
+        return "x" * (size - len(empty.encode()))
+    return "\n".join(["x"] * lines)
+
+
+@pytest.mark.parametrize("body", [_body_for(lines=194), _body_for(size=4096)], ids=["lines", "bytes"])
+def test_a_memory_at_the_recall_cap_is_saved_without_a_warning(memory: Path, body: str) -> None:
+    said = _save(memory, body=body)
+    assert said.startswith("saved") and "warning" not in said
+
+
+@pytest.mark.parametrize(
+    ("body", "measured"),
+    [(_body_for(lines=195), "201 lines"), (_body_for(size=4097), "4097 bytes"), ("é" * 2100, "bytes")],
+    ids=["lines", "bytes", "bytes-not-characters"],
+)
+def test_a_memory_over_the_recall_cap_is_saved_whole_with_a_warning(
+    memory: Path, body: str, measured: str
+) -> None:
+    said = _save(memory, body=body)
+    assert said.startswith("saved the memory 'prefers-tabs'")
+    assert "warning: " in said and measured in said and "200 lines or 4 KB" in said
+    assert frontmatter((memory / "prefers-tabs.md").read_text())[1].strip() == body  # nothing cut
+    assert (memory / "MEMORY.md").read_text() == _LINE
+    again = _save(memory, body=body)
+    assert again.startswith("updated") and "warning: " in again
