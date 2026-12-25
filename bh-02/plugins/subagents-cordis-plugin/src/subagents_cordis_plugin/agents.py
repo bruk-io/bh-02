@@ -179,17 +179,21 @@ def section(types: Sequence[str]) -> str:
 
 @runtime_checkable
 class Confirm(Protocol):
-    """What the asker needs of the parent's `output` (CONTRACTS.md: output): the person's yes or no."""
+    """What the asker needs of the parent's `output` (CONTRACTS.md: output): the yes or no, and
+    why a no is a no (`why_no`)."""
 
     async def confirm(self, question: Json) -> bool: ...
+    def why_no(self) -> str: ...
 
 
 @runtime_checkable
 class Output(Protocol):
-    """What the agents row needs of the parent's `output` (CONTRACTS.md: output): the person's
-    yes or no, and a few events shown (a note, a child's usage, which joins the session's totals)."""
+    """What the agents row needs of the parent's `output` (CONTRACTS.md: output): the yes or no
+    and why a no is a no, and a few events shown (a note, a child's usage, which joins the
+    session's totals)."""
 
     async def confirm(self, question: Json) -> bool: ...
+    def why_no(self) -> str: ...
     async def show(self, events: AsyncIterator[Json]) -> None: ...
 
 
@@ -238,11 +242,15 @@ class Asker:
     async def confirm(self, question: Json) -> bool:
         return labelled(question) and await self.output.confirm(question)
 
+    def why_no(self) -> str:
+        return self.output.why_no()
+
 
 @dataclass(frozen=True, slots=True)
 class Labelled:
     """A child's `output`: its loop's `confirm`, labelled with the agent's name and type, through
-    `asker`. Nothing else of the parent's output: no `show`, no `notice`."""
+    `asker`, and the parent's `why_no`. Nothing else of the parent's output: no `show`, no
+    `notice`."""
 
     asker: Confirm
     name: str
@@ -250,6 +258,9 @@ class Labelled:
 
     async def confirm(self, question: Json) -> bool:
         return await self.asker.confirm({**question, "agent": label(self.name, self.type)})
+
+    def why_no(self) -> str:
+        return self.asker.why_no()
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,7 +519,7 @@ class Agents:
             session=session_model(entries, self._config.model_row),
         )
         if why and not await self._output.confirm(start_question(kind, input, why)):
-            return {"content": denied(kind.name, why)}
+            return {"content": denied(kind.name, why, self._output.why_no())}
         if model is not None:
             kind = dataclasses.replace(kind, model=str(model))
         # a start is counted before anything waits (the directory is made on a thread), so no two

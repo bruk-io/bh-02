@@ -158,9 +158,11 @@ class Asides(Protocol):
 @runtime_checkable
 class Approval(Protocol):
     """What the loop asks of each call: whether it may run, as an `Answer` (`Asked`: `unasked` by
-    the `approval` rule, else the person's `yes` or `no`)."""
+    the `approval` rule, else the person's `yes` or `no`), and why a `no` is a no (`why_no`:
+    `""`, the person said no; else the reason, in words for the model)."""
 
     async def approve(self, question: Json) -> Answer: ...
+    def why_no(self) -> str: ...
 
 
 @runtime_checkable
@@ -174,9 +176,11 @@ class Rule(Protocol):
 
 @runtime_checkable
 class Confirm(Protocol):
-    """What the loop needs of the `output` value: the person's yes or no about a call."""
+    """What the loop needs of the `output` value: the yes or no about a call, and why a no is a
+    no (`why_no`: `""`, the person said no; else the reason, in words for the model)."""
 
     async def confirm(self, question: Json) -> bool: ...
+    def why_no(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +196,9 @@ class Asked:
         if self.rule.unasked(question):
             return Answer.UNASKED
         return Answer.YES if await self.output.confirm(question) else Answer.NO
+
+    def why_no(self) -> str:
+        return self.output.why_no()
 
 
 @runtime_checkable
@@ -249,6 +256,19 @@ _LOST = "interrupted: bh-02 stopped before this call finished; it may have partl
 _NOT_RUN = "not run: the person stopped the reply before this call started, so none of it ran"
 # What a call the person said no to answers the model with.
 DECLINED = "denied: the person said no to this call, so it did not run; ask them what they want instead"
+
+
+def _declined(why: str) -> str:
+    """What a call answered with a no tells the model: `DECLINED` when the person said it (`why`
+    is `""`), else `why`, naming no person and asking the model to ask nobody."""
+    if not why:
+        return DECLINED
+    return (
+        f"denied: {why} and did not allow this call, so it did not run; do the task without it, or "
+        "say what could not be done"
+    )
+
+
 # What a step that never finished ends with in the transcript, after what it said so far: the
 # person stopped it, or the model failed (a 429, a dropped connection).
 STOPPED = "[the person stopped this reply here]"
@@ -738,7 +758,7 @@ class LoopModel:
             return {"content": why, "failed": True}
         if not await call.ask(self._approval, _question(tool, name, input)):
             self._made(name, call, ())
-            return {"content": DECLINED, "failed": True}
+            return {"content": _declined(self._approval.why_no()), "failed": True}
         # the tool its name has now: the row may have left while the person was asked
         now = self._tools.get(name)
         current: Tool | str = (
@@ -866,7 +886,7 @@ class LoopModel:
                         if isinstance(tool, str):  # why it can't run
                             result = tool
                         elif not await collected.ask(self._approval, _question(tool, name, input)):
-                            result = DECLINED
+                            result = _declined(self._approval.why_no())
                         elif isinstance(tool := await self._after_yes(tool, call, offered), str):
                             result = tool
                         else:

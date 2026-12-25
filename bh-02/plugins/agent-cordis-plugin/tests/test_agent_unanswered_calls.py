@@ -42,6 +42,9 @@ class Approved:
     async def approve(self, question: Json) -> Answer:
         return Answer.YES
 
+    def why_no(self) -> str:
+        return ""
+
 
 class Prompt:
     """A `system` whose prompt reads the same as the one the conversation began with."""

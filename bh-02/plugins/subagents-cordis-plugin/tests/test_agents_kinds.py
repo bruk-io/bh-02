@@ -280,9 +280,13 @@ def test_a_start_is_asked_past_the_session_budget_and_for_a_model_other_than_its
     assert question["name"] == "agent" and "agent" not in {k for k in question if k != "name"}
     assert question["title"] == f"Start a general sub-agent ({why[0]})?"
     assert question["lines"] == ["look", "hard"]
-    assert denied("general", why) == (
+    assert denied("general", why, "") == (
         f"denied: the person said no to starting a general sub-agent ({why[0]}), so none started; "
         "ask them what they want instead"
+    )
+    assert denied("general", why, "this run has nobody to ask") == (
+        "denied: this run has nobody to ask and did not allow starting a general sub-agent "
+        f"({why[0]}), so none started; do the task without it, or say what could not be done"
     )
 
 
