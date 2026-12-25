@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "bh-02: a coding harness in a Textual TUI, the shell around a cordis composition of plugins"
 requires-python = ">=3.15"
 dependencies = [
+    "bh-02-keys",
     "cordis",
+    "cordis-helpers",
     "host-paths",
     "click>=8",
     # The shipped layers name these by entry point; the app imports none of them.
@@ -24,7 +26,9 @@ dependencies = [
 bh-02 = "bh_02.cli:main"
 
 [tool.uv.sources]
+bh-02-keys = { workspace = true }
 cordis = { workspace = true }
+cordis-helpers = { workspace = true }
 host-paths = { workspace = true }
 models-cordis-plugin = { workspace = true }
 tui-cordis-plugin = { workspace = true }

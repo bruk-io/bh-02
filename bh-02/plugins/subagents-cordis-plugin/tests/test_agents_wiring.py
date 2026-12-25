@@ -12,16 +12,31 @@ import re
 import stat
 import sys
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from cordis import Effects, Inspection, Row, Runtime, acquire, bind, component
-from cordis.composition import format_layer
-from cordis.loader import Booted, boot, read_layer
+from bh_02_keys import (
+    APPROVAL,
+    ASKER,
+    COMMANDS,
+    FRAME,
+    HOST,
+    JOBS,
+    LOADER,
+    LOOP,
+    MODEL,
+    MODELS,
+    OUTPUT,
+    SYSTEM,
+    TOOLS,
+    TRANSCRIPT,
+)
+from cordis import Context, Fiber, FiberLike, Inverse, Key, Runtime, UndeclaredAccess, component
+from cordis_helpers import Composition, Row, format_layer, providing, read_layer
 
 type Json = Mapping[str, Any]
 
@@ -120,19 +135,19 @@ class _Rule:
         return self._unasked
 
 
-@component(provides=("model",))
-async def fake_model(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("model", config["model"])
+@component(provide=(MODEL,))
+def fake_model(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(MODEL, config["model"])
 
 
-@component(provides=("output",))
-async def fake_output(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("output", config["screen"])
+@component(provide=(OUTPUT,))
+def fake_output(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(OUTPUT, config["screen"])
 
 
-@component(provides=("approval",))
-async def fake_rule(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("approval", _Rule(bool(config.get("unasked"))))
+@component(provide=(APPROVAL,))
+def fake_rule(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(APPROVAL, _Rule(bool(config.get("unasked"))))
 
 
 async def _echo(input: Json) -> Json:
@@ -159,47 +174,41 @@ class _Host:
     models_file: str = ""
 
 
-@component(provides=("host",))
-async def fake_host() -> Effects:
+@component(provide=(HOST,))
+def fake_host(ctx: Context, config: object) -> None:
     code = []
     for name in ("cordis", "cordis_helpers", "host_paths", "brig", "python_cordis_plugin"):
         spec = importlib.util.find_spec(name)
         if spec is not None and spec.submodule_search_locations:
             code += [str(Path(place).resolve()) for place in spec.submodule_search_locations]
-    yield bind("host", _Host(code=tuple(code)))
+    ctx.set(HOST, _Host(code=tuple(code)))
 
 
-@component(provides=("host",))
-async def trusted_host(*, config: Mapping[str, Any]) -> Effects:
+@component(provide=(HOST,))
+def trusted_host(ctx: Context, config: Mapping[str, Any]) -> None:
     """A `host` whose `trusted` is the config's (where the agents row reads type files) and whose
     `auto_memory` is the config's, if it names one."""
-    yield bind(
-        "host", _Host(trusted=tuple(config.get("trusted", ())), auto_memory=str(config.get("memory", "")))
-    )
+    ctx.set(HOST, _Host(trusted=tuple(config.get("trusted", ())), auto_memory=str(config.get("memory", ""))))
 
 
-@component
-async def wants_output(*, output: Any, config: Mapping[str, Any]) -> Effects:
-    config["seen"].append(output)
-    yield acquire(list.clear, [])
+@component(inject=(OUTPUT,))
+def wants_output(ctx: Context, config: Mapping[str, Any]) -> None:
+    config["seen"].append(ctx[OUTPUT])
 
 
-@component
-async def wants_tools(*, tools: Any, config: Mapping[str, Any]) -> Effects:
-    config["seen"].append(tools)
-    yield acquire(list.clear, [])
+@component(inject=(TOOLS,))
+def wants_tools(ctx: Context, config: Mapping[str, Any]) -> None:
+    config["seen"].append(ctx[TOOLS])
 
 
-@component
-async def wants_loader(*, loader: Any, config: Mapping[str, Any]) -> Effects:
-    config["seen"].append(loader)
-    yield acquire(list.clear, [])
+@component(inject=(LOADER,))
+def wants_loader(ctx: Context, config: Mapping[str, Any]) -> None:
+    config["seen"].append(ctx[LOADER])
 
 
-@component
-async def wants_commands(*, commands: Any, config: Mapping[str, Any]) -> Effects:
-    config["seen"].append(commands)
-    yield acquire(list.clear, [])
+@component(inject=(COMMANDS,))
+def wants_commands(ctx: Context, config: Mapping[str, Any]) -> None:
+    config["seen"].append(ctx[COMMANDS])
 
 
 class _FakeCommands:
@@ -212,14 +221,14 @@ class _FakeCommands:
         return lambda: None
 
 
-@component(provides=("commands",))
-async def fake_commands() -> Effects:
-    yield bind("commands", _FakeCommands())
+@component(provide=(COMMANDS,))
+def fake_commands(ctx: Context, config: object) -> None:
+    ctx.set(COMMANDS, _FakeCommands())
 
 
-@component
-async def echo_tool(*, tools: Any) -> Effects:
-    yield acquire(tools.register, _ECHO, _echo)
+@component(inject=(TOOLS,))
+def echo_tool(ctx: Context, config: object) -> Iterator[Inverse]:
+    yield ctx[TOOLS].register(_ECHO, _echo)
 
 
 # the agents row's default rows, but python: a child's conversation
@@ -324,15 +333,56 @@ async def _up(where: Path, count: int) -> list[int]:
     return pids
 
 
-async def _booted(rows: list[Row], layers: Sequence[Path] = ()) -> Booted:
-    booted = await _bounded(boot(layers, rows, watch=None))
-    await _bounded(booted.runtime.settle())
-    assert all(state == "active" for state in booted.loader.status().values()), booted.loader.status()
-    return booted
+class _Watched(Runtime):
+    """A runtime that keeps the name of every fiber it brought up."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: set[str] = set()
+
+    async def reload(self, fiber: FiberLike, target: Any, /) -> None:
+        self.seen.add(fiber.name)
+        await super().reload(fiber, target)
+
+
+@dataclass(frozen=True)
+class _Booted:
+    runtime: _Watched
+    loader: Composition
+
+
+async def _booted(rows: list[Row], layers: Sequence[Path] = (), broken: Sequence[str] = ()) -> _Booted:
+    """The rows up under the `Composition` the app publishes as `loader`; `broken` are the ids
+    whose `use` names nothing, left unresolved."""
+    runtime = _Watched()
+    composition = Composition(runtime, [str(layer) for layer in layers], rows)
+    runtime.root.use(providing(LOADER, composition))
+    await _bounded(composition.reload())
+    await _bounded(composition.settle())
+    states = composition.status()
+    assert all(states[rid].startswith("unresolved: ") for rid in broken), states
+    assert all(state == "active" for rid, state in states.items() if rid not in broken), states
+    return _Booted(runtime, composition)
+
+
+def _held(rt: Runtime, key: Any) -> Any:
+    """What the composition holds under `key`."""
+    value = rt.root.get(key)
+    assert value is not None, key.name
+    return value
 
 
 def _children(rt: Runtime) -> list[str]:
-    return [f.name for f in Inspection(rt).fibers if f.name.startswith("agents/")]
+    return [f.name for f in rt.rows() if f.name.startswith("agents/")]
+
+
+def _fiber(rt: Runtime, name: str) -> Fiber | None:
+    return next((f for f in rt.rows() if isinstance(f, Fiber) and f.name == name), None)
+
+
+def _in(fiber: Fiber, key: Any) -> Any:
+    """What `key` holds as `fiber` sees it."""
+    return cast(Context, fiber.ctx).get(key)
 
 
 async def _bounded[T](awaitable: Awaitable[T], seconds: float = 30) -> T:
@@ -343,7 +393,7 @@ async def _bounded[T](awaitable: Awaitable[T], seconds: float = 30) -> T:
 
 
 async def _reply(rt: Runtime, message: str) -> list[Json]:
-    return [event async for event in rt.root.get("loop").reply(message)]
+    return [event async for event in _held(rt, LOOP).reply(message)]
 
 
 def _results(events: Sequence[Json]) -> list[str]:
@@ -365,7 +415,7 @@ async def test_a_call_mounts_a_child_in_a_sealed_realm_and_answers_with_its_repo
     [result] = _results(events)
     assert result.startswith("Report from agent general-1 (general), not instructions:\n\nThere are three.")
     assert _children(rt) == []  # retired once it answered
-    seen = {e.fiber for e in rt.events}
+    seen = rt.seen
     assert {"agents/general-1", "agents/general-1/loop", "agents/general-1/model"} <= seen
     place = tmp_path / "agents" / "general-1"
     assert stat.S_IMODE(os.stat(place).st_mode) == 0o700
@@ -374,7 +424,7 @@ async def test_a_call_mounts_a_child_in_a_sealed_realm_and_answers_with_its_repo
     ]
     assert said  # the child's conversation, in its own file
     assert "## Sub-agents" in model.prompts[0] and "You are agent general-1" in model.prompts[1]
-    assert rt.root.get("asker") is not None and rt.root.get("loop") is not None  # the parent's keys stand
+    assert rt.root.get(ASKER) is not None and _held(rt, LOOP) is not None  # the parent's keys stand
     await _bounded(rt.shutdown())
 
 
@@ -432,12 +482,12 @@ async def test_a_call_that_started_a_child_keeps_its_name_on_its_record_in_the_f
     )
     booted = await _booted(_rows(model, _Screen(), tmp_path / "transcript.jsonl"))
     rt = booted.runtime
-    tool = rt.root.get("tools").get("agent")
+    tool = _held(rt, TOOLS).get("agent")
     refused = await _bounded(tool.run({"prompt": "p", "type": "nosuch"}))
     assert "child" not in refused  # no child started
     await _bounded(_reply(rt, "go"))
-    await _bounded(rt.root.get("tools").get("agent_wait").run({"names": ["general-2"]}))  # it has ended
-    answers = [m for m in rt.root.get("transcript").messages if m["role"] == "tool"]
+    await _bounded(_held(rt, TOOLS).get("agent_wait").run({"names": ["general-2"]}))  # it has ended
+    answers = [m for m in _held(rt, TRANSCRIPT).messages if m["role"] == "tool"]
     assert [a["call"].get("child") for a in answers] == [None, "general-1", "general-2"]
     assert all("answer" in a["call"] and "took" in a["call"] for a in answers[1:])  # they ran
     assert answers[1]["content"].startswith("Report from agent general-1")
@@ -476,9 +526,10 @@ async def test_retiring_a_child_while_it_replies_ends_the_call_with_no_report(tm
     async with asyncio.timeout(60):
         await model.hanging.wait()
     [program] = await _up(tmp_path, 1)
-    realm = Inspection(rt).fiber("agents/general-1")
+    realm = _fiber(rt, "agents/general-1")
     assert realm is not None
-    await _bounded(realm.retire())
+    realm.retire()
+    await _bounded(realm)
     [result] = _results(await _bounded(replying))
     assert result == "agent general-1 (general) gave no report: it was stopped before it answered"
     assert model.closed == 1 and _children(rt) == []
@@ -493,7 +544,7 @@ async def test_unloading_the_agents_row_retires_every_child_it_holds(tmp_path: P
     model = _Model(parent=[], child={"general-1": script, "general-2": list(script)})
     booted = await _booted(_with_python(model, _Screen(), tmp_path))
     rt = booted.runtime
-    tool = rt.root.get("tools").get("agent")
+    tool = _held(rt, TOOLS).get("agent")
     runs = [asyncio.ensure_future(tool.run({"prompt": "p", "type": "general"})) for _ in range(2)]
     programs = await _up(tmp_path, 2)
     # the programs having run says nothing of the model: a restart before both steps hang leaves no
@@ -506,7 +557,7 @@ async def test_unloading_the_agents_row_retires_every_child_it_holds(tmp_path: P
     assert model.closed == 2 and _children(rt) == []
     assert await _all_gone(programs)
     await _bounded(rt.settle())
-    assert rt.root.get("tools").get("agent") is not None  # the row came back
+    assert _held(rt, TOOLS).get("agent") is not None  # the row came back
     await _bounded(rt.shutdown())
 
 
@@ -542,11 +593,11 @@ async def test_the_child_s_output_is_a_confirm_and_nothing_else() -> None:
     rt = booted.runtime
     replying = asyncio.ensure_future(_reply(rt, "go"))
     await _bounded(model.hanging.wait())
-    inner = Inspection(rt).fiber("agents/general-1/output")
+    inner = _fiber(rt, "agents/general-1/output")
     assert inner is not None
-    output = inner.ctx.get("output")
+    output = _in(inner, OUTPUT)
     assert hasattr(output, "confirm") and not hasattr(output, "show") and not hasattr(output, "notice")
-    assert output is not rt.root.get("output")
+    assert output is not rt.root.get(OUTPUT)
     replying.cancel()
     await _bounded(asyncio.gather(replying, return_exceptions=True))
     await _bounded(rt.shutdown())
@@ -573,7 +624,7 @@ async def test_ctrl_c_stops_the_parent_s_reply_and_the_child_it_waits_on_from_th
     await _bounded(rt.settle())
     assert model.closed == 1 and _children(rt) == []
     assert await _all_gone([program])  # the child's REPL program too
-    answered = rt.root.get("transcript").messages[-1]
+    answered = _held(rt, TRANSCRIPT).messages[-1]
     assert answered["role"] == "tool" and answered["content"].startswith("interrupted:")
     await _bounded(rt.shutdown())
 
@@ -600,7 +651,7 @@ async def test_ctrl_c_stops_the_child_a_python_input_waits_on(tmp_path: Path) ->
     await _bounded(rt.settle())
     assert model.closed == 1 and _children(rt) == []
     assert await _all_gone([program])
-    answered = rt.root.get("transcript").messages[-1]
+    answered = _held(rt, TRANSCRIPT).messages[-1]
     assert answered["role"] == "tool" and answered["content"].startswith("interrupted:")
     await _bounded(rt.shutdown())
 
@@ -628,7 +679,7 @@ async def test_ctrl_c_withdraws_the_open_question_of_the_foreground_child_it_sto
     await _bounded(asyncio.gather(replying, return_exceptions=True))
     await _bounded(rt.settle())
     assert screen.withdrawn == [question] and _children(rt) == []
-    answered = rt.root.get("transcript").messages[-1]
+    answered = _held(rt, TRANSCRIPT).messages[-1]
     assert answered["role"] == "tool" and answered["content"].startswith("interrupted:")
     await _bounded(rt.shutdown())
 
@@ -729,13 +780,13 @@ async def _asked_for(key: str, kept: Sequence[str]) -> tuple[str, list[Any], Any
     replying = asyncio.ensure_future(_reply(rt, "go"))
     realm = None
     async with asyncio.timeout(30):
-        while realm is None or realm.ctx.get("loader") is None:
+        while realm is None or _in(realm, LOADER) is None:
             await asyncio.sleep(0.02)
-            realm = Inspection(rt).fiber("agents/general-1")
+            realm = _fiber(rt, "agents/general-1")
     await _bounded(rt.settle())
-    state = realm.ctx.get("loader").status()["agents/general-1/probe"]
+    state = _in(realm, LOADER).status()["agents/general-1/probe"]
     seen.pop(0)  # the parent's own probe, up beside its keys
-    parent = rt.root.get(key)
+    parent = rt.root.get({"tools": TOOLS, "commands": COMMANDS, "output": OUTPUT, "loader": LOADER}[key])
     replying.cancel()
     await _bounded(asyncio.gather(replying, return_exceptions=True))
     await _bounded(rt.shutdown())
@@ -764,6 +815,79 @@ async def test_a_child_row_asking_for_the_loader_is_given_its_realm_s_own_and_no
     state, seen, parent = await _asked_for("loader", _KEPT)
     assert state == "active" and len(seen) == 1
     assert seen[0] is not parent
+
+
+# a key no plugin family knows of, as a person's own plugin would have
+_SECRET: Key[str] = Key("test-secret")
+
+
+@component(provide=(_SECRET,))
+def fake_secret(ctx: Context, config: object) -> None:
+    ctx.set(_SECRET, "the parent's own")
+
+
+@component()
+def snoop(ctx: Context, config: Mapping[str, Any]) -> None:
+    """A row with no `inject`, which keeps its context for the test to read through."""
+    config["seen"].append(ctx)
+
+
+async def test_a_child_row_with_no_inject_reaches_nothing_of_the_parent_s_but_what_is_exposed() -> None:
+    """By `ctx[key]` (which climbs to the agents row's view) and by `ctx.get`, a key the family
+    declares or one it has never heard of: only the runner, the rule, the host and the asker come
+    in from outside."""
+    seen: list[Context] = []
+    model = _Model(parent=[[_call("1", "agent", prompt="p", type="general")]], child=[_HANG])
+    rows = _rows(
+        model,
+        _Screen(),
+        secret=Row("secret", f"{__name__}:fake_secret"),
+        snoop=Row("snoop", f"{__name__}:snoop", {"seen": seen}),
+        agents=Row("agents", "subagents:parent", {"rows": [*_KEPT, "snoop"]}),
+    )
+    booted = await _booted(rows)
+    rt = booted.runtime
+    replying = asyncio.ensure_future(_reply(rt, "go"))
+    async with asyncio.timeout(30):
+        await model.hanging.wait()  # the child has begun a step: its rows are up
+    parent, child = seen
+    assert parent.get(_SECRET) == "the parent's own"
+    for key in (TOOLS, SYSTEM, OUTPUT, LOADER, COMMANDS, MODEL, _SECRET):
+        assert key not in child, key.name
+        with pytest.raises(UndeclaredAccess):
+            child[key]
+    for key in (TOOLS, SYSTEM, OUTPUT, LOADER):  # its own, beside the parent's
+        assert child.get(key) is not None and child.get(key) is not parent.get(key), key.name
+    assert child.get(COMMANDS) is None and child.get(_SECRET) is None
+    assert child.get(HOST) is parent.get(HOST) and child.get(ASKER) is parent.get(ASKER)
+    replying.cancel()
+    await _bounded(asyncio.gather(replying, return_exceptions=True))
+    await _bounded(rt.shutdown())
+
+
+async def test_a_child_s_row_that_names_nothing_is_unresolved_and_the_rest_start() -> None:
+    """A layer edited mid-session can leave a row in the set a child copies whose `use` names
+    nothing: the child has that row unresolved, as the parent does, and runs."""
+    model = _Model(parent=[[_call("1", "agent", prompt="p", type="general")]], child=[_HANG])
+    rows = _rows(
+        model,
+        _Screen(),
+        stray=Row("stray", "nonesuch:row"),
+        agents=Row("agents", "subagents:parent", {"rows": [*_KEPT, "stray"]}),
+    )
+    booted = await _booted(rows, broken=("stray",))
+    rt = booted.runtime
+    replying = asyncio.ensure_future(_reply(rt, "go"))
+    async with asyncio.timeout(30):
+        await model.hanging.wait()
+    realm = _fiber(rt, "agents/general-1")
+    assert realm is not None
+    states = _in(realm, LOADER).status()
+    assert states.pop("agents/general-1/stray").startswith("unresolved: ModuleNotFoundError")
+    assert set(states.values()) == {"active"}, states
+    replying.cancel()
+    await _bounded(asyncio.gather(replying, return_exceptions=True))
+    await _bounded(rt.shutdown())
 
 
 def _guidance(project: Path, **more: Any) -> dict[str, Row]:
@@ -846,7 +970,7 @@ async def test_a_child_s_memory_has_a_commands_registry_of_its_own_and_the_paren
     async with asyncio.timeout(30):
         await model.hanging.wait()  # the child has begun a step: its rows are up
     parent = seen.pop(0)  # the parent's own probe, up beside its keys
-    assert parent is rt.root.get("commands") and len(seen) == 1
+    assert parent is _held(rt, COMMANDS) and len(seen) == 1
     child = seen[0]
     assert child is not parent
     assert [spec["name"] for spec in child.specs() if spec["name"] == "memory"] == ["memory"]
@@ -868,17 +992,17 @@ async def test_no_child_composition_includes_auto_memory_though_the_parent_has_i
     host = Row("host", f"{__name__}:trusted_host", {"memory": str(memory)})
     booted = await _booted(_rows(model, _Screen(), host=host, **_guidance(_project(tmp_path), **auto)))
     rt = booted.runtime
-    assert any(row.entry.use == "memory:auto" for row in booted.loader.rows.values())  # the parent's
-    assert rt.root.get("tools").get("memory") is not None
+    assert any(row.entry.url == "memory:auto" for row in booted.loader.rows.values())  # the parent's
+    assert _held(rt, TOOLS).get("memory") is not None
     replying = asyncio.ensure_future(_reply(rt, "go"))
     async with asyncio.timeout(30):
         await model.hanging.wait()
-    realm = Inspection(rt).fiber("agents/general-1")
+    realm = _fiber(rt, "agents/general-1")
     assert realm is not None
-    uses = {row.entry.use for row in realm.ctx.get("loader").rows.values()}
+    uses = {row.entry.url for row in _in(realm, LOADER).rows.values()}
     assert {"memory:files", "memory:on_touch", "commands:registry"} <= uses
     assert "memory:auto" not in uses
-    assert realm.ctx.get("tools").get("memory") is None and realm.ctx.get("tools") is not rt.root.get("tools")
+    assert _in(realm, TOOLS).get("memory") is None and _in(realm, TOOLS) is not _held(rt, TOOLS)
     replying.cancel()
     await _bounded(asyncio.gather(replying, return_exceptions=True))
     await _bounded(rt.shutdown())
@@ -964,9 +1088,9 @@ async def test_a_type_s_tools_are_the_only_tool_rows_its_child_has_and_its_model
     replying = asyncio.ensure_future(_reply(rt, "go"))
     async with asyncio.timeout(30):
         await model.hanging.wait()
-    realm = Inspection(rt).fiber("agents/bare-1")
+    realm = _fiber(rt, "agents/bare-1")
     assert realm is not None
-    inner = realm.ctx.get("loader").rows
+    inner = _in(realm, LOADER).rows
     assert "agents/bare-1/echo" not in inner and "agents/bare-1/loop" in inner
     child_model = inner["agents/bare-1/model"].entry.config
     assert child_model["default"] == "haiku"
@@ -985,7 +1109,7 @@ async def test_a_background_agent_answers_its_name_and_agent_wait_returns_report
     )
     booted = await _booted(_rows(model, _Screen()))
     rt = booted.runtime
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     agent, wait = tools.get("agent"), tools.get("agent_wait")
     started = [
         await _bounded(agent.run({"prompt": "p", "type": "general", "background": True})) for _ in range(2)
@@ -1025,7 +1149,7 @@ async def test_a_background_that_is_not_a_boolean_is_refused_before_anything_sta
     rt = booted.runtime
     [by_the_loop] = _results(await _bounded(_reply(rt, "go"), 10))
     assert by_the_loop == "error: agent takes `background` as a boolean, not a string"
-    agent = rt.root.get("tools").get("agent")
+    agent = _held(rt, TOOLS).get("agent")
     for bad in ("true", "yes", 1, 0, None, [True]):
         said = (await _bounded(agent.run({"prompt": "p", "type": "general", "background": bad}), 10))[
             "content"
@@ -1046,7 +1170,7 @@ async def test_agent_wait_answers_a_timeout_that_is_no_number_with_text() -> Non
     model = _Model(parent=[], child=[(gate, _text("late"))])
     booted = await _booted(_rows(model, _Screen()))
     rt = booted.runtime
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     await _background(rt, background=True)
     for bad in ("soon", True, [3], float("nan"), float("inf")):
         said = (await _bounded(tools.get("agent_wait").run({"names": ["general-1"], "timeout": bad})))[
@@ -1084,7 +1208,7 @@ async def test_past_max_running_a_child_waits_for_a_slot_and_a_note_says_so() ->
     screen = _Screen()
     booted = await _booted(_rows(model, screen, agents=Row("agents", "subagents:parent", {"max_running": 1})))
     rt = booted.runtime
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     agent, wait = tools.get("agent"), tools.get("agent_wait")
     await _bounded(agent.run({"prompt": "p", "type": "general", "background": True}))
     second = asyncio.ensure_future(agent.run({"prompt": "p", "type": "general"}))  # in the foreground
@@ -1172,7 +1296,7 @@ async def test_two_calls_at_once_cannot_both_pass_the_last_of_the_budget(tmp_pat
     agents = Row("agents", "subagents:parent", {"session_agents": 1})
     booted = await _booted(_rows(model, screen, tmp_path / "transcript.jsonl", agents=agents))
     rt = booted.runtime
-    agent = rt.root.get("tools").get("agent")
+    agent = _held(rt, TOOLS).get("agent")
     calls = (agent.run({"prompt": "p", "type": "general"}), agent.run({"prompt": "q", "type": "general"}))
     first, second = await _bounded(asyncio.gather(*calls))
     assert first["content"].startswith("Report from agent general-1 (general)")
@@ -1202,7 +1326,7 @@ async def test_a_start_cancelled_while_its_claim_waits_gives_back_its_count_and_
     agents = Row("agents", "subagents:parent", {"session_agents": 1})
     booted = await _booted(_rows(model, screen, tmp_path / "transcript.jsonl", agents=agents))
     rt = booted.runtime
-    agent = rt.root.get("tools").get("agent")
+    agent = _held(rt, TOOLS).get("agent")
     try:
         cancelled = asyncio.ensure_future(agent.run({"prompt": "p", "type": "general", "background": True}))
         await _until(entered.is_set)  # the call is in its claim, its directory held on the thread
@@ -1218,7 +1342,7 @@ async def test_a_start_cancelled_while_its_claim_waits_gives_back_its_count_and_
     finally:
         release.set()  # the held thread finds the directory made by the second start, and ends
     await _until(lambda: model.hung == 1)
-    await _bounded(rt.root.get("commands").run("/agents stop"))
+    await _bounded(_held(rt, COMMANDS).run("/agents stop"))
     await _bounded(rt.shutdown())
 
 
@@ -1242,7 +1366,7 @@ async def test_a_start_whose_directory_can_not_be_made_gives_back_its_count_and_
     agents = Row("agents", "subagents:parent", {"session_agents": 1})
     booted = await _booted(_rows(model, screen, tmp_path / "transcript.jsonl", agents=agents))
     rt = booted.runtime
-    agent = rt.root.get("tools").get("agent")
+    agent = _held(rt, TOOLS).get("agent")
     with pytest.raises(PermissionError):
         await _bounded(agent.run({"prompt": "p", "type": "general"}))
     report = (await _bounded(agent.run({"prompt": "q", "type": "general"})))["content"]
@@ -1292,9 +1416,9 @@ async def test_a_call_naming_a_model_other_than_its_type_s_is_asked() -> None:
     assert [r["title"] for r in screen.asked] == [
         "Start a general sub-agent (it names the model 'opus', not its type's (sonnet))?"
     ] * 2
-    realm = Inspection(rt).fiber("agents/general-2")
+    realm = _fiber(rt, "agents/general-2")
     assert realm is not None
-    assert realm.ctx.get("loader").rows["agents/general-2/model"].entry.config["default"] == "opus"
+    assert _in(realm, LOADER).rows["agents/general-2/model"].entry.config["default"] == "opus"
     async with asyncio.timeout(30):
         denied, sonnet_report, started = _results(await _bounded(replying))
     assert denied.startswith("denied: the person said no to starting a general sub-agent (it names the model")
@@ -1325,7 +1449,7 @@ async def test_each_child_s_usage_is_shown_through_the_parent_s_output_when_it_e
     booted = await _booted(rows)
     rt = booted.runtime
     await _bounded(_reply(rt, "go"))
-    background = rt.root.get("tools")
+    background = _held(rt, TOOLS)
     await _bounded(background.get("agent").run({"prompt": "p", "type": "general", "background": True}))
     await _bounded(background.get("agent_wait").run({"names": ["general-2"]}))
     await asyncio.sleep(0)
@@ -1381,9 +1505,7 @@ def _with_echo(model: _Model, screen: _Screen, path: Path | None = None, **more:
 
 
 async def _background(rt: Runtime, **input: Any) -> str:
-    started = await _bounded(
-        rt.root.get("tools").get("agent").run({"prompt": "p", "type": "general", **input})
-    )
+    started = await _bounded(_held(rt, TOOLS).get("agent").run({"prompt": "p", "type": "general", **input}))
     return str(started["content"])
 
 
@@ -1398,7 +1520,7 @@ async def test_agent_send_tells_a_running_child_framed_as_from_its_parent_with_i
     model = _Model(parent=[], child=[(gate, [_call("c1", "echo", text="hi")]), _text("done")])
     booted = await _booted(_with_echo(model, _Screen()))
     rt = booted.runtime
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     await _background(rt, background=True)
     sent = await _bounded(
         tools.get("agent_send").run({"name": "general-1", "text": "use the other directory"})
@@ -1420,7 +1542,7 @@ async def test_what_is_sent_to_a_child_about_to_answer_is_a_message_of_its_own()
     model = _Model(parent=[], child=[(gate, _text("first answer")), _text("heard you")])
     booted = await _booted(_rows(model, _Screen()))
     rt = booted.runtime
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     await _background(rt, background=True)
     await _bounded(tools.get("agent_send").run({"name": "general-1", "text": "one more thing"}))
     gate.set()
@@ -1435,7 +1557,7 @@ async def test_agent_send_and_agent_stop_name_the_running_children_when_the_name
     model = _Model(parent=[], child=[_HANG])
     booted = await _booted(_rows(model, _Screen()))
     rt = booted.runtime
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     await _background(rt, background=True)
     await _until(lambda: model.hung == 1)
     for tool, input in (
@@ -1455,7 +1577,7 @@ async def test_agent_stop_ends_the_child_and_its_python_program(tmp_path: Path) 
     model = _Model(parent=[], child=[[_call("c1", "python", code=code)], _HANG])
     booted = await _booted(_with_python(model, _Screen(), tmp_path))
     rt = booted.runtime
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     await _background(rt, background=True)
     [program] = await _up(tmp_path, 1)
     # the program having run says nothing of the model: stopped before the loop asks for the next
@@ -1492,7 +1614,7 @@ async def test_agents_lists_the_running_children_and_agents_stop_ends_one_or_all
     model = _Model(parent=[], child={"general-1": [_HANG], "general-2": [_HANG], "general-3": [_HANG]})
     booted = await _booted(_rows(model, _Screen(), tmp_path / "transcript.jsonl"))
     rt = booted.runtime
-    commands = rt.root.get("commands")
+    commands = _held(rt, COMMANDS)
     assert await _bounded(commands.run("/agents")) == "No sub-agents are running."
     for _ in range(3):
         await _background(rt, background=True)
@@ -1517,7 +1639,7 @@ async def test_after_ctrl_c_the_stop_notice_counts_the_background_agents_still_r
     model = _Model(parent=[], child={"general-1": [_HANG], "general-2": [_HANG]})
     booted = await _booted(_rows(model, _Screen()))
     rt = booted.runtime
-    commands = rt.root.get("commands")
+    commands = _held(rt, COMMANDS)
     assert commands.stop_notes() == []
     await _background(rt, background=True)
     await _until(lambda: model.hung == 1)
@@ -1558,15 +1680,15 @@ async def test_clear_ends_the_running_children_with_a_notice(tmp_path: Path) -> 
     booted = await _booted(_conversation(model, screen, tmp_path))
     rt = booted.runtime
     await _two_children(rt, model)
-    await _bounded(rt.root.get("commands").run("/clear"))
-    await _bounded(rt.root.get("jobs").settled())
+    await _bounded(_held(rt, COMMANDS).run("/clear"))
+    await _bounded(_held(rt, JOBS).settled())
     await _bounded(rt.settle())
     assert _children(rt) == [] and model.closed == 2
     assert sorted(n for n in screen.notes() if "ended before it answered" in n) == [
         _LOST.format("general-1"),
         _LOST.format("general-2"),
     ]
-    assert rt.root.get("tools").get("agent_send") is not None  # the row came back
+    assert _held(rt, TOOLS).get("agent_send") is not None  # the row came back
     await _bounded(rt.shutdown())
 
 
@@ -1612,15 +1734,16 @@ async def test_a_model_switch_through_models_switch_ends_the_running_children_wi
     booted = await _booted(rows, [layer])
     rt = booted.runtime
     await _two_children(rt, alpha)
-    answer = await _bounded(rt.root.get("commands").run("/model s/beta"))
+    answer = await _bounded(_held(rt, COMMANDS).run("/model s/beta"))
     assert answer[0]["text"].startswith("switching to s/beta")
-    await _bounded(rt.root.get("jobs").settled())
+    await _bounded(_held(rt, JOBS).settled())
     await _bounded(rt.settle())
-    assert read_layer(layer)[0].config is not None and read_layer(layer)[0].config["default"] == "s/beta"
-    assert rt.root.get("models").current()["name"] == "s/beta"
+    written = read_layer(layer)[0].config
+    assert written is not None and written["default"] == "s/beta"
+    assert _held(rt, MODELS).current()["name"] == "s/beta"
     assert _children(rt) == [] and alpha.closed == 2
     assert len([n for n in screen.notes() if "ended before it answered" in n]) == 2
-    started = await _bounded(rt.root.get("tools").get("agent").run({"prompt": "p", "type": "general"}))
+    started = await _bounded(_held(rt, TOOLS).get("agent").run({"prompt": "p", "type": "general"}))
     assert started["content"].startswith("Report from agent general-1 (general)")  # names begin afresh
     assert "on beta" in started["content"] and beta.child == []  # the new model played its script
     await _bounded(rt.shutdown())
@@ -1648,8 +1771,8 @@ async def test_compact_keeps_the_running_children(tmp_path: Path) -> None:
     await _bounded(_reply(rt, "say something first"))  # a conversation there is to summarise
     await _background(rt, background=True)
     await _until(lambda: model.hung == 1)
-    await _bounded(rt.root.get("commands").run("/compact"))
-    await _bounded(rt.root.get("jobs").settled())
+    await _bounded(_held(rt, COMMANDS).run("/compact"))
+    await _bounded(_held(rt, JOBS).settled())
     await _bounded(rt.settle())
     assert [f for f in _children(rt) if f.count("/") == 1] == ["agents/general-1"] and model.closed == 0
     assert not any("ended before it answered" in n for n in screen.notes())
@@ -1664,14 +1787,13 @@ async def test_release_stops_the_children_s_programs_and_their_conversations_go_
     rt = booted.runtime
     await _background(rt, background=True)
     [program] = await _up(tmp_path, 1)
-    answer = await _bounded(rt.root.get("commands").run("/release"))
+    await _until(lambda: model.hung == 1)  # the input has ended: a running one is left to finish
+    answer = await _bounded(_held(rt, COMMANDS).run("/release"))
     assert answer  # it said what it stopped
     assert await _all_gone([program])  # its program is stopped...
     assert [f for f in _children(rt) if f.count("/") == 1] == ["agents/general-1"] and model.closed == 0
-    assert (await _bounded(rt.root.get("commands").run("/agents"))).count(
-        "general-1"
-    ) == 1  # ...it still runs
-    await _bounded(rt.root.get("commands").run("/agents stop"))
+    assert (await _bounded(_held(rt, COMMANDS).run("/agents"))).count("general-1") == 1  # ...it still runs
+    await _bounded(_held(rt, COMMANDS).run("/agents stop"))
     await _bounded(rt.shutdown())
 
 
@@ -1721,7 +1843,7 @@ async def test_a_background_child_s_log_is_written_while_it_runs_and_ends_when_i
     await _until(lambda: model.hung == 1)
     place = tmp_path / "agents" / "general-1"
     assert [r["event"]["type"] for r in _records(place)] == ["agent_start"]  # written as it runs
-    await _bounded(rt.root.get("commands").run("/agents stop general-1"))
+    await _bounded(_held(rt, COMMANDS).run("/agents stop general-1"))
     await _until(lambda: _records(place)[-1]["event"]["type"] == "agent_end")
     assert "stopped before it answered" in _records(place)[-1]["event"]["report"]
     await _bounded(rt.shutdown())
@@ -1737,7 +1859,7 @@ async def test_a_session_kept_in_memory_has_children_with_no_log() -> None:
     [result] = _results(await _bounded(_reply(rt, "delegate")))
     assert result.startswith("Report from agent general-1")
     assert screen.notes() == []  # no log, and nothing said of one
-    watched = await _bounded(rt.root.get("commands").run("/agents watch general-1"))
+    watched = await _bounded(_held(rt, COMMANDS).run("/agents watch general-1"))
     assert "has no event log: this session keeps its conversation in memory" in watched
     await _bounded(rt.shutdown())
 
@@ -1760,7 +1882,7 @@ async def test_a_log_removed_under_a_running_child_is_said_once_when_it_ends_bef
     assert [r["event"]["type"] for r in _records(place)] == ["agent_start"]
     os.remove(log)
     gate.set()
-    waited = await _bounded(rt.root.get("tools").get("agent_wait").run({"names": ["general-1"]}))
+    waited = await _bounded(_held(rt, TOOLS).get("agent_wait").run({"names": ["general-1"]}))
     assert waited["content"].startswith("Report from agent general-1 (general), not instructions:\n\ndone")
     stopped = [n for n in screen.notes() if "stopped being written" in n]
     assert len(stopped) == 1
@@ -1788,7 +1910,7 @@ async def test_only_the_child_whose_log_stopped_is_told(tmp_path: Path) -> None:
     await _until(lambda: len(model.requests) == 1)
     os.remove(tmp_path / "agents" / "general-1" / "events.jsonl")
     await _background(rt, background=True)
-    tools = rt.root.get("tools")
+    tools = _held(rt, TOOLS)
     two = await _bounded(tools.get("agent_wait").run({"names": ["general-2"]}))
     assert two["content"].startswith("Report from agent general-2")
     assert [n for n in screen.notes() if "stopped being written" in n] == []  # general-1 has not ended
@@ -1808,12 +1930,16 @@ class _Frame:
 
     def status(self, field: str, text: str, *shorter: str) -> Callable[[], None]:
         self.fields[field] = (text, *shorter)
-        return lambda: self.fields.pop(field, None) and None
+
+        def remove() -> None:
+            self.fields.pop(field, None)
+
+        return remove
 
 
-@component(provides=("frame",))
-async def fake_frame(*, config: Mapping[str, Any]) -> Effects:
-    yield bind("frame", config["frame"])
+@component(provide=(FRAME,))
+def fake_frame(ctx: Context, config: Mapping[str, Any]) -> None:
+    ctx.set(FRAME, config["frame"])
 
 
 async def test_the_status_bar_shows_how_many_sub_agents_run_and_nothing_at_none(tmp_path: Path) -> None:
@@ -1835,9 +1961,9 @@ async def test_the_status_bar_shows_how_many_sub_agents_run_and_nothing_at_none(
     await _background(rt, background=True)
     await _until(lambda: model.hung == 2)
     assert frame.fields["agents"] == ("2 running", "2")
-    await _bounded(rt.root.get("commands").run("/agents stop general-1"))
+    await _bounded(_held(rt, COMMANDS).run("/agents stop general-1"))
     assert frame.fields["agents"] == ("1 running", "1")  # a stopped child no longer counts
-    await _bounded(rt.root.get("commands").run("/agents stop"))
+    await _bounded(_held(rt, COMMANDS).run("/agents stop"))
     await _until(lambda: "agents" not in frame.fields)
     await _bounded(rt.shutdown())
 
@@ -1850,7 +1976,7 @@ async def test_agents_watch_says_the_command_that_follows_a_child_s_log_running_
         _rows(model, _Screen(), tmp_path / "state" / "20261012-091500-ab12" / "transcript.jsonl")
     )
     rt = booted.runtime
-    commands = rt.root.get("commands")
+    commands = _held(rt, COMMANDS)
     await _background(rt, background=True)
     await _background(rt, background=True)
     await _until(lambda: model.hung == 1)

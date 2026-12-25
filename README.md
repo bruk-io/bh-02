@@ -11,27 +11,27 @@ version.
 
 ## The pattern
 
-**One rule.** A component is an async generator that yields effects. Its keyword-only
-parameters are its dependencies, `config` is its configuration, and what it provides is what it
-binds:
+**One rule.** A component is a function of a context and its `config` that yields the undo of
+each thing it does. It declares the keys it reads (`inject`) and the keys it binds (`provide`):
 
 ```python
-@component
-async def price_feed(*, feed: Feed) -> Effects:
-    sub: Sub = yield subscribe(feed)  # an effect: a step and its undo, as a value
+@component(inject=(FEED,), provide=(RECENT_PRICES,))
+async def price_feed(ctx: Context, config: FeedConfig) -> AsyncIterator[Inverse]:
+    sub = ctx[FEED].subscribe(config.symbol)  # a dependency, read by its key
+    yield sub.unsubscribe  # the undo of the line above
     buffer: list[float] = []
-    yield background(pump(sub, buffer))  # work this component owns
-    yield bind("recent_prices", lambda n=10: buffer[-n:])  # what it provides, under a key
+    yield while_up(pump(sub, buffer), lost(ctx))  # work this component owns (cordis-helpers)
+    ctx.set(RECENT_PRICES, lambda n=10: buffer[-n:])  # what it provides; cordis undoes it
 ```
 
-The component never touches the runtime. The runtime performs every effect, records every undo,
-and runs the undos in reverse when the component leaves.
+The component never drives the runtime. The runtime records every undo and runs them in reverse
+when the component leaves.
 
-**Keys, not imports.** Parts agree on a name, never on code. A consumer declares what it needs as
-a parameter named after the key, and annotates it with a `Protocol` of its own. cordis checks the
-bound value against that contract before the consumer's first effect. So a provider and a
-consumer can be written by people who have never met, and one provider can satisfy two
-consumers' different contracts.
+**Keys, not imports.** Parts agree on a key, never on each other's code. Parts that may not
+import each other keep their keys in a small library they all do (`libs/bh-02-keys`). A consumer
+checks the value under a key against a `Protocol` of its own before its first effect
+(`cordis_helpers.require`), so a provider and a consumer can be written by people who have never
+met, and one provider can satisfy two consumers' different contracts.
 
 **Reactive by construction.** A component runs only while every dependency is bound, and unloads
 before any of them is unbound. Replacing a binding reloads exactly the components that depend on
@@ -39,23 +39,24 @@ it, and nothing else. A failure during setup reverts only what landed.
 
 **Rows and layers.** A running program is a list of rows, each an `id`, the component that fills
 it (`use`), and its `config`. Rows come from layer files applied in order: a new id adds a row,
-an existing id replaces its fields. The loader watches those files, so **editing a layer reshapes
+an existing id replaces its fields. The host watches those files, so **editing a layer reshapes
 the running program**. Whoever edits it, a person, a script or a model, changes the program
 through the same mechanism, and cordis swaps only what changed.
 
 **Brokers.** For a collection many parts contribute to, one row binds the collection and the
-others `acquire` an entry in it. The registration's return value is its remover, so an entry
-leaves with the part that added it and nothing else reloads.
+others register an entry in it. The registration returns its remover and the part yields it, so an
+entry leaves with the part that added it and nothing else reloads.
 
 These guarantees are asserted as the paper's theorems over random histories of operations, in
-[`libs/cordis/tests/test_invariants.py`](libs/cordis/tests/test_invariants.py).
+[`libs/cordis/tests/test_cordis_invariants.py`](libs/cordis/tests/test_cordis_invariants.py).
 
 ## What's here
 
 | Path | What it is |
 |---|---|
-| [`libs/cordis`](libs/cordis) | the pattern: components, effects, keys, fibers, rows, layers, the loader |
-| [`libs/cordis-helpers`](libs/cordis-helpers) | small building blocks on cordis: a broker's registry, a set of hooks |
+| [`libs/cordis`](libs/cordis) | the pattern: components, effects, keys, fibers, the loader |
+| [`libs/cordis-helpers`](libs/cordis-helpers) | building blocks on cordis: layer files, plugins by name, a host's composition and its lifecycle events, a broker's registry, a set of hooks |
+| [`libs/bh-02-keys`](libs/bh-02-keys), [`libs/warden-keys`](libs/warden-keys) | the keys each program's plugins wire themselves by |
 | [`libs/host-paths`](libs/host-paths) | where the person's directories are, and every place reading a file goes through: the one definition for every package that trusts a file by where it is |
 | [`bh-02`](bh-02) | a coding agent built as cordis rows: its app in `app/`, its plugins in `plugins/` |
 | [`examples/warden`](examples/warden) | a process supervisor built the same way, with no model in it |
@@ -183,15 +184,15 @@ The techniques above, and where to read them in real code:
 
 | Technique | Implemented in | What it shows |
 |---|---|---|
-| **A resource's lifetime is a row's** (`enter`) | `warden:supervised`, `python:tool`, `tui:ui` | a process starts when its row loads and is terminated when it unloads; the Python process lives exactly as long as the `python` row; the terminal app's lifetime is the `ui` row's |
-| **A broker** (`acquire`, the remover as undo) | warden's `processes`; bh-02's `commands`, `frame` and `system` | each supervised process registers itself; slash commands register into `commands`; the status bar and palette are entries rows `acquire` in the app's `frame`; sections of the model's prompt are entries in `system`; each gone when its row goes |
+| **A resource's lifetime is a row's** (a yielded inverse) | `warden:supervised`, `python:tool`, `tui:ui` | a process starts when its row loads and is terminated when it unloads; the Python process lives exactly as long as the `python` row; the terminal app's lifetime is the `ui` row's |
+| **A broker** (the remover as undo) | warden's `processes`; bh-02's `commands`, `frame` and `system` | each supervised process registers itself; slash commands register into `commands`; the status bar and palette are entries rows register in the app's `frame`; sections of the model's prompt are entries in `system`; each gone when its row goes |
 | **One key, swappable providers** | bh-02's `model`, `runner`, `ui` rows | Claude or any OpenAI-compatible model behind `model`; brig's sandbox or none behind `runner`; tests put fakes in the same rows with `--patch` (`bh_02.testing`) |
 | **Reshaping by editing a layer** | `/model` (bh-02); adding a process (warden) | `/model claude/opus` writes the session's layer file and the loader swaps one row; a new `[[plugin]]` block in warden's layer starts one more process, touching nothing else |
 | **An operator over the loader** | `commands:operator` | `/rows`, `/explain`, `/restart` and `/clear` act on the running program through the loader's handle, queued as the operator row's own background work so a restart never cancels the command asking for it |
-| **Work a row owns, and its end** (`background`, `done`) | `chat:converse`, bh-02's bootstrap | the conversation is the chat row's background task, bound as `done`; the bootstrap waits on it and follows a new `done` when the chat row reloads, so `/model` never ends the session |
-| **Watching the program change** (`observe`) | `tui:ui` | the terminal app hears every lifecycle event and shows `↻ model reloaded` as rows reload |
+| **Work a row owns, and its end** (`while_up`, `done`) | `chat:converse`, bh-02's bootstrap | the conversation is the chat row's own task, bound as `done`; the bootstrap waits on it and follows a new `done` when the chat row reloads, so `/model` never ends the session |
+| **Watching the program change** (`lifecycle`) | `tui:ui` | the terminal app hears every lifecycle event and shows `↻ model reloaded` as rows reload |
 | **Two consumers, two contracts** | the `runner` key | the python row needs a start (`start`, `on_release`); the grades row needs each start's grades (`report`, `on_start`); each declares its own Protocol for the same value |
-| **Stable rows around volatile ones** | bh-02's `ui`, `status` and `grades` rows | the app's row depends on nothing but its config, so it never reloads; the small status-bar rows depend on what never restarts (the grades row is told each start by the runner), so `/clear` reloads none of the screen |
+| **Stable rows around volatile ones** | bh-02's `ui`, `status` and `grades` rows | the app's row depends on nothing but its config and the lifecycle events, so it never reloads; the small status-bar rows depend on what never restarts (the grades row is told each start by the runner), so `/clear` reloads none of the screen |
 | **A program's own user adds parts while it runs** | `extensions:process` | the model writes cordis components into the project's `.bh-02/plugins/`; each loads in the extensions process, a second jailed process, reaches bh-02 only through four keys that add (a command, a status field, prompt text, a tool whose calls run in that process), and is undone in reverse when its file changes or goes |
 | **Who owns the main thread** | `warden --tray` | the macOS menu-bar app needs the main thread, so the composition runs on a background thread and quitting the tray unwinds it through the same shutdown |
 
@@ -217,7 +218,7 @@ repository (`docs/spec/index.md`).
 ```sh
 scripts/check                              # format, lint, types, tests and the architecture gates
 scripts/check libs/cordis                  # the same for one package
-uv run pytest libs/cordis/tests/test_invariants.py -q   # the paper's theorems
+uv run pytest libs/cordis/tests/test_cordis_invariants.py -q   # the paper's theorems
 ```
 
 The boundaries (no plugin imports another, only a plugin's `wiring.py` and the app's shell know cordis, pure

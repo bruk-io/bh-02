@@ -1,4 +1,4 @@
-"""The frame's rows: the palette's (what it acquires), and the status row's model field as
+"""The frame's rows: the palette's (what it registers), and the status row's model field as
 the model row reloads (the status row itself: test_tui_wiring)."""
 
 from collections.abc import Callable, Mapping, Sequence
@@ -57,13 +57,19 @@ def _frame() -> Frame:
 
 async def test_the_palette_row_offers_the_broker_s_specs_read_when_the_palette_opens() -> None:
     class Commands:
+        def __init__(self) -> None:
+            self.offered: list[Mapping[str, Any]] = [{"name": "rows", "help": "the rows", "usage": ""}]
+
         def specs(self) -> Sequence[Mapping[str, Any]]:
-            return [{"name": "rows", "help": "the rows", "usage": ""}]
+            return list(self.offered)
 
     commands, frame = Commands(), _frame()
-    effects = await drive(palette(commands=commands, frame=frame))
-    assert [e.name for e in effects] == ["acquire"]
-    assert effects[0].args == (frame.commands, commands.specs)  # the method, not a snapshot
+    driven = await drive(palette, commands=commands, frame=frame)
+    assert driven.raised is None
+    commands.offered.append({"name": "late", "help": "registered after", "usage": ""})
+    assert [spec["name"] for spec in frame.offered_commands()] == ["rows", "late"]  # no snapshot
+    await driven.revert()
+    assert frame.offered_commands() == []
 
 
 def test_the_model_field_follows_the_model_row_as_it_reloads() -> None:

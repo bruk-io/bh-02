@@ -108,8 +108,7 @@ async def converse(
     and the new row reads it and sends it to the new loop, never the old one.
 
     A recoverable failure is shown and the chat carries on; anything else leaves, and the
-    bootstrap re-raises it. Returning is how the program ends: nothing is left running, so
-    the runtime is idle.
+    bootstrap re-raises it. Returning is how the program ends: the row's task (`done`) resolves.
     """
     while True:
         if jobs is not None:

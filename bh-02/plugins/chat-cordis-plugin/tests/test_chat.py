@@ -20,14 +20,14 @@ async def _until(condition: Callable[[], bool]) -> None:
 
 async def test_converse_replies_until_the_input_runs_out() -> None:
     echo, screen = Echo(), Screen()
-    await converse(echo, Typed("hello there", "  ", "again", None), screen)  # type: ignore[arg-type]
+    await converse(echo, Typed("hello there", "  ", "again", None), screen)
     assert echo.seen == ["hello there", "again"]  # the blank line was skipped
     assert screen.shown == ["hello there ", "again "]
 
 
 async def test_converse_shows_a_recoverable_failure_and_carries_on() -> None:
     screen = Screen()
-    await converse(Angry(), Typed("one", "two", None), screen)  # type: ignore[arg-type]
+    await converse(Angry(), Typed("one", "two", None), screen)
     assert screen.notices == ["slow down", "slow down"]
 
 
@@ -116,7 +116,7 @@ async def test_the_stop_notice_carries_the_notes_rows_have_for_it() -> None:
     typed.type(None)
     await asyncio.wait_for(session, 1)
     done = Screen()
-    await converse(Echo(), Typed("hi", None), done, commands)  # type: ignore[arg-type]
+    await converse(Echo(), Typed("hi", None), done, commands)
     assert all(e.get("type") != "note" for e in done.events)
 
 
@@ -124,7 +124,7 @@ async def test_a_line_the_commands_claim_goes_to_them_and_never_to_the_model() -
     """Which lines are commands is the `commands` value's to say (`claims`), not the chat's."""
     echo, screen, commands = Echo(), Screen(), Noted("/rows", "!ls", "/model haiku")
     lines = ("/rows", "/tmp/app.py is broken", "!ls", "/model haiku", None)
-    await converse(echo, Typed(*lines), screen, commands)  # type: ignore[arg-type]
+    await converse(echo, Typed(*lines), screen, commands)
     assert commands.ran == ["/rows", "!ls", "/model haiku"]
     assert echo.seen == ["/tmp/app.py is broken"]  # not claimed: the model's
     assert {"type": "note", "text": "ran /model haiku"} in screen.events
@@ -136,7 +136,7 @@ async def test_what_the_commands_hold_for_the_model_goes_with_the_next_message()
     nothing in front of it."""
     echo, screen = Echo(), Screen()
     lines = ("!git status", "/rows", "!ls", "what changed?", "and now?", None)
-    await converse(echo, Typed(*lines), screen, Noted())  # type: ignore[arg-type]
+    await converse(echo, Typed(*lines), screen, Noted())
     assert echo.seen == [
         "(the person ran git status)\n\n(the person ran ls)\n\nwhat changed?",
         "and now?",
@@ -164,7 +164,7 @@ async def test_a_command_running_when_the_person_leaves_is_cancelled_and_the_cha
             return "never"  # pragma: no cover
 
     commands, screen, typed = Hanging(), Screen(), Typed("!sleep 600")
-    session = asyncio.create_task(converse(Echo(), typed, screen, commands))  # type: ignore[arg-type]
+    session = asyncio.create_task(converse(Echo(), typed, screen, commands))
     await asyncio.wait_for(commands.started.wait(), 1)
     typed.interrupt()  # Ctrl-C stops a reply, not a command: it runs on
     # No event to wait for: a running command races only `input.closed()` (`_unless_closed`),
@@ -192,7 +192,7 @@ async def test_a_command_that_answers_runs_to_its_end_and_its_answer_is_shown() 
             return await super().run(line)
 
     commands, screen, typed, echo = Slow(), Screen(), Typed("!make"), Echo()
-    session = asyncio.create_task(converse(echo, typed, screen, commands))  # type: ignore[arg-type]
+    session = asyncio.create_task(converse(echo, typed, screen, commands))
     await asyncio.wait_for(commands.started.wait(), 1)  # the command is running
     typed.interrupt()
     # No event to wait for: as above, a running command races only `input.closed()`, never
@@ -240,6 +240,6 @@ async def test_what_a_command_holds_never_reaches_a_reply_already_running() -> N
 async def test_a_command_that_answers_with_events_has_them_shown_as_they_are() -> None:
     """`/clear` answers `cleared` then a note: the ui is shown both, in order, and no model."""
     echo, screen = Echo(), Screen()
-    await converse(echo, Typed("/clear", None), screen, Noted())  # type: ignore[arg-type]
+    await converse(echo, Typed("/clear", None), screen, Noted())
     assert screen.events == [{"type": "cleared"}, {"type": "note", "text": "cleared"}]
     assert echo.seen == []

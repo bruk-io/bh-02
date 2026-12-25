@@ -69,7 +69,7 @@ _NOT_TERMINAL = (
 )
 
 # What every unit may import besides itself.
-_LIBRARIES = ("cordis", "cordis_helpers", "host_paths")
+_LIBRARIES = ("cordis", "cordis_helpers", "host_paths", "bh_02_keys", "warden_keys")
 
 
 def units() -> tuple[str, ...]:

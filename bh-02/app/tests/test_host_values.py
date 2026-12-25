@@ -75,7 +75,7 @@ def test_the_bh_02_command_boots_handing_the_jail_the_directories_bh_02_runs_cod
     composition: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The launch hands the jail the directory of every package bh-02 runs code from
-    (`host.code`): its own, cordis's, cordis_helpers's, brig's and each installed plugin's, as
+    (`host.code`): its own, bh_02_keys', cordis's, cordis_helpers's, brig's and each installed plugin's, as
     installed, found by name. With this editable install those are the workspace's `src/<package>`
     directories, whose modules bh-02 imports (which no input may write when bh-02 works on its own
     checkout), and the extensions process imports cordis from one (which a Linux jail must let it
@@ -96,7 +96,7 @@ def test_the_bh_02_command_boots_handing_the_jail_the_directories_bh_02_runs_cod
     plugins = [ep.module for ep in importlib.metadata.entry_points(group="cordis.plugins")]
     assert code == list(code_directories(code_packages(plugins)))
     packages = code_packages(plugins)
-    assert packages[:5] == ("bh_02", "cordis", "cordis_helpers", "brig", "host_paths")
+    assert packages[:6] == ("bh_02", "bh_02_keys", "cordis", "cordis_helpers", "brig", "host_paths")
     assert {"memory_cordis_plugin", "extensions_cordis_plugin", "python_cordis_plugin"} <= set(packages)
     shipped = Path(memory_cordis_plugin.__file__).with_name("memory.py")
     assert str(shipped.parent) in code and str(Path(cordis.__file__).parent) in code
@@ -128,6 +128,7 @@ def test_a_package_s_code_is_where_it_is_installed_as_named_and_as_it_resolves(
     assert "pkg_for_code_dirs" not in sys.modules and "mod_for_code_dirs" not in sys.modules
     assert code_packages(["python_cordis_plugin", "a.b", "cordis", ""]) == (
         "bh_02",
+        "bh_02_keys",
         "cordis",
         "cordis_helpers",
         "brig",

@@ -3,8 +3,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from cordis.loader import resolve
-from cordis.testing import drive
+from bh_02_keys import APPROVAL, RUNNER
+from cordis_helpers import resolve
 from runner_cordis_plugin import (
     PLANNED,
     UNENFORCED,
@@ -15,6 +15,7 @@ from runner_cordis_plugin import (
     approval,
     is_confined,
 )
+from runner_cordis_plugin.testing import BroughtUp
 
 
 @dataclass(frozen=True)
@@ -140,18 +141,16 @@ def test_confined_is_read_from_the_runner_each_time() -> None:
     assert not granted.confined and not granted.unasked(_QUESTION)
 
 
-async def test_the_row_binds_approval_over_the_runner() -> None:
+async def test_the_row_binds_approval_over_the_runner(brought_up: BroughtUp) -> None:
     runner = _Runner(UNENFORCED)
-    effects = await drive(approval(runner=runner))
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "approval")]
-    assert effects[0].args[1] == Approval(runner)
+    assert await brought_up(approval, APPROVAL, {RUNNER: runner}) == Approval(runner)
 
 
 def test_the_row_depends_on_the_runner_alone() -> None:
     """`/clear` restarts the python tool: the approval row, and the loop's and the extensions'
     hold on it, stay up; asking is the asker's (`output.confirm`), so a new ui reloads none of it."""
     row = resolve("runner:approval")
-    assert row.inject == {"runner"} and row.provides == {"approval"}
+    assert set(row.inject) == {RUNNER} and row.provide == {APPROVAL}
 
 
 def test_a_confined_runner_that_cannot_jail_here_is_not_confined_before_any_start() -> None:

@@ -10,7 +10,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import pytest
 
@@ -39,7 +39,8 @@ from agent_cordis_plugin import (
     transcript,
 )
 from agent_cordis_plugin.testing import noon, on
-from cordis import Effects, Inspection, Runtime, bind, component
+from bh_02_keys import APPROVAL, EXECUTOR, LOOP, MODEL, OUTPUT, SYSTEM, TOOLS, TRANSCRIPT
+from cordis import Component, Context, Runtime, component
 from cordis_helpers import Hooks
 
 type Json = Mapping[str, Any]
@@ -145,6 +146,10 @@ class Person:
         return Answer.YES if await self.confirm(question) else Answer.NO
 
 
+def _saying(line: str) -> Callable[[Json], str]:
+    return lambda input: line
+
+
 def text(s: str) -> Json:
     return {"type": "text", "text": s}
 
@@ -233,13 +238,69 @@ async def test_each_input_is_put_to_approval_and_a_no_runs_nothing() -> None:
     assert shouting.ran == ["y"]  # the no reached the model as text, and the yes ran
 
 
+def _swapping(change: str) -> tuple[ToolBroker, Person, Shouting, Shouting]:
+    """A `python` tool, and a person who says yes after its row left while they were asked:
+    `gone` (nothing registers again), `restarted` (the same tool afresh) or `changed` (a tool of
+    the name that would have been asked about otherwise)."""
+    before, after = Shouting(), Shouting()
+    tools = ToolBroker()
+
+    def register(shouting: Shouting, runs: str) -> Callable[[], None]:
+        async def run(input: Json) -> Json:
+            return {"content": await shouting.run(str(input["code"]))}
+
+        return tools.register(PYTHON, run, runs=runs, show=_saying("run it"))
+
+    remove = register(before, "jail")
+
+    class Swapping(Person):
+        async def confirm(self, question: Json) -> bool:
+            remove()
+            if change != "gone":
+                register(after, "host" if change == "changed" else "jail")
+            return await super().confirm(question)
+
+    return tools, Swapping(True), before, after
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [("gone", "is not running now"), ("restarted", "GO"), ("changed", "changed while")],
+)
+async def test_after_a_yes_a_call_runs_through_the_tool_its_name_has_then(change: str, said: str) -> None:
+    """The person can take minutes, and a tool's row can leave meanwhile: what was registered
+    when they were asked is not run. The one registered now is, when the person's yes covers it."""
+    tools, person, before, after = _swapping(change)
+    transcript = MemoryTranscript()
+    scripted = Scripted([call("c1", "python", code="go")], [text("done")])
+    await _collect(LoopModel(scripted, tools, transcript, person, wait=0.05), "go")
+    (answer,) = [str(m["content"]) for m in transcript.messages if m["role"] == "tool"]
+    assert said in answer, answer
+    assert before.ran == [] and after.ran == (["go"] if change == "restarted" else [])
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [("gone", "no python tool now"), ("restarted", "GO"), ("changed", "changed while")],
+)
+async def test_after_a_yes_a_call_an_input_made_runs_through_the_tool_its_name_has_then(
+    change: str, said: str
+) -> None:
+    tools, person, before, after = _swapping(change)
+    model = LoopModel(Scripted(), tools, MemoryTranscript(), person)
+    answered = await model.nested("python", {"code": "go"})
+    assert said in answered["content"], answered
+    assert answered["failed"] is (change != "restarted")
+    assert before.ran == [] and after.ran == (["go"] if change == "restarted" else [])
+
+
 async def test_a_call_runs_unasked_when_the_rule_says_so_else_on_the_person_s_answer() -> None:
     """`Asked`, what the loop row builds from the `approval` rule and the `output`: a call the rule
     lets run unasked never reaches the person; any other is theirs to answer."""
 
     class Rule:
         def unasked(self, question: Json) -> bool:
-            return question.get("runs", "jail") == "jail"
+            return bool(question.get("runs", "jail") == "jail")
 
     person = Person(False, True)
     asked = Asked(Rule(), person)
@@ -290,10 +351,10 @@ async def test_a_failed_step_answers_its_message_so_the_next_request_does_not_as
 async def test_swapping_the_model_reloads_the_loop_and_keeps_the_transcript() -> None:
     first, second = Scripted([text("one")]), Scripted([text("two")])
 
-    def model_row(what: object) -> object:
-        @component
-        async def model() -> Effects:
-            yield bind("model", what)
+    def model_row(what: object) -> Component[None]:
+        @component(provide=(MODEL,))
+        def model(ctx: Context, config: None) -> None:
+            ctx.set(MODEL, what)
 
         return model
 
@@ -301,35 +362,38 @@ async def test_swapping_the_model_reloads_the_loop_and_keeps_the_transcript() ->
         def text(self) -> str:
             return ""
 
-    @component
-    async def shouting_and_system() -> Effects:
-        yield bind("tools", as_tool(Shouting()))
-        yield bind("system", Nowhere())
-        yield bind("approval", Confined())
-        yield bind("output", Confined())
+    @component(provide=(TOOLS, SYSTEM, APPROVAL, OUTPUT))
+    def shouting_and_system(ctx: Context, config: None) -> None:
+        ctx.set(TOOLS, as_tool(Shouting()))
+        ctx.set(SYSTEM, Nowhere())
+        ctx.set(APPROVAL, Confined())
+        ctx.set(OUTPUT, Confined())
 
     rt = Runtime()
-    rt.mount(transcript, id="transcript")
-    rt.mount(asides, id="asides")
-    executor_fiber = rt.mount(executor, id="executor")
-    rt.mount(loop, id="loop")
-    shouting_fiber = rt.mount(shouting_and_system, id="shouting")
-    row = rt.mount(model_row(first), id="model")
+    rt.root.use(transcript)
+    rt.root.use(asides)
+    rt.root.use(executor)
+    rt.root.use(loop)
+    rt.root.use(shouting_and_system)
+    row: Any = rt.root.use(model_row(first))
     await rt.settle()
-    assert await _collect(rt.root.get("loop"), "first") == "one"
+    offered, running = rt.root.get(TOOLS), rt.root.get(EXECUTOR)
+    assert await _collect(cast(Any, rt.root.get(LOOP)), "first") == "one"
 
-    await row.retire()
+    row.retire()
+    await row
+    rt.remove(row)  # a retired row holds what it provides until it is removed
     await rt.settle()
-    assert rt.root.get("loop") is None  # the loop unloaded with its model
-    rt.mount(model_row(second), id="model")
+    assert rt.root.get(LOOP) is None  # the loop unloaded with its model
+    rt.root.use(model_row(second))
     await rt.settle()
-    assert await _collect(rt.root.get("loop"), "second") == "two"
-    kept = rt.root.get("transcript")
+    assert await _collect(cast(Any, rt.root.get(LOOP)), "second") == "two"
+    kept: Any = rt.root.get(TRANSCRIPT)
     # one conversation (its first message told the date first)
     said = [m for m in kept.messages if m["role"] != "tools"]
     assert [m["content"].rpartition("\n\n")[2] for m in said] == ["first", "one", "second", "two"]
-    assert Inspection(rt).fiber("shouting") is shouting_fiber  # the shouting row stayed up throughout
-    assert Inspection(rt).fiber("executor") is executor_fiber  # and so did the call in flight's
+    assert rt.root.get(TOOLS) is offered  # the shouting row stayed up throughout
+    assert rt.root.get(EXECUTOR) is running  # and so did the call in flight's
     await rt.shutdown()
 
 
@@ -642,7 +706,7 @@ async def test_a_stopped_reply_closes_its_model_step_at_once() -> None:
 
     reply = LoopModel(Streaming(), as_tool(Shouting()), MemoryTranscript(), Confined()).reply("go")
     assert (await anext(reply)) == text("a")
-    await reply.aclose()  # the person pressed Ctrl-C: chat closes the reply
+    await cast(Any, reply).aclose()  # the person pressed Ctrl-C: chat closes the reply
     assert closed == [True]
 
 
@@ -671,7 +735,7 @@ async def test_a_reply_closed_mid_stream_answers_its_message_with_what_it_said_a
     model = LoopModel(story, as_tool(Shouting()), transcript, Confined())
     reply = model.reply("tell me a long story")
     assert (await anext(reply)) == text("Once upon")
-    await reply.aclose()  # the ui stopped reading and closed the reply: Ctrl-C
+    await cast(Any, reply).aclose()  # the ui stopped reading and closed the reply: Ctrl-C
     assert _bare(transcript.messages[-1]) == {"role": "assistant", "content": f"Once upon\n\n{STOPPED}"}
     assert await _collect(model, "say NEXT-OK") == "NEXT-OK"
     # the next request answers the stopped message, so the model is not asked it again
@@ -800,7 +864,7 @@ async def test_the_asides_told_with_a_result_are_kept_on_its_entry_beside_what_t
 
     functions: Hooks[Callable[[Json], str]] = Hooks()
     for said in ("Zebra: another row's aside.", "From a.md, a rule for *.py:\n\nOne.\n\n(Two.)", ""):
-        functions.add(lambda input, said=said: said)
+        functions.add(_saying(said))
     transcript = MemoryTranscript()
     scripted = Scripted(
         [call("c1", "python", code="a"), call("c2", "nope", code="b"), call("c3", "python", code="c")],
@@ -1196,7 +1260,7 @@ async def test_the_transcript_is_flushed_after_a_reply_the_ui_closed_mid_stream(
     transcript = _Flushing()
     reply = LoopModel(_Story(), as_tool(Shouting()), transcript, Confined()).reply("tell me a long story")
     assert (await anext(reply)) == text("Once upon")
-    await reply.aclose()  # Ctrl-C: chat closes the reply, which awaits the flush before it ends
+    await cast(Any, reply).aclose()  # Ctrl-C: chat closes the reply, which awaits the flush before it ends
     assert transcript.messages[-1]["content"].endswith(STOPPED)
     assert transcript.flushed == [len(transcript.messages)]
 

@@ -13,19 +13,34 @@ from importlib import resources
 from importlib.resources.abc import Traversable
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 from bh_02.sessions import Listing
-from cordis import Booted, Effects, Event, Inspection, Row, Runtime, bind, boot, component, enter
-from cordis.composition import Entry, compose
-from cordis.loader import read_layer, resolve
+from bh_02_keys import DONE, HOST, LIFECYCLE, LOADER, SESSION
+from cordis import Context, CordisError, component
+from cordis.composition import Entry
+from cordis_helpers import (
+    Composition,
+    LifecycleEvent,
+    Row,
+    Watched,
+    compose,
+    configured,
+    providing,
+    read_layer,
+    require,
+    resolve,
+    while_up,
+)
 from host_paths import Appender, config_home, passes, roots, state_home
 
 __all__ = [
+    "Booted",
     "CompositionError",
     "LayerError",
     "NotStarted",
     "Recoverable",
+    "booted",
     "code_directories",
     "key_variables",
     "models_keys",
@@ -51,23 +66,21 @@ class Recoverable(Protocol):
 @runtime_checkable
 class _ChatDone(Awaitable[None], Protocol):
     """The shape `_await_chat` needs of `done` (CONTRACTS.md): awaitable, and able to say
-    whether it was itself cancelled. Not `asyncio.Task` directly: a parameterized generic
-    is not a class cordis can use as a contract (`isinstance` refuses one), so a Protocol
-    of bh-02's own is the same move every other consumer in this codebase already makes.
+    whether it was itself cancelled. A Protocol of bh-02's own, since a parameterized generic
+    (`asyncio.Task[None]`) is not a class `isinstance` accepts.
     """
 
     def cancelled(self) -> bool: ...
 
 
-@component
-async def shell(*, done: _ChatDone) -> Effects:
+@component(inject=(DONE,))
+def shell(ctx: Context, config: object) -> None:
     """Exists only to declare the shell's own dependency on `done` (CONTRACTS.md), mounted as an
-    extra row by `run()`. Its presence and shape are then checked the way any component's
-    dependency is: `unsatisfiable()` before any effect runs, `check_contract` at commit,
-    and a `shell` row that never activates is just another row `_raise_if_stalled`
-    already reports — no bespoke check in the bootstrap itself.
+    extra row by `run()`. A chat row that never binds `done` leaves this row waiting on it, and a
+    `done` of the wrong shape fails it, so `_raise_if_stalled` reports either as it does any
+    other row: no bespoke check in the bootstrap itself.
     """
-    yield enter(contextlib.nullcontext())
+    require(ctx[DONE], _ChatDone, "shell: done")
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,11 +196,11 @@ def memory_directory(project: Path, environ: Mapping[str, str], home: Path) -> s
 
 
 #: The packages bh-02 runs code from besides its plugins: the app, and the libraries they import.
-_OWN_PACKAGES = ("bh_02", "cordis", "cordis_helpers", "brig", "host_paths")
+_OWN_PACKAGES = ("bh_02", "bh_02_keys", "cordis", "cordis_helpers", "brig", "host_paths")
 
 
 def code_packages(plugins: Iterable[str]) -> tuple[str, ...]:
-    """The packages bh-02 runs code from, by name: its own (the app, cordis, cordis_helpers,
+    """The packages bh-02 runs code from, by name: its own (the app, bh_02_keys, cordis, cordis_helpers,
     brig, host_paths), then the top-level package of each installed plugin (`plugins`: the modules the
     `cordis.plugins` entry points name), each once. A layer may name any of them, so bh-02 may
     import it."""
@@ -221,20 +234,34 @@ def code_directories(packages: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(str(path) for each in named for path in (each, each.resolve())))
 
 
-@component(provides=("host",))
-async def host(*, config: _Host) -> Effects:
+def _host_of(config: object) -> _Host:
+    """The `host` value a row's config says: its lists as the tuples `_Host` holds."""
+    given = configured(config, _Host, "host")
+    return _Host(
+        paths=tuple(given.paths),
+        secrets=tuple(given.secrets),
+        trusted=tuple(given.trusted),
+        code=tuple(given.code),
+        auto_memory=given.auto_memory,
+        key_envs={variable: tuple(names) for variable, names in given.key_envs.items()},
+        models_file=given.models_file,
+    )
+
+
+@component(provide=(HOST,))
+def host(ctx: Context, config: object) -> None:
     """Binds what the host is (the layer files `run()` was given, what no input may read
     or write (the sessions' state), bh-02's own code, the auto memory directory), mounted
     by `run()` as a row of its own, so a jail can keep an input from rewriting the program it
     runs in."""
-    yield bind("host", config)
+    ctx.set(HOST, _host_of(config))
 
 
-@component(provides=("session",))
-async def session(*, config: Listing) -> Effects:
+@component(provide=(SESSION,))
+def session(ctx: Context, config: object) -> None:
     """Binds the running session (CONTRACTS.md: session), mounted by `run()` as a row of its
     own, so the status bar can show its id without knowing where sessions live."""
-    yield bind("session", config)
+    ctx.set(SESSION, configured(config, Listing, "session"))
 
 
 class CompositionError(Exception):
@@ -296,11 +323,11 @@ def _row_without_use(layers: Iterable[tuple[str, Iterable[Row]]]) -> str | None:
 
 
 def _unresolved_line(entry: Entry, error: Exception) -> str:
-    """One unresolved row as the loader says it once mounted (`cordis.loader.describe`, which `/rows`
-    shows): the error, then the `use` the layer wrote and what `resolve` noted on the error (the
-    plugins installed). A test holds the two together."""
+    """One unresolved row as the loader says it once mounted (`cordis_helpers.describe`, which
+    `/rows` shows): the error, then the `use` the layer wrote and what `resolve` noted on the error
+    (the plugins installed). A test holds the two together."""
     noted = "".join(f"; {note}" for note in getattr(error, "__notes__", ()))
-    return f"{entry.id}: unresolved: {type(error).__name__}: {error} (use {entry.use!r}{noted})"
+    return f"{entry.id}: unresolved: {type(error).__name__}: {error} (use {entry.url!r}{noted})"
 
 
 def _unresolved(entries: Iterable[Entry]) -> list[str]:
@@ -311,7 +338,7 @@ def _unresolved(entries: Iterable[Entry]) -> list[str]:
         if entry.disabled:
             continue
         try:
-            resolve(entry.use)
+            resolve(entry.url)
         except Exception as error:  # importing a module runs it and it can raise anything, as in the loader
             lines.append(_unresolved_line(entry, error))
     return lines
@@ -324,10 +351,10 @@ def layers() -> list[Traversable]:
     return [resources.files("bh_02") / "bh-02.toml"]
 
 
-# The lifecycle events a session keeps in its `rows.jsonl` (decision-0009, Row reloads). cordis emits no
-# `restart`: a row restarted (`Loader.restart`, as `/clear` does) ends its old fiber `unloading` and
-# `inactive`, and its new fiber starts with a `reload`, so a restart is kept as that `reload` (as is a
-# row coming up for the first time). `failed` is a row whose setup raised.
+# The lifecycle events a session keeps in its `rows.jsonl` (decision-0009, Row reloads). There is no
+# `restart` event: a row restarted (`Composition.restart`, as `/clear` does) ends its old fiber
+# `unloading` and `inactive`, and its new fiber starts with a `reload`, so a restart is kept as that
+# `reload` (as is a row coming up for the first time). `failed` is a row whose setup raised.
 _KEPT = frozenset({"reload", "failed"})
 _RUN = "run"  # the kind of the line that marks a run's start in `rows.jsonl`; it names no row
 
@@ -338,7 +365,7 @@ def _stamp(moment: datetime.datetime) -> str:
     return moment.astimezone(datetime.UTC).isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
 
 
-def _row_line(event: Event, at: datetime.datetime) -> bytes | None:
+def _row_line(event: LifecycleEvent, at: datetime.datetime) -> bytes | None:
     """The line of `rows.jsonl` for a lifecycle `event` heard at `at` (aware): one JSON object,
     `{at, kind, row, error?}`, ending in a newline; the event's fiber is the row, a sub-agent's
     (`agents/NAME/...`) included. None for an event the session does not keep."""
@@ -386,17 +413,18 @@ def _stopped_line(path: Path, stopped: _RowLogStop | None) -> str | None:
     )
 
 
-@contextlib.asynccontextmanager
-async def _row_log(
-    runtime: Runtime, path: Path | None, report: Callable[[str], None] | None
-) -> AsyncIterator[None]:
-    """Keep the lifecycle events that count (`_KEPT`) in the session's `rows.jsonl`, at `path`, while
-    the body runs; with no path, keep none. The shell hears every row's events, a sub-agent's
-    included, as `--trace` does. The first line it writes, before any row's, marks this run's start
-    (`_run_line`): a session resumed goes on in the same file, and the line is where one run's rows end
-    and the next one's begin.
+type _Listener = Callable[[LifecycleEvent], None]
 
-    A listener runs on the event loop the TUI shares, inside the transition that emitted the event, so
+
+@contextlib.asynccontextmanager
+async def _row_log(path: Path | None, report: Callable[[str], None] | None) -> AsyncIterator[list[_Listener]]:
+    """Keep the lifecycle events that count (`_KEPT`) in the session's `rows.jsonl`, at `path`, while
+    the body runs; with no path, keep none. The body is handed the listeners to hear the composition
+    with (one, or none): it hears every row's events, a sub-agent's included, as `--trace` does. The
+    first line it writes, before any row's, marks this run's start (`_run_line`): a session resumed
+    goes on in the same file, and the line is where one run's rows end and the next one's begin.
+
+    A listener runs on the event loop the TUI shares, inside the transition that said the event, so
     this one only queues the line to a `host_paths.Appender`, which writes it on a thread, in order, at
     0600 and through no link; the log is closed (every line written) once the body, which unwinds the
     rows, is done. A write that fails (the disk is full, the session's directory is gone) ends the log
@@ -406,30 +434,96 @@ async def _row_log(
     where the write failed, not when the shell heard of it), and the error.
     """
     if path is None:
-        yield
+        yield []
         return
     appender = Appender(str(path))  # opened by the first write, on its thread
+    kept = [True]
 
-    def hear(event: Event) -> None:
-        if (line := _row_line(event, datetime.datetime.now(datetime.UTC))) is None:
+    def hear(event: LifecycleEvent) -> None:
+        if not kept[0] or (line := _row_line(event, datetime.datetime.now(datetime.UTC))) is None:
             return
         try:
             appender.append(line)
         except OSError:  # an earlier write failed, and the appender keeps it: nothing after it is written
-            runtime.listeners.remove(hear)
+            kept[0] = False
 
     appender.append(_run_line(datetime.datetime.now(datetime.UTC)))  # the first write: it opens the file
-    runtime.listeners.append(hear)
     try:
-        yield
+        yield [hear]
     finally:
-        if hear in runtime.listeners:
-            runtime.listeners.remove(hear)
+        kept[0] = False
         # a failure, even one the listener did not hear of, stays with the appender (`_stopped` reads it)
         with contextlib.suppress(OSError):
             await appender.close()
         if (line := _stopped_line(path, _stopped(appender))) is not None and report is not None:
             report(line)
+
+
+@dataclass(frozen=True, slots=True)
+class Booted:
+    """A composition that is up: its runtime, and the composition of its layers, which is the value
+    under `loader`."""
+
+    runtime: Watched
+    loader: Composition
+
+
+_WATCH_SECONDS = 0.5
+
+
+@contextlib.asynccontextmanager
+async def booted(
+    layers: Iterable[str | Path],
+    overrides: Iterable[Row] = (),
+    *,
+    listeners: Iterable[_Listener] = (),
+    report: Callable[[str], None] | None = None,
+    watch: float | None = _WATCH_SECONDS,
+) -> AsyncIterator[Booted]:
+    """The composition of `layers` (patched by `overrides`), up for as long as the body runs, its
+    rows settled, and taken down however the body ends.
+
+    The host publishes two values of its own before any row: `loader` (the `Composition`) and
+    `lifecycle` (the events each row's changes say). `listeners` hear those events from the first
+    row of the layers on. The layer files are then watched every `watch` seconds and reconciled
+    to when they change (`None`: not watched); `report` hears about a change that could not be
+    applied, and about a row whose declared dependency no row can provide, checked once before
+    any row starts.
+
+    Raises:
+        NotStarted: the layers cannot be composed into rows (two rows claim one key, say).
+    """
+    say: Callable[[str], None] = report if report is not None else lambda line: None
+    runtime = Watched()
+    composition = Composition(runtime, [str(layer) for layer in layers], overrides)
+    watching: Callable[[], Awaitable[None]] | None = None
+    try:
+        runtime.root.use(providing(LOADER, composition))
+        runtime.root.use(providing(LIFECYCLE, runtime.lifecycle))
+        await runtime.settle()
+        for listener in listeners:
+            runtime.lifecycle.add(listener)
+        try:
+            for rid, missing in composition.unsatisfiable((LOADER, LIFECYCLE)).items():
+                say(f"{rid} needs {', '.join(missing)}; no row that can start provides it")
+            await composition.reload()
+        except (CordisError, OSError, ValueError) as error:
+            raise NotStarted(f"could not start:\n{error}") from error
+        if watch is not None:
+            watching = while_up(
+                composition.watch(say, watch),
+                lambda error: say(f"no longer watching the layers: {error!r}"),
+            )
+        await runtime.settle()
+        yield Booted(runtime, composition)
+    finally:
+        # The runtime is shut down however this ends, a cancellation mid-boot included: rows
+        # left on the loop are cancelled at once when it closes, and a row cancelled before its
+        # task began leaves its parent waiting on it for ever (TASK-0202).
+        if watching is not None:
+            await watching()
+        await composition.close()  # a restart still in flight mounts nothing into what is leaving
+        await runtime.shutdown()
 
 
 async def run(
@@ -512,80 +606,67 @@ async def run(
         raise LayerError(problem)
     if unresolved := _unresolved(compose([*(rows for _, rows in read), last])):
         raise NotStarted("could not start:\n" + "\n".join(unresolved))
-    rt = Runtime()
-    if trace is not None:
-        rt.listeners.append(lambda event: trace(str(event)))
-    async with _row_log(rt, row_log, report):
-        # The runtime is shut down however the run ends, a cancellation mid-boot included: rows
-        # left on the loop are cancelled at once when it closes, and a row cancelled before its
-        # task began leaves its parent waiting on it for ever (TASK-0202).
-        try:
-            booted: Booted = await boot(paths, last, rt, report=report)
-            _raise_if_stalled(booted, "could not start", NotStarted)
-            await _await_chat(booted)
-            _raise_if_stalled(booted, "stopped early")
-        finally:
-            await rt.shutdown()
+    traced: list[_Listener] = [] if trace is None else [lambda event: trace(str(event))]
+    async with (
+        _row_log(row_log, report) as kept,  # open until the rows have unwound
+        booted(paths, last, listeners=[*traced, *kept], report=report) as up,
+    ):
+        _raise_if_stalled(up, "could not start", NotStarted)
+        await _await_chat(up)
+        _raise_if_stalled(up, "stopped early")
 
 
-async def _await_chat(booted: Booted) -> None:
+async def _await_chat(up: Booted) -> None:
     """Wait for the chat row's `done` task, not every fiber's background work.
 
     `shell` (mounted alongside every composition `run()` boots) declares `done` as its
-    own dependency, so by the time `_raise_if_stalled(booted, "could not start")` has
-    passed, cordis has already confirmed it is bound and shaped right: nothing left to
-    check here but the wait itself.
+    own dependency, so by the time `_raise_if_stalled(up, "could not start")` has
+    passed, it is bound and shaped right: nothing left to check here but the wait itself.
 
-    A CancelledError raised *because that task was itself cancelled* means the chat row's own
-    fiber deactivated and cancelled its own task through the ordinary undo path. Usually it
-    comes straight back: a dependency was *replaced* (the model reloaded by a layer edit, a
-    `/model`, a `/clear`), the chat row reloaded against it, and it bound a new `done`, which is
-    then followed. If no new `done` appears once the runtime settles, the chat row stopped, for
-    `_raise_if_stalled("stopped early")` to diagnose next. A CancelledError reaching this
-    `await` any other way (this coroutine itself was cancelled, e.g. by an external
-    shutdown) is not the task's and must propagate. Any other exception is the work's own
-    and propagates as `idle()` used to re-raise it.
+    A `done` found cancelled means the chat row's own fiber deactivated and cancelled its own
+    task through the ordinary undo path. Usually it comes straight back: a dependency was
+    *replaced* (the model reloaded by a layer edit, a `/model`, a `/clear`), the chat row
+    reloaded against it, and it bound a new `done`, which is then followed. If no new `done`
+    appears once the composition settles, the chat row stopped, for
+    `_raise_if_stalled("stopped early")` to diagnose next. The task is waited on, not awaited, so
+    a cancellation of this coroutine (an external shutdown) is its own and propagates. Any
+    other exception is the work's own and propagates.
     """
-    task: _ChatDone = booted.runtime.root.get("done")
+    task = asyncio.ensure_future(_chat_done(up))
     while True:
-        try:
-            await task
-            break  # the chat row finished its own work
-        except asyncio.CancelledError:
-            if not task.cancelled():
-                raise
-        await booted.runtime.settle()
-        following: _ChatDone | None = booted.runtime.root.get("done")
-        if following is None or following is task:
+        await asyncio.wait((task,))
+        if not task.cancelled():
+            task.result()  # the chat row finished its own work, or raises what ended it
+            break
+        await up.loader.settle()
+        if up.runtime.root.get(DONE) is None:
             break  # stopped, and not restarted
+        following = asyncio.ensure_future(_chat_done(up))
+        if following is task:
+            break
         task = following
-    await booted.runtime.settle()
+    await up.loader.settle()
 
 
-def _raise_if_stalled(booted: Booted, what: str, error: type[CompositionError] = CompositionError) -> None:
+def _chat_done(up: Booted) -> Awaitable[None]:
+    """What the chat row has bound as `done` now; the caller has seen that it is bound."""
+    return cast(_ChatDone, up.runtime.root.get(DONE))
+
+
+def _raise_if_stalled(up: Booted, what: str, error: type[CompositionError] = CompositionError) -> None:
     """Fail (`error`) with what cordis knows about every row that is not ACTIVE, or return
-    quietly. A loader that never came up (a layer that can't be read or composed) is its own
-    diagnosis."""
-    if booted.loader is None:
-        raise error(f"{what}:\n{Inspection(booted.runtime).explain('loader')}")
-    stalled = {row: state for row, state in booted.loader.status().items() if _is_stalled(state)}
-    if not stalled:
-        return
-    view = Inspection(booted.runtime)
-    # a row with a fiber gets cordis's diagnosis; a row without one (unresolved) gets its status
-    lines = [
-        view.explain(row) if view.fiber(row) is not None else f"{row}: {state}"
-        for row, state in stalled.items()
-    ]
-    raise error(f"{what}:\n" + "\n".join(lines))
+    quietly."""
+    stalled = {row: state for row, state in up.loader.status().items() if _is_stalled(state)}
+    if stalled:
+        raise error(f"{what}:\n" + "\n".join(up.loader.explain(row) for row in stalled))
 
 
 def _is_stalled(state: str) -> bool:
     """A row that should be running and is not.
 
     `disabled` is a choice, not a stall. A row whose *background* work died
-    (`Loader.describe`'s "active, work failed: ..." — task-0005) is not a stall either: the
-    fiber is still ACTIVE, its setup and binds still stand (cordis/README.md), and that
+    (`describe`'s "active, work failed: ..." — task-0005) is not a stall either: the
+    fiber is still ACTIVE, its setup and binds still stand, and that
     failure reaches `run()` through the chat row's own `done` await, not through this check.
     Without this, a fast failure can race `_raise_if_stalled("could not start")` and get
     reported as a composition error instead of the Recoverable failure it actually is.

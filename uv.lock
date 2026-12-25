@@ -6,6 +6,7 @@ requires-python = ">=3.15"
 members = [
     "agent-cordis-plugin",
     "bh-02",
+    "bh-02-keys",
     "chat-cordis-plugin",
     "commands-cordis-plugin",
     "cordis",
@@ -20,6 +21,7 @@ members = [
     "tui-cordis-plugin",
     "warden",
     "warden-cordis-plugin",
+    "warden-keys",
     "warden-systray-cordis-plugin",
 ]
 
@@ -43,6 +45,7 @@ name = "agent-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/agent-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
     { name = "cordis-helpers" },
     { name = "host-paths" },
@@ -50,6 +53,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "cordis", editable = "libs/cordis" },
     { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "host-paths", editable = "libs/host-paths" },
@@ -136,10 +140,12 @@ version = "0.1.0"
 source = { editable = "bh-02/app" }
 dependencies = [
     { name = "agent-cordis-plugin" },
+    { name = "bh-02-keys" },
     { name = "chat-cordis-plugin" },
     { name = "click" },
     { name = "commands-cordis-plugin" },
     { name = "cordis" },
+    { name = "cordis-helpers" },
     { name = "extensions-cordis-plugin" },
     { name = "host-paths" },
     { name = "memory-cordis-plugin" },
@@ -153,10 +159,12 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "agent-cordis-plugin", editable = "bh-02/plugins/agent-cordis-plugin" },
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "chat-cordis-plugin", editable = "bh-02/plugins/chat-cordis-plugin" },
     { name = "click", specifier = ">=8" },
     { name = "commands-cordis-plugin", editable = "bh-02/plugins/commands-cordis-plugin" },
     { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "extensions-cordis-plugin", editable = "bh-02/plugins/extensions-cordis-plugin" },
     { name = "host-paths", editable = "libs/host-paths" },
     { name = "memory-cordis-plugin", editable = "bh-02/plugins/memory-cordis-plugin" },
@@ -166,6 +174,17 @@ requires-dist = [
     { name = "subagents-cordis-plugin", editable = "bh-02/plugins/subagents-cordis-plugin" },
     { name = "tui-cordis-plugin", editable = "bh-02/plugins/tui-cordis-plugin" },
 ]
+
+[[package]]
+name = "bh-02-keys"
+version = "0.1.0"
+source = { editable = "libs/bh-02-keys" }
+dependencies = [
+    { name = "cordis" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "cordis", editable = "libs/cordis" }]
 
 [[package]]
 name = "bracex"
@@ -221,11 +240,17 @@ name = "chat-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/chat-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
+    { name = "cordis-helpers" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "cordis", editable = "libs/cordis" }]
+requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
+    { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
+]
 
 [[package]]
 name = "claude-agent-sdk"
@@ -269,12 +294,14 @@ name = "commands-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/commands-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
     { name = "cordis-helpers" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "cordis", editable = "libs/cordis" },
     { name = "cordis-helpers", editable = "libs/cordis-helpers" },
 ]
@@ -283,12 +310,6 @@ requires-dist = [
 name = "cordis"
 version = "0.1.0"
 source = { editable = "libs/cordis" }
-dependencies = [
-    { name = "venusian" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "venusian", specifier = ">=3.1" }]
 
 [[package]]
 name = "cordis-helpers"
@@ -352,6 +373,7 @@ name = "extensions-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/extensions-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
     { name = "cordis-helpers" },
     { name = "host-paths" },
@@ -359,6 +381,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "cordis", editable = "libs/cordis" },
     { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "host-paths", editable = "libs/host-paths" },
@@ -718,13 +741,17 @@ name = "memory-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/memory-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
+    { name = "cordis-helpers" },
     { name = "host-paths" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "host-paths", editable = "libs/host-paths" },
 ]
 
@@ -843,6 +870,7 @@ name = "models-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/models-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "claude-agent-sdk" },
     { name = "cordis" },
     { name = "cordis-helpers" },
@@ -853,6 +881,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "claude-agent-sdk", specifier = "==0.2.158" },
     { name = "cordis", editable = "libs/cordis" },
     { name = "cordis-helpers", editable = "libs/cordis-helpers" },
@@ -1079,7 +1108,9 @@ name = "python-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/python-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
+    { name = "cordis-helpers" },
     { name = "host-paths" },
     { name = "mypy" },
     { name = "ruff" },
@@ -1087,7 +1118,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "host-paths", editable = "libs/host-paths" },
     { name = "mypy", git = "https://github.com/python/mypy?rev=539f6e67b6743d39ce1c643f4cea08fa60602093" },
     { name = "ruff", specifier = ">=0.16.7" },
@@ -1244,6 +1277,7 @@ name = "runner-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/runner-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "brig" },
     { name = "cordis" },
     { name = "cordis-helpers" },
@@ -1252,6 +1286,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "brig", git = "https://github.com/bruk-io/brig?tag=v0.1.0" },
     { name = "cordis", editable = "libs/cordis" },
     { name = "cordis-helpers", editable = "libs/cordis-helpers" },
@@ -1315,13 +1350,17 @@ name = "subagents-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/subagents-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
+    { name = "cordis-helpers" },
     { name = "host-paths" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "host-paths", editable = "libs/host-paths" },
 ]
 
@@ -1378,13 +1417,17 @@ name = "tui-cordis-plugin"
 version = "0.1.0"
 source = { editable = "bh-02/plugins/tui-cordis-plugin" }
 dependencies = [
+    { name = "bh-02-keys" },
     { name = "cordis" },
+    { name = "cordis-helpers" },
     { name = "textual" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "bh-02-keys", editable = "libs/bh-02-keys" },
     { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "textual", specifier = ">=8.2" },
 ]
 
@@ -1423,22 +1466,15 @@ wheels = [
 ]
 
 [[package]]
-name = "venusian"
-version = "3.1.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/70/4c/eefa68085c555dc11e6744b9c6fbe5966b1c9378c47267776a448923e9a5/venusian-3.1.1.tar.gz", hash = "sha256:534fb3b355669283eb3954581931e5d1d071fce61d029d58f3219a5e3a6f0c41", size = 39269, upload-time = "2024-12-02T02:35:04.033Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/4b/34d926eba40db81b204066a60b4efdc5d8867a8efcbfe44d69b634b1c907/venusian-3.1.1-py3-none-any.whl", hash = "sha256:0845808a985976acbceaa1fbb871c7fac4fb28ae75453232970e9c2c2866dbf4", size = 14026, upload-time = "2024-12-02T02:35:03.056Z" },
-]
-
-[[package]]
 name = "warden"
 version = "0.1.0"
 source = { editable = "examples/warden/app" }
 dependencies = [
     { name = "click" },
     { name = "cordis" },
+    { name = "cordis-helpers" },
     { name = "warden-cordis-plugin" },
+    { name = "warden-keys" },
     { name = "warden-systray-cordis-plugin", marker = "sys_platform == 'darwin'" },
 ]
 
@@ -1446,7 +1482,9 @@ dependencies = [
 requires-dist = [
     { name = "click", specifier = ">=8" },
     { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "warden-cordis-plugin", editable = "examples/warden/plugins/warden-cordis-plugin" },
+    { name = "warden-keys", editable = "libs/warden-keys" },
     { name = "warden-systray-cordis-plugin", marker = "sys_platform == 'darwin'", editable = "examples/warden/plugins/warden-systray-cordis-plugin" },
 ]
 
@@ -1454,6 +1492,23 @@ requires-dist = [
 name = "warden-cordis-plugin"
 version = "0.1.0"
 source = { editable = "examples/warden/plugins/warden-cordis-plugin" }
+dependencies = [
+    { name = "cordis" },
+    { name = "cordis-helpers" },
+    { name = "warden-keys" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
+    { name = "warden-keys", editable = "libs/warden-keys" },
+]
+
+[[package]]
+name = "warden-keys"
+version = "0.1.0"
+source = { editable = "libs/warden-keys" }
 dependencies = [
     { name = "cordis" },
 ]
@@ -1467,13 +1522,17 @@ version = "0.1.0"
 source = { editable = "examples/warden/plugins/warden-systray-cordis-plugin" }
 dependencies = [
     { name = "cordis" },
+    { name = "cordis-helpers" },
     { name = "rumps", marker = "sys_platform == 'darwin'" },
+    { name = "warden-keys" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "cordis", editable = "libs/cordis" },
+    { name = "cordis-helpers", editable = "libs/cordis-helpers" },
     { name = "rumps", marker = "sys_platform == 'darwin'", specifier = ">=0.4" },
+    { name = "warden-keys", editable = "libs/warden-keys" },
 ]
 
 [[package]]

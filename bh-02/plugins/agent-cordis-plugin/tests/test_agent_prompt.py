@@ -52,7 +52,7 @@ def test_latest_is_the_first_reading_with_each_later_one_s_edits_applied() -> No
     a, b, c = _BEGAN, _BEGAN.replace("main", "b"), _BEGAN.replace("main", "c") + "\n\nMore."
     assert latest([]) is None
     assert latest([{"role": "system", "content": a}]) == a
-    entries = [
+    entries: list[dict[str, object]] = [
         {"role": "system", "content": a},
         {"role": "system", "edits": edits(a, b)},
         {"role": "system", "edits": edits(b, c)},
@@ -92,7 +92,10 @@ def test_an_edits_entry_that_can_t_be_applied_leaves_the_reading_before_it() -> 
         [{"at": 2, "drop": 2, "add": []}],  # past the last paragraph
         [{"at": 0, "drop": -1, "add": []}],
     ):
-        entries = [{"role": "system", "content": _BEGAN}, {"role": "system", "edits": broken}]
+        entries: list[dict[str, object]] = [
+            {"role": "system", "content": _BEGAN},
+            {"role": "system", "edits": broken},
+        ]
         assert latest(entries) == _BEGAN, broken
         entries.append({"role": "system", "edits": edits(_BEGAN, switched)})
         assert latest(entries) == switched, broken

@@ -9,6 +9,7 @@ from typing import Any, Protocol, runtime_checkable
 from tui_cordis_plugin import frame, render
 
 __all__ = [
+    "Changes",
     "CommandSink",
     "CommandSource",
     "Confinement",
@@ -45,6 +46,16 @@ class StatusConfig:
     follows (`model`)."""
 
     model_row: str = "model"
+
+
+@runtime_checkable
+class Changes(Protocol):
+    """What the ui and status rows need of the `lifecycle` value (CONTRACTS.md: lifecycle): the
+    host's events of rows changing, each with a `kind`, the row's id as `fiber` and an `error`.
+    A row that provides a key is told with a `bind` on its way up: a line typed while rows come
+    back up waits only on those."""
+
+    def add(self, fn: Callable[[Any], None]) -> Callable[[], None]: ...
 
 
 @runtime_checkable
@@ -151,9 +162,9 @@ class ModelField:
     active again, however long that takes (`frame.model_forms`).
 
     `show` pushes the field and returns the remover of whichever push is current, so the
-    status row `acquire`s it; `lifecycle` is what it `observe`s. The first push reads the row's
-    phase from the loader's `status()`; after that, the row's own events move it
-    (`frame.phase_after`). A layer that cannot be read just now (a half-written file) keeps
+    status row yields it; `lifecycle` is what it adds to the host's `lifecycle` hooks. The first
+    push reads the row's phase from the loader's `status()`; after that, the row's own events
+    move it (`frame.phase_after`). A layer that cannot be read just now (a half-written file) keeps
     the last text shown.
     """
 
@@ -213,7 +224,7 @@ class GradesField:
     `output.show`), each time it reads differently from the last told.
 
     `show` pushes the field and returns the remover of whichever push is current, so the row
-    `acquire`s it."""
+    yields it."""
 
     def __init__(
         self, status: _Push, rule: Confinement, report: Mapping[str, str], note: Callable[[str], None]

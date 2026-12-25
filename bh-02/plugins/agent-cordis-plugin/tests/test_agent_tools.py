@@ -2,8 +2,8 @@
 registration among others, never something the loop knows of."""
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
-from typing import Any
+from collections.abc import AsyncIterator, Iterator, Sequence
+from typing import Any, cast
 
 import pytest
 
@@ -26,9 +26,9 @@ from agent_cordis_plugin import (
     tools,
     transcript,
 )
-from cordis import Effects, Inspection, Runtime, acquire, bind, component
-from cordis.loader import resolve
-from cordis.testing import drive
+from bh_02_keys import APPROVAL, LOOP, MODEL, OUTPUT, SYSTEM, TOOLS, TRANSCRIPT
+from cordis import Context, Inverse, Runtime, component
+from cordis_helpers import resolve
 
 type Json = dict[str, Any]
 
@@ -161,10 +161,11 @@ async def test_ready_waits_for_a_tool_to_register_and_names_those_that_never_do(
     await task
 
 
-async def test_the_tools_row_binds_an_empty_broker() -> None:
-    effects = await drive(tools())
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "tools")]
-    assert isinstance(effects[0].args[1], ToolBroker) and effects[0].args[1].specs() == []
+async def test_the_tools_row_binds_an_empty_broker(brought_up: Any) -> None:
+    rt, _ = await brought_up(tools)
+    broker = rt.root.get(TOOLS)
+    assert isinstance(broker, ToolBroker) and broker.specs() == []
+    await rt.shutdown()
 
 
 async def test_a_call_answers_what_its_tool_said_and_a_tool_s_fault_is_the_model_s_to_read() -> None:
@@ -247,45 +248,45 @@ def _composition(
     the loop over `tools`, requiring `requires`."""
     model, approval = _Scripted(*steps), _Approval()
 
-    @component(provides=("model", "system", "approval", "output"))
-    async def around() -> Effects:
-        yield bind("model", model)
-        yield bind("system", _Nowhere())
-        yield bind("approval", approval)
-        yield bind("output", approval)
+    @component(provide=(MODEL, SYSTEM, APPROVAL, OUTPUT))
+    def around(ctx: Context, config: None) -> None:
+        ctx.set(MODEL, model)
+        ctx.set(SYSTEM, _Nowhere())
+        ctx.set(APPROVAL, approval)
+        ctx.set(OUTPUT, approval)
 
     rt = Runtime()
-    rt.mount(around, id="around")
-    rt.mount(transcript, id="transcript")
-    rt.mount(asides, id="asides")
-    rt.mount(executor, id="executor")
-    rt.mount(tools, id="tools")
-    rt.mount(loop, id="loop", config=LoopConfig(requires=requires, wait=wait))
+    rt.root.use(around)
+    rt.root.use(transcript)
+    rt.root.use(asides)
+    rt.root.use(executor)
+    rt.root.use(tools)
+    rt.root.use(loop, LoopConfig(requires=requires, wait=wait))
     return rt, model, approval
 
 
-@component
-async def _echo_row(*, tools: Any) -> Effects:
+@component(inject=(TOOLS,))
+def _echo_row(ctx: Context, config: None) -> Iterator[Inverse]:
     """A layer's row offering the `echo` tool, in bh-02's own process."""
-    yield acquire(tools.register, ECHO, _echo, runs="host")
+    yield ctx[TOOLS].register(ECHO, _echo, runs="host")
 
 
 async def _reply(rt: Runtime, message: str) -> list[Json]:
-    return [event async for event in rt.root.get("loop").reply(message)]
+    return [event async for event in cast(Any, rt.root.get(LOOP)).reply(message)]
 
 
 async def test_without_a_python_row_another_row_s_tool_runs_a_reply_end_to_end() -> None:
     """CodeAct is the shipped default, not a requirement: the loop depends on `tools`, never on
     the `python` row, and a composition whose only tool is a layer row's runs a reply through it."""
     rt, model, approval = _composition([[_call("c1", "echo", text="hi")], [_text("done")]], requires=["echo"])
-    rt.mount(_echo_row, id="echo")
+    rt.root.use(_echo_row)
     await rt.settle()
     events = await _reply(rt, "say hi")
     assert model.offered == [("echo",), ("echo",)]
     result = next(e for e in events if e["type"] == "tool_result")
     assert result["content"] == "echo: hi"
     assert approval.asked[0]["runs"] == "host" and approval.asked[0]["title"] == "Call echo with this input?"
-    assert "python" not in resolve("agent:loop").inject and "tools" in resolve("agent:loop").inject
+    assert {"python", "tools"} & {key.name for key in resolve("agent:loop").inject} == {"tools"}
 
 
 async def test_the_first_message_waits_for_the_tools_the_loop_requires() -> None:
@@ -296,7 +297,7 @@ async def test_the_first_message_waits_for_the_tools_the_loop_requires() -> None
     task = asyncio.create_task(_reply(rt, "hi"))
     await asyncio.sleep(0.05)
     assert not task.done() and model.offered == []
-    rt.mount(_echo_row, id="echo")
+    rt.root.use(_echo_row)
     await rt.settle()
     events = await task
     assert events[0] == {"type": "note", "text": "waiting for `echo` to start before the model is asked"}
@@ -311,7 +312,7 @@ async def test_a_required_tool_that_never_registers_fails_the_message_saying_whi
     assert raised.value.kind == "tools_missing"
     assert raised.value.message.startswith("`echo` did not start within 0.05 seconds")
     assert "/rows" in raised.value.message
-    transcript = rt.root.get("transcript")
+    transcript: Any = rt.root.get(TRANSCRIPT)
     assert [m["content"] for m in transcript.messages][-1] == FAILED  # kept, answered as a failed step
     assert model.offered == []
 
@@ -322,16 +323,17 @@ async def test_a_tool_s_row_restarting_reloads_nothing_and_the_list_stays_the_sa
     rt, model, _ = _composition(
         [[_text("first")], [_call("c1", "echo", text="again")], [_text("done")]], requires=["echo"]
     )
-    echo = rt.mount(_echo_row, id="echo")
+    echo: Any = rt.root.use(_echo_row)
     await rt.settle()
-    loop_fiber = Inspection(rt).fiber("loop")
+    looped = rt.root.get(LOOP)
     await _reply(rt, "one")
-    await echo.retire()
+    echo.retire()
+    await echo
     await rt.settle()
-    rt.mount(_echo_row, id="echo")
+    rt.root.use(_echo_row)
     await rt.settle()
     events = await _reply(rt, "two")
-    assert Inspection(rt).fiber("loop") is loop_fiber
+    assert rt.root.get(LOOP) is looped  # not reloaded: a reload binds a new one
     assert model.offered == [("echo",), ("echo",), ("echo",)]
     assert next(e for e in events if e["type"] == "tool_result")["content"] == "echo: again"
 
@@ -355,12 +357,12 @@ async def test_a_call_to_a_tool_whose_row_is_restarting_waits_for_it() -> None:
     assert next(e for e in events if e["type"] == "tool_result")["content"] == "echo: later"
 
 
-def _conversation(transcript: MemoryTranscript) -> list[Json]:
+def _conversation(transcript: MemoryTranscript) -> list[Any]:
     """The transcript's `tools` entries: the list the conversation began with, then each change."""
     return [m for m in transcript.messages if m["role"] == "tools"]
 
 
-async def _said(looped: LoopModel, message: str) -> list[Json]:
+async def _said(looped: LoopModel, message: str) -> list[Any]:
     return [e async for e in looped.reply(message)]
 
 

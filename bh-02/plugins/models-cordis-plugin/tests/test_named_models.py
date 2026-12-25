@@ -303,7 +303,7 @@ def test_the_models_file_is_under_xdg_config_home_else_dot_config() -> None:
 @dataclass
 class _Entry:
     id: str
-    use: str | None
+    url: str | None
     config: dict[str, Any]
 
 

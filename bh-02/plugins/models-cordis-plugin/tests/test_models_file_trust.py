@@ -125,7 +125,7 @@ def test_a_loop_of_links_ends_and_is_left_to_reading_to_say(places: tuple[Path, 
 @dataclass
 class _Entry:
     id: str
-    use: str | None
+    url: str | None
     config: dict[str, Any]
 
 

@@ -59,20 +59,23 @@ The rule and the renames it made are decision-0005 (`archive/backlog/decisions/`
 ## How the family stays apart
 
 No package imports another (`plugin-layering`: the units are every package under a gated `src/`;
-`cordis`, `cordis_helpers` and `host_paths` are what all may import). They agree by name and shape:
-- **A consumer declares what it needs** as a `runtime_checkable` Protocol of its own on the
-  parameter (`converse(*, loop: Loop)`), which cordis checks the bound value against before it
-  runs: two consumers of one key, two contracts (the loop's `Tools`, `/compact`'s `Offered`).
+`cordis`, `cordis_helpers`, `host_paths` and the two key libraries, `bh_02_keys` and
+`warden_keys`, are what all may import). They agree by name and shape:
+- **A consumer declares what it needs** in the component's `inject`, with the `Key` objects of
+  `bh_02_keys`, and as a `runtime_checkable` Protocol of its own, which it checks the value
+  against before its first effect (`require(ctx[LOOP], Loop, "chat: loop")`). cordis links by key
+  and checks no shape: two consumers of one key, two contracts (the loop's `Tools`, `/compact`'s
+  `Offered`).
 - **A provider just has the methods** (`ClaudeCodeModel.complete`, `OpenAIModel.complete`,
   `PythonProcess.run`), nothing to import. Data crosses as dicts, typed by its reader (`TypedDict`).
 - **Errors are a shape**: a recoverable `loop` failure is any exception with `kind` and `message`
   (`Recoverable` in `chat` and the shell's bootstrap). Anything else is a bug.
 - **Two halves per plugin**: the value (`loop.py`, `client.py`, `jail.py`, `named.py`,
   `python.py`) is a plain library that doesn't import cordis (`cordis-in-wiring-only`);
-  `wiring.py` is the components, which `bind` a value or `acquire` a registration.
+  `wiring.py` is the components, which `ctx.set` a value or yield a registration's remover.
 - **Brokers stay commutative** (`commands`, `frame`, `system`, `tools`, `asides`, `access`, the
-  paper's section 6.2): one row binds the key; each contributor `acquire`s an entry of its own,
-  which leaves with it, never a place in an ordered chain.
+  paper's section 6.2): one row binds the key; each contributor registers an entry of its own and
+  yields its remover, so it leaves with the row, never a place in an ordered chain.
 - **What every package must compute alike is a library function, not a key**: in `host_paths`,
   where config and state are (`config_home`, `state_home`), every place reading a file goes
   through (`walked`, `passes`), the opener, writer and remover beneath a root through no link
@@ -138,10 +141,10 @@ What to keep when changing it; the detail is where each line points.
 - **The app owns the terminal**: no child inherits fd 2, `--trace` takes a file, and the shell
   speaks once the app has exited. `confirm()` runs in cordis's coroutines, not Textual workers,
   so the approval modal is `push_screen` with a callback (tui plugin).
-- **What is known before a row starts is said before one does**: the ui depends on nothing, so
-  it draws the moment it mounts. `run()` refuses a layer that cannot compose and a `use` that
-  resolves to nothing before it mounts any row; the ui never waits on other rows instead, which
-  would reload it with them (`app/README.md`).
+- **What is known before a row starts is said before one does**: the ui depends on nothing but
+  its config and the host's `lifecycle`, so it draws the moment it mounts. `run()` refuses a layer
+  that cannot compose and a `use` that resolves to nothing before it mounts any row; the ui never
+  waits on other rows instead, which would reload it with them (`app/README.md`).
 - **Test a real launch**: `app/tests/test_real_launch.py` starts the installed script in a pty
   with a fake model from `bh_02.testing`, since `run_test()` misses what only a real launch does.
   The Linux jail's tests skip on darwin; `scripts/linux-jail-check` runs them with bubblewrap.

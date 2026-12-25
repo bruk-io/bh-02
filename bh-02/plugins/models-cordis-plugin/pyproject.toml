@@ -19,6 +19,7 @@ dependencies = [
     # openai: the one HTTP client, streaming /v1/chat/completions as server-sent events. Already
     # in the workspace through mcp; named here because the openai provider uses it directly.
     "httpx2>=2.13,<3",
+    "bh-02-keys",
 ]
 
 # The CLI as the SDK starts it, but in a session of its own and with no ANTHROPIC_* (detach.py).
@@ -29,6 +30,7 @@ claude-code-detached = "models_cordis_plugin.claude_code.detach:main"
 models = "models_cordis_plugin"
 
 [tool.uv.sources]
+bh-02-keys = { workspace = true }
 cordis = { workspace = true }
 cordis-helpers = { workspace = true }
 host-paths = { workspace = true }

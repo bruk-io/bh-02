@@ -1,10 +1,10 @@
 """The rows driven by hand."""
 
 from pathlib import Path
+from typing import Any
 
 from agent_cordis_plugin import (
     FileTranscript,
-    LoopConfig,
     LoopModel,
     MemoryTranscript,
     OneAtATime,
@@ -16,67 +16,120 @@ from agent_cordis_plugin import (
     loop,
     transcript,
 )
-from cordis.loader import resolve
-from cordis.testing import drive
-from cordis_helpers import Hooks
+from bh_02_keys import (
+    APPROVAL,
+    ASIDES,
+    CARRIED,
+    EXECUTOR,
+    LOOP,
+    MODEL,
+    OUTPUT,
+    SYSTEM,
+    TOOLS,
+    TRANSCRIPT,
+)
+from cordis_helpers import Hooks, resolve
 
 
-async def test_transcript_binds_an_empty_conversation() -> None:
-    effects = await drive(transcript(config=TranscriptConfig()))
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "transcript")]
-    assert isinstance(effects[0].args[1], MemoryTranscript) and effects[0].args[1].messages == ()
+class _Model:
+    def complete(self, messages: object, tools: object) -> None: ...
 
 
-async def test_loop_binds_a_model_over_what_it_was_given() -> None:
-    model, transcript = object(), MemoryTranscript()
-    effects = await drive(
-        loop(
-            model=model,
-            tools=ToolBroker(),
-            transcript=transcript,
-            system=object(),
-            approval=object(),
-            output=object(),
-            asides=Hooks(),
-            executor=OneAtATime(),
-            config=LoopConfig(),
-        )  # type: ignore[arg-type]
+class _System:
+    def text(self) -> str:
+        return ""
+
+
+class _Rule:
+    def unasked(self, question: object) -> bool:
+        return False
+
+
+class _Person:
+    async def confirm(self, question: object) -> bool:
+        return False
+
+
+async def test_transcript_binds_an_empty_conversation(brought_up: Any) -> None:
+    rt, _ = await brought_up(transcript)
+    kept = rt.root.get(TRANSCRIPT)
+    assert isinstance(kept, MemoryTranscript) and kept.messages == ()
+    await rt.shutdown()
+
+
+async def test_loop_binds_a_model_over_what_it_was_given(brought_up: Any) -> None:
+    served: list[object] = []
+    removed: list[object] = []
+
+    class Served(ToolBroker):
+        def serve(self, nested):  # type: ignore[no-untyped-def]
+            served.append(nested)
+            remove = super().serve(nested)
+
+            def removing() -> None:
+                removed.append(nested)
+                remove()
+
+            return removing
+
+    rt, row = await brought_up(
+        loop,
+        {
+            MODEL: _Model(),
+            TOOLS: Served(),
+            TRANSCRIPT: MemoryTranscript(),
+            SYSTEM: _System(),
+            APPROVAL: _Rule(),
+            OUTPUT: _Person(),
+            ASIDES: Hooks(),
+            EXECUTOR: OneAtATime(),
+        },
     )
-    assert [e.name for e in effects] == ["bind", "acquire"]
-    looped = effects[0].args[1]
-    assert effects[0].args[0] == "loop" and isinstance(looped, LoopModel)
-    assert effects[1].args[1] == looped.nested  # serves the calls an input makes (`tools.serve`)
+    looped = rt.root.get(LOOP)
+    assert isinstance(looped, LoopModel)
+    assert served == [looped.nested] and removed == []  # serves the calls an input makes (`tools.serve`)
+    row.retire()
+    await row
+    assert removed == served and rt.root.get(LOOP) is None
+    await rt.shutdown()
 
 
-async def test_asides_binds_an_empty_broker() -> None:
-    effects = await drive(asides())
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "asides")]
-    assert isinstance(effects[0].args[1], Hooks) and list(effects[0].args[1]) == []
+async def test_asides_binds_an_empty_broker(brought_up: Any) -> None:
+    rt, _ = await brought_up(asides)
+    broker = rt.root.get(ASIDES)
+    assert isinstance(broker, Hooks) and list(broker) == []
+    await rt.shutdown()
 
 
-async def test_carried_binds_an_empty_broker_that_depends_on_nothing() -> None:
-    assert resolve("agent:carried").inject == frozenset()
-    effects = await drive(carried())
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "carried")]
-    assert isinstance(effects[0].args[1], Hooks) and list(effects[0].args[1]) == []
+async def test_carried_binds_an_empty_broker_that_depends_on_nothing(brought_up: Any) -> None:
+    assert not resolve("agent:carried").inject
+    rt, _ = await brought_up(carried)
+    broker = rt.root.get(CARRIED)
+    assert isinstance(broker, Hooks) and list(broker) == []
+    await rt.shutdown()
 
 
-async def test_executor_binds_one_that_runs_a_call_at_a_time() -> None:
-    effects = await drive(executor())
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "executor")]
-    assert isinstance(effects[0].args[1], OneAtATime)
+async def test_executor_binds_one_that_runs_a_call_at_a_time(brought_up: Any) -> None:
+    rt, _ = await brought_up(executor)
+    assert isinstance(rt.root.get(EXECUTOR), OneAtATime)
+    await rt.shutdown()
 
 
-async def test_a_transcript_with_a_path_is_kept_in_the_file_and_read_back(tmp_path: Path) -> None:
+async def test_a_transcript_with_a_path_is_kept_in_the_file_and_read_back(
+    tmp_path: Path, brought_up: Any
+) -> None:
     path = str(tmp_path / "transcript.jsonl")
-    effects = await drive(transcript(config=TranscriptConfig(path=path)))
-    # entered, so the row's leaving writes what is queued and closes the file; then bound
-    assert [e.name for e in effects] == ["enter", "bind"]
-    key, first = effects[1].args
-    assert key == "transcript" and effects[0].args[0] is first
+    rt, row = await brought_up(transcript, config=TranscriptConfig(path=path))
+    first = rt.root.get(TRANSCRIPT)
     assert isinstance(first, FileTranscript)
     first.append({"role": "user", "content": "hi"})
     first.append({"role": "assistant", "content": "hello", "provider": {"role": "assistant", "x": 1}})
     await first.flush()  # appended in memory at once, in the file once its thread has written it
     again = FileTranscript(path)  # a resumed session
     assert again.messages == first.messages
+    # entered, so the row's leaving writes what is queued and closes the file
+    first.append({"role": "user", "content": "last"})
+    row.retire()
+    await row
+    assert FileTranscript(path).messages == first.messages and rt.root.get(TRANSCRIPT) is None
+    await rt.shutdown()

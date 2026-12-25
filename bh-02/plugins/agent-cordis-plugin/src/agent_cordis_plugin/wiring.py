@@ -15,7 +15,7 @@ model, `tools`, the loader, `commands` and `output`, which depends on neither th
 transcript, which they restart.
 """
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Protocol, runtime_checkable
@@ -50,8 +50,24 @@ from agent_cordis_plugin.loop import (
 from agent_cordis_plugin.system import SystemConfig, SystemPrompt
 from agent_cordis_plugin.tools import ToolBroker
 from agent_cordis_plugin.transcript import FileTranscript, MemoryTranscript
-from cordis import Effects, acquire, bind, component, enter
-from cordis_helpers import Hooks
+from bh_02_keys import (
+    ACCESS,
+    APPROVAL,
+    ASIDES,
+    CARRIED,
+    COMMANDS,
+    EXECUTOR,
+    JOBS,
+    LOADER,
+    LOOP,
+    MODEL,
+    OUTPUT,
+    SYSTEM,
+    TOOLS,
+    TRANSCRIPT,
+)
+from cordis import Context, Inverse, component
+from cordis_helpers import Hooks, configured, require
 
 __all__ = [
     "LoopConfig",
@@ -75,16 +91,18 @@ class TranscriptConfig:
     path: str | None = None
 
 
-@component(provides=("transcript",))
-async def transcript(*, config: TranscriptConfig) -> Effects:
+@component(provide=(TRANSCRIPT,))
+async def transcript(ctx: Context, config: object) -> AsyncIterator[Inverse]:
     """Fills a `transcript` row: `use = "agent:transcript"`. A file's is entered, so what it has
     queued is written and its file closed when the row leaves (a restart, a retired sub-agent)."""
-    if config.path:
-        kept = FileTranscript(config.path)
-        yield enter(kept)
-        yield bind("transcript", kept)
+    settings = configured(config, TranscriptConfig, "transcript")
+    if settings.path:
+        kept = FileTranscript(settings.path)
+        await kept.__aenter__()
+        yield partial(kept.__aexit__, None, None, None)
+        ctx.set(TRANSCRIPT, kept)
     else:
-        yield bind("transcript", MemoryTranscript())
+        ctx.set(TRANSCRIPT, MemoryTranscript())
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,19 +124,8 @@ class LoopConfig:
             )
 
 
-@component(provides=("loop",))
-async def loop(
-    *,
-    model: Model,
-    tools: Tools,
-    transcript: Transcript,
-    system: System,
-    approval: Rule,
-    output: Confirm,
-    asides: Asides,
-    executor: Executor,
-    config: LoopConfig,
-) -> Effects:
+@component(inject=(MODEL, TOOLS, TRANSCRIPT, SYSTEM, APPROVAL, OUTPUT, ASIDES, EXECUTOR), provide=(LOOP,))
+def loop(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills the `loop` row from a raw model: `use = "agent:loop"`. The model is offered the
     tools rows register (`tools`), read at a conversation's first request once those `requires`
     names have registered; each call runs at once when the `approval` rule says it runs unasked
@@ -128,80 +135,89 @@ async def loop(
     prompt is read, and `asides` asked, on `executor`. A new ui reloads this row (through
     `output`), which holds nothing: the transcript, the tools (the Python process's namespace
     among them) and the call in flight on `executor` are rows of their own."""
+    settings = configured(config, LoopConfig, "loop")
+    model: Model = require(ctx[MODEL], Model, "loop: model")
+    offered: Tools = require(ctx[TOOLS], Tools, "loop: tools")
+    kept: Transcript = require(ctx[TRANSCRIPT], Transcript, "loop: transcript")
+    prompt: System = require(ctx[SYSTEM], System, "loop: system")
+    approval: Rule = require(ctx[APPROVAL], Rule, "loop: approval")
+    output: Confirm = require(ctx[OUTPUT], Confirm, "loop: output")
+    asides: Asides = require(ctx[ASIDES], Asides, "loop: asides")
+    executor: Executor = require(ctx[EXECUTOR], Executor, "loop: executor")
     looped = LoopModel(
         model,
-        tools,
-        transcript,
+        offered,
+        kept,
         Asked(approval, output),
-        config.max_nudges,
-        system,
+        settings.max_nudges,
+        prompt,
         asides,
         executor=executor,
-        requires=config.requires,
-        wait=config.wait,
+        requires=settings.requires,
+        wait=settings.wait,
     )
-    yield bind("loop", looped)
-    yield acquire(tools.serve, looped.nested)  # an input's `tools.NAME(...)` runs as the model's calls do
+    ctx.set(LOOP, looped)
+    yield offered.serve(looped.nested)  # an input's `tools.NAME(...)` runs as the model's calls do
 
 
-@component(provides=("tools",))
-async def tools() -> Effects:
+@component(provide=(TOOLS,))
+def tools(ctx: Context, config: object) -> None:
     """Fills a `tools` row: `use = "agent:tools"`. A broker (CONTRACTS.md: tools): a row with a
-    tool for the model `acquire`s `tools.register(spec, run)` (and says where a call runs and how
+    tool for the model yields `tools.register(spec, run)` (and says where a call runs and how
     one is shown), and the loop offers every registered spec, in name order, and runs each call
     through the tool its name has. It depends on nothing, so a tool's row coming, going or
     restarting reloads neither the loop nor another tool's row."""
-    yield bind("tools", ToolBroker())
+    ctx.set(TOOLS, ToolBroker())
 
 
-@component(provides=("system",))
-async def system(*, config: SystemConfig) -> Effects:
+@component(provide=(SYSTEM,))
+def system(ctx: Context, config: object) -> None:
     """Fills a `system` row: `use = "agent:system"`. The system prompt: who the model is, where
     it is working, then the sections rows add (`system.add`): the memory row's instructions, how
     to extend bh-02. A broker (CONTRACTS.md: system), depending on its config alone, so a row
     adding a section, or leaving, reloads nothing."""
-    yield bind("system", SystemPrompt(config))
+    ctx.set(SYSTEM, SystemPrompt(configured(config, SystemConfig, "system")))
 
 
-@component(provides=("asides",))
-async def asides() -> Effects:
+@component(provide=(ASIDES,))
+def asides(ctx: Context, config: object) -> None:
     """Fills an `asides` row: `use = "agent:asides"`. A broker (CONTRACTS.md: asides): a row
-    with something to tell the model beside a call's result `acquire`s `asides.add(fn)`, and the
+    with something to tell the model beside a call's result yields `asides.add(fn)`, and the
     loop calls each `fn({"name", "input", "result", "touched"}) -> str` after every call it runs,
     on `executor`. Each adds an aside or says nothing ('' ); none changes the result, so they
     compose in any order."""
-    yield bind("asides", Hooks[Aside]())
+    ctx.set(ASIDES, Hooks[Aside]())
 
 
-@component(provides=("carried",))
-async def carried() -> Effects:
+@component(provide=(CARRIED,))
+def carried(ctx: Context, config: object) -> None:
     """Fills a `carried` row: `use = "agent:carried"`. A broker (CONTRACTS.md: carried): a row
     with something to say of what it keeps across `/compact` (the python row: the names its
-    namespace holds) `acquire`s `carried.add(fn)`, and `/compact` calls each `fn() -> str` as it
+    namespace holds) yields `carried.add(fn)`, and `/compact` calls each `fn() -> str` as it
     runs, putting the lines in the summary request and in the new conversation's first message.
     Each says one line or nothing (''); they compose in any order. It depends on nothing, so a
     row adding to it, or leaving, reloads neither the conversation nor another row."""
-    yield bind("carried", Hooks[Callable[[], str]]())
+    ctx.set(CARRIED, Hooks[Callable[[], str]]())
 
 
-@component(provides=("access",))
-async def access() -> Effects:
+@component(provide=(ACCESS,))
+def access(ctx: Context, config: object) -> None:
     """Fills an `access` row: `use = "agent:access"`. A broker (CONTRACTS.md: access): a row with
-    something to say before a file is opened `acquire`s `access.before_read(fn)` or
+    something to say before a file is opened yields `access.before_read(fn)` or
     `access.before_write(fn)`, and a tool asks (`refusal(kind, path)`) before it opens one for a
     call: the python tool before an input's own Python opens a file in the project. It depends
     on nothing, so neither a tool's row nor a row asking reloads the other."""
-    yield bind("access", Access())
+    ctx.set(ACCESS, Access())
 
 
-@component(provides=("executor",))
-async def executor() -> Effects:
+@component(provide=(EXECUTOR,))
+def executor(ctx: Context, config: object) -> None:
     """Fills an `executor` row: `use = "agent:executor"`. Where the loop reads the prompt and
     asks `asides` (CONTRACTS.md: executor): off the event loop, in a daemon thread, one call at
     a time, a call a stopped reply left running waited for before the next begins. It depends
     on nothing, so a loop reloaded by `/clear` or `/model` keeps it, and waits for that call
     rather than starting beside it."""
-    yield bind("executor", OneAtATime())
+    ctx.set(EXECUTOR, OneAtATime())
 
 
 @runtime_checkable
@@ -213,40 +229,37 @@ class _Registrar(Protocol):
     ) -> Callable[[], None]: ...
 
 
-@component
-async def conversation(
-    *,
-    model: Model,
-    tools: Offered,
-    carried: Kept,
-    loader: Rows,
-    commands: _Registrar,
-    output: Shown,
-    jobs: Queue,
-    config: ConversationConfig,
-) -> Effects:
+@component(inject=(MODEL, TOOLS, CARRIED, LOADER, COMMANDS, OUTPUT, JOBS))
+def conversation(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `conversation` row: `use = "agent:conversation"`. `/clear` and `/compact`, a new
     conversation each, written over the transcript row's file in one step, the old kept beside
     it (`.bak`, `.bak.2`, ...). `/clear`'s is empty, and the loop, the transcript and the python
-    row restart (`config.clear`); `/compact [WHAT TO KEEP]`'s begins from the model's summary (in
-    `config.timeout` seconds: Ctrl-C stops only a reply; a note says so as it begins), and the
+    row restart (`clear`); `/compact [WHAT TO KEEP]`'s begins from the model's summary (in
+    `timeout` seconds: Ctrl-C stops only a reply; a note says so as it begins), and the
     loop and the transcript restart, the python row keeping its namespace.
 
     It depends on neither the loop nor the transcript, which it restarts. It finds the
     conversation's file from the transcript row as the loader mounted it (`loader.rows`), and
     queues each restart in `jobs`, never running it in the chat row's task, which it reloads; a
     restart that fails is told to the person there: the new conversation is written by then."""
+    settings = configured(config, ConversationConfig, "conversation")
+    model: Model = require(ctx[MODEL], Model, "conversation: model")
+    offered: Offered = require(ctx[TOOLS], Offered, "conversation: tools")
+    carried: Kept = require(ctx[CARRIED], Kept, "conversation: carried")
+    published: Any = ctx[LOADER]  # the host's wrapper of cordis's Loader: `status`, `rows`, `restart`
+    loader: Rows = require(published, Rows, "conversation: loader")
+    commands: _Registrar = require(ctx[COMMANDS], _Registrar, "conversation: commands")
+    output: Shown = require(ctx[OUTPUT], Shown, "conversation: output")
+    jobs: Queue = require(ctx[JOBS], Queue, "conversation: jobs")
     compacting = partial(
         compact_conversation,
         model=model,
-        tools=tools,
+        tools=offered,
         carried=carried,
         loader=loader,
         output=output,
-        config=config,
+        config=settings,
         jobs=jobs,
     )
-    yield acquire(
-        commands.register, CLEAR, partial(clear_conversation, loader=loader, config=config, jobs=jobs)
-    )
-    yield acquire(commands.register, COMPACT, compacting)
+    yield commands.register(CLEAR, partial(clear_conversation, loader=loader, config=settings, jobs=jobs))
+    yield commands.register(COMPACT, compacting)

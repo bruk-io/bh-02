@@ -19,7 +19,7 @@ import pytest
 from bh_02 import layers, run
 from bh_02.bootstrap import NotStarted
 from bh_02.trajectory import rendered, trajectory
-from cordis import Row
+from cordis_helpers import Row
 
 type Record = dict[str, str]
 

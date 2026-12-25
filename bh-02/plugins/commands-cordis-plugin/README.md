@@ -3,19 +3,19 @@
 Slash commands and line prefixes, as a broker (paper 6.2), on `cordis-helpers`' `Registry`, and
 `!COMMAND`, a shell command the person runs from the composer.
 
-| Row | Binds / registers | Consumes |
+| Row | Provides / registers | Consumes |
 |---|---|---|
 | `commands:registry` | `commands`: `register(spec, run) -> remover`, `claim(prefix, spec, run) -> remover`, `specs()`, `claims(line)`, `run(line)`, `take_for_model()`; `/help` is its own | |
 | `commands:jobs` | `jobs`: the restarts commands ask for, run one at a time in its own work (`put(job, failed)`), a failure told to the person; `pending()`, `settled()`, which the chat row waits on before it reads a line | `output` (`notice`) |
 | `commands:operator` | registers `/rows`, `/explain ROW`, `/restart ROW` (the restart queued in `jobs`) | `commands`, `loader`, `jobs` (`put`) |
 | `commands:shell_command` | claims `!`: `!COMMAND` runs in the person's shell; config: `prefix` (`!`), `cwd` (`.`, the project), `timeout` (120 s), `shell` (empty: `$SHELL`, else `/bin/sh`) | `commands` (`claim`) |
 
-A row offers commands by `acquire(commands.register, spec, run)`, so a row that leaves takes
+A row offers commands by `yield commands.register(spec, run)`, so a row that leaves takes
 its commands with it. A line is a command only when it is `/name` then whitespace or the end;
 an unknown one says so and never reaches the model.
 
 A row in a layer can also take every line that starts with a character of its choosing:
-`acquire(commands.claim, "!", spec, run)`. `run` gets the rest of the line, `/help` lists the
+`yield commands.claim("!", spec, run)`. `run` gets the rest of the line, `/help` lists the
 prefix with `spec`'s usage (`!COMMAND`), and the palette doesn't (a prefix is typed, not
 chosen). The prefixes are a second `Registry` inside the value, so a character is one row's: a
 second claim is refused, as a second command of one name is. A prefix is one character, and

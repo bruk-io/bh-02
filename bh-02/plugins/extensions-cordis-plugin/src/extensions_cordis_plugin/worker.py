@@ -2,16 +2,17 @@
 
 Run by path (``python -I worker.py SOCKET``) by the `runner`, so it is confined as the
 Python process's inputs are: the model's code runs here, never in bh-02's own process. What it
-reaches of bh-02 is four keys, bound per extension, each of which only adds: `commands.register`,
+reaches of bh-02 is four keys, provided per extension, each of which only adds: `commands.register`,
 a slash command for the person; `frame.status`, a status-bar field; `system.add`, text in the
 model's own prompt; `tools.register`, a tool offered to the model, whose calls run here. Each
-sends what it added to the host and returns the remover that takes it back, so `acquire` makes a
-registration last exactly as long as the component.
+sends what it added to the host and returns the remover that takes it back, so a component that
+yields it makes a registration last exactly as long as the component.
 
 An extension is a module: its source arrives in a `load`, runs as a module of its own, and
-every component it defines is mounted as a child of one fiber per extension, the one that binds
+every component it defines is used as a child of one fiber per extension, the one that provides
 the four keys (isolated, so each extension's registrations carry its name). An extension may
-`bind` keys of its own for another to depend on: those are shared, as in any composition.
+provide keys of its own for another to inject: those are shared between extensions by name, each
+module declaring its own `Key(name)`.
 
 Wire: newline-delimited JSON. The host sends ``{"op": "hello"}`` once (a readiness probe
 connects and closes without a word, so the worker keeps accepting until one speaks), then:
@@ -33,6 +34,7 @@ disconnects exits too.
 
 import asyncio
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -43,15 +45,31 @@ import types
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from sys import argv, modules
-from typing import Any
+from typing import Any, cast
 
-from cordis import Component, Effects, Fiber, Inspection, Runtime, State, bind, scan, use
+from cordis import (
+    Component,
+    Context,
+    Fiber,
+    FiberState,
+    Key,
+    ProvisionConflict,
+    Realm,
+    component,
+)
+from cordis_helpers import Watched, dismiss, scan
 
 __all__ = ["main"]
 
 type Run = Callable[[Any], Awaitable[object]]  # a command's (its argument text) or a tool's (its input)
 
-_OFFERED = ("commands", "frame", "system", "tools")  # the keys an extension reaches bh-02 through
+# The keys an extension reaches bh-02 through. Isolated per extension, so a module's own
+# `Key("tools")` links to its extension's by name.
+_COMMANDS: Key[Any] = Key("commands")
+_FRAME: Key[Any] = Key("frame")
+_SYSTEM: Key[Any] = Key("system")
+_TOOLS: Key[Any] = Key("tools")
+_OFFERED = (_COMMANDS, _FRAME, _SYSTEM, _TOOLS)
 _COMMAND = re.compile(r"[a-z][a-z-]*")  # a name the `commands` broker can parse back out of a line
 _MAX_TEXT = 20_000  # an answer, a field or a section: the host reads one line per message
 _HELLO_S = 60.0
@@ -92,7 +110,7 @@ class _Bridge:
 
     def clear(self, extension: str) -> None:
         """Take back whatever `extension` added and never removed (a field pushed from
-        background work, say, rather than through `acquire`): it leaves with the extension."""
+        background work, say, rather than by yielding its remover): it leaves with the extension."""
         for entry in [entry for entry, owner in self._live.items() if owner == extension]:
             del self._live[entry]
             self.runs.pop(entry, None)
@@ -199,24 +217,32 @@ class _Tools:
 
 @dataclass(frozen=True, slots=True)
 class _Loaded:
-    """One extension: its name, and the components its module defines."""
+    """One extension: its name, the components its module defines, and, once its fiber has used
+    them, each one's row, or why cordis refused it (a key another row already provides)."""
 
     name: str
     bridge: _Bridge
-    components: tuple[Component, ...]
-    rows: list[Fiber] = field(default_factory=list)
+    components: tuple[Component[Any], ...]
+    rows: dict[str, Fiber] = field(default_factory=dict)
+    refused: dict[str, BaseException] = field(default_factory=dict)
 
 
-async def _extension(*, config: _Loaded) -> Effects:
-    """One extension's fiber: binds its own `commands`, `frame`, `system` and `tools` (isolated,
-    so each is the extension's alone and tagged with its name), then mounts its components."""
-    yield bind("commands", _Commands(config.bridge, config.name))
-    yield bind("frame", _Frame(config.bridge, config.name))
-    yield bind("system", _System(config.bridge, config.name))
-    yield bind("tools", _Tools(config.bridge, config.name))
-    for made in config.components:
-        row: Fiber = yield use(made, id=f"{config.name}.{made.name}")
-        config.rows.append(row)
+@component(provide=_OFFERED, name="extension")
+def _extension(ctx: Context, loaded: _Loaded) -> None:
+    """One extension's fiber: provides its own `commands`, `frame`, `system` and `tools` (isolated,
+    so each is the extension's alone and tagged with its name), then uses its components."""
+    ctx.set(_COMMANDS, _Commands(loaded.bridge, loaded.name))
+    ctx.set(_FRAME, _Frame(loaded.bridge, loaded.name))
+    ctx.set(_SYSTEM, _System(loaded.bridge, loaded.name))
+    ctx.set(_TOOLS, _Tools(loaded.bridge, loaded.name))
+    for made in loaded.components:
+        name = f"{loaded.name}.{made.name}"
+        try:
+            row = ctx.use(dataclasses.replace(made, name=name))
+        except ProvisionConflict as error:
+            loaded.refused[name] = error
+        else:
+            loaded.rows[name] = cast(Fiber, row)
 
 
 def _failure(error: BaseException, path: str) -> str:
@@ -233,29 +259,29 @@ def _failure(error: BaseException, path: str) -> str:
     return "".join(lines).rstrip()[:_MAX_TEXT]
 
 
-def _state(rt: Runtime, row: Fiber, path: str) -> str:
-    """A row's state as the model reads it."""
-    match row.state:
-        case State.ACTIVE if row.error is not None:
-            return f"active, but its work failed:\n{_failure(row.error, path)}"
-        case State.ACTIVE:
-            return "active"
-        case State.FAILED:
-            return "failed:\n" + (_failure(row.error, path) if row.error else "(no error recorded)")
-        case State.INACTIVE if waiting := Inspection(rt).waiting_on(row):
-            keys = ", ".join(str(key) for key in waiting)
-            return f"waiting on: {keys} (no extension binds it; bh-02 offers {', '.join(_OFFERED)})"
-        case _:
-            return row.state.value
+def _state(row: Fiber, work_error: BaseException | None, path: str) -> str:
+    """A row's state as the model reads it; `work_error` is what its own background work died
+    with, when it said so (`lost(ctx)`)."""
+    if row.state is FiberState.ACTIVE and work_error is not None:
+        return "active, but its work failed:\n" + _failure(work_error, path)
+    if row.outcome is not None:
+        return "failed:\n" + _failure(row.outcome, path)
+    if row.state is FiberState.INACTIVE:
+        context = cast(Context, row.ctx)
+        if waiting := sorted(key.name for key in row.inject if context.get(key) is None):
+            offered = ", ".join(key.name for key in _OFFERED)
+            return f"waiting on: {', '.join(waiting)} (no extension provides it; bh-02 offers {offered})"
+    return row.state.value
 
 
 class _Extensions:
     """The loaded extensions, by name."""
 
-    def __init__(self, rt: Runtime, bridge: _Bridge) -> None:
+    def __init__(self, rt: Watched, bridge: _Bridge) -> None:
         self._rt = rt
         self._bridge = bridge
         self._loaded: dict[str, tuple[Fiber, str]] = {}  # name: its fiber, its module's name
+        self._shared: dict[str, Realm] = {}  # a key extensions share, by name: its one realm
         self._modules = itertools.count(1)
         self.lock = asyncio.Lock()
 
@@ -274,23 +300,32 @@ class _Extensions:
             modules.pop(module.__name__, None)
             return {
                 "rows": {},
-                "error": "it defines no component: mark an async generator function with "
-                "@component (from cordis import component)",
+                "error": "it defines no component: mark a function of (ctx, config) with "
+                "@component() (from cordis import component)",
             }
         loaded = _Loaded(name, self._bridge, tuple(found.values()))
-        fiber = self._rt.mount(_extension, config=loaded, isolate=_OFFERED, id=name)
+        context = self._rt.root
+        for key in _OFFERED:
+            context = context.isolate(key)
+        for made in loaded.components:
+            for key in (*made.inject, *made.provide):
+                if key not in _OFFERED:
+                    context = context.isolate(key, self._shared.setdefault(key.name, Realm(key.name)))
+        fiber = cast(Fiber, context.use(dataclasses.replace(_extension, name=name), loaded))
         self._loaded[name] = (fiber, module.__name__)
         with contextlib.suppress(TimeoutError):  # a component still setting up is said to be loading
             async with asyncio.timeout(_SETTLE_S):
                 await self._rt.settle()
-        if fiber.state is State.FAILED and fiber.error is not None:
-            return {"rows": {}, "error": _failure(fiber.error, path)}
-        return {"rows": {row.name: _state(self._rt, row, path) for row in loaded.rows}, "error": None}
+        if fiber.outcome is not None:
+            return {"rows": {}, "error": _failure(fiber.outcome, path)}
+        rows = {row: _state(made, self._rt.work_error(made), path) for row, made in loaded.rows.items()}
+        rows |= {row: "failed:\n" + _failure(error, path) for row, error in loaded.refused.items()}
+        return {"rows": rows, "error": None}
 
     async def unload(self, name: str) -> None:
         if (held := self._loaded.pop(name, None)) is not None:
             fiber, module = held
-            await fiber.retire()
+            await dismiss(fiber, grace=0)  # a setup that never ends would hold it, and every load after
             self._bridge.clear(name)
             modules.pop(module, None)
 
@@ -322,7 +357,7 @@ class _Extensions:
 async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Answer the host until it disconnects, then unload everything."""
     bridge = _Bridge(writer)
-    rt = Runtime()
+    rt = Watched()  # so that work a component reports lost (`lost(ctx)`) is in its state
     extensions = _Extensions(rt, bridge)
     tasks: set[asyncio.Task[None]] = set()
 

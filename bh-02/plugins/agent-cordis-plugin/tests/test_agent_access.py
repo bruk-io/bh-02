@@ -1,9 +1,11 @@
 """The `access` broker: what is asked before a file is read or written."""
 
+from typing import Any
+
 import pytest
 
 from agent_cordis_plugin import Access, access
-from cordis.testing import drive
+from bh_02_keys import ACCESS
 
 
 def test_it_names_the_kinds_some_function_is_asked_about() -> None:
@@ -42,7 +44,8 @@ def test_a_function_that_fails_refuses_saying_so() -> None:
         broker.refusal("delete", "/p/x.py")
 
 
-async def test_the_access_row_binds_an_empty_broker() -> None:
-    effects = await drive(access())
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "access")]
-    assert isinstance(effects[0].args[1], Access) and effects[0].args[1].asking() == ()
+async def test_the_access_row_binds_an_empty_broker(brought_up: Any) -> None:
+    rt, _ = await brought_up(access)
+    broker = rt.root.get(ACCESS)
+    assert isinstance(broker, Access) and broker.asking() == ()
+    await rt.shutdown()

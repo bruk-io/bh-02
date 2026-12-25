@@ -186,7 +186,7 @@ own text when it is a name, else `default`.
 `/model NAME` switches by name, across providers: it asks `models.check(NAME)` first, so a name
 that is no model, or a model whose table has a problem, is said and changes nothing; then it
 names NAME as the model row's `default` in the session's layer (`layer`, on the row
-`model_row`) with cordis's `read_layer`/`format_layer` (`set_model`) and queues a `reload` of
+`model_row`) with `cordis_helpers`' `read_layer`/`format_layer` (`set_model`) and queues a `reload` of
 the layers (the watcher would notice too, half a second later), so the choice is composition
 and a resumed session keeps it. A NAME the row already names changes nothing; a later layer
 that sets the model row's config (a `--patch`, `shadowing`) would replace the session's whole,
@@ -243,7 +243,11 @@ trimmed. The request's headers are kept for `ttl_ms` (300000 when unset, Claude 
 default for its `apiKeyHelper`) so the command doesn't run every step, and dropped when the server
 answers 401 or 403, so the next step runs it again. One that can't start, runs past 60 s, exits
 non-zero or prints nothing is an `authentication_failed` naming the command, never what it
-printed; so is a key a header can't carry. `/model NAME` doesn't run it to check. Only the models
+printed; so is a key a header can't carry. It runs in a session of its own, with no controlling
+terminal (the terminal is the app's): one that reads `/dev/tty` or changes its modes is refused
+there, so a helper that must ask the person something at a terminal gives no key. One whose key is
+not waited for any more (past the 60 s, a reply stopped, the row leaving) is killed with what it
+started. `/model NAME` doesn't run it to check. Only the models
 file may name a `key`: a layer's `extra` that does is that table's problem.
 Connecting times out after 10 s; reading does not (a local model can take minutes to its first
 token). Closing the step (Ctrl-C) closes the HTTP stream.

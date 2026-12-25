@@ -19,11 +19,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from cordis.testing import drive
+from bh_02_keys import HOST, RUNNER
 from runner_cordis_plugin import (
     PLANNED,
     SYSTEM_READABLE,
@@ -59,6 +59,7 @@ from runner_cordis_plugin import (
     wires,
 )
 from runner_cordis_plugin import jail as jail_module
+from runner_cordis_plugin.testing import BroughtUp
 
 
 @dataclass(frozen=True)
@@ -362,10 +363,10 @@ def test_allow_takes_names_off_the_self_modification_list_and_only_those() -> No
     assert "'README.md'" in str(raised.value) and "use `write`" in str(raised.value)
 
 
-async def test_the_row_binds_a_runner_over_a_brig_jail_over_the_layers_it_was_given() -> None:
-    effects = await drive(confined(config=BrigConfig(), host=Host()))
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "runner")]
-    assert isinstance(effects[0].args[1], Runner)
+async def test_the_row_binds_a_runner_over_a_brig_jail_over_the_layers_it_was_given(
+    brought_up: BroughtUp,
+) -> None:
+    assert isinstance(await brought_up(confined, RUNNER, {HOST: Host()}, BrigConfig()), Runner)
 
 
 def test_on_linux_the_policy_reads_by_allowlist_and_keeps_every_deny() -> None:
@@ -1868,7 +1869,7 @@ async def test_release_frees_what_the_programs_held_once_each_owner_stopped_its_
         started.append(await runner.start(_listening, cwd=str(project)))
         runner.on_release(_stops(started[-1]))
     try:
-        groups = [each.group for each in started]
+        groups = [cast(Any, each).group for each in started]
         assert placeholder.is_dir()
         said = await runner.release()
         assert said == "", said  # nothing still runs

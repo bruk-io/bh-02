@@ -1,13 +1,12 @@
 [project]
 name = "cordis"
 version = "0.1.0"
-description = "Composition that can be added, replaced and removed while the program runs"
+description = "A Python port of the Cordis API (arXiv:2608.25512): composition in space and time"
 requires-python = ">=3.15"
-dependencies = [
-    # the only runtime dependency: decorators that attach rather than register, so
-    # importing a plugin has no side effects and a scan is what finds its components.
-    "venusian>=3.1",
-]
+# Standard library only, and it stays that way (DESIGN.md §3.4): `include` parses JSON with
+# `json.loads` and takes any other parser by injection rather than depending on PyYAML.
+# `venusian` is gone with the attach-and-scan authoring surface (DESIGN.md §1.6).
+dependencies = []
 
 [build-system]
 requires = ["hatchling"]
@@ -23,7 +22,7 @@ packages = ["src/cordis"]
 src = ["src", "tests"]
 plugins = ["pypeeker_rules.apps"]
 rules = [
-    "import-boundaries",           # the two chains below
+    "import-boundaries",           # the three chains below
     "init-reexport-only",          # __init__.py only re-exports
     "import-time-side-effects",
     "no-hidden-global-mutation",
@@ -33,60 +32,150 @@ rules = [
 ]
 
 [tool.pypeeker.visibility]
-mode = "library"
+mode = "library"  # what a package __init__ re-exports is protected public API
 
 [tool.pypeeker.import-boundaries]
 root = "cordis"
 strict = true  # a new cordis module must be declared below
 
-# Two chains, each with a pure bottom the rule proves imports nothing that owns a task:
-#   effects <- component <- decisions <- runtime <- inspection      (the runtime)
-#   composition <- loader                                            (the composition)
-# authoring and loader sit on top; testing drives a generator and performs nothing.
+# DESIGN.md §3.1. Three chains, each with a pure bottom the gate proves imports nothing that
+# owns a task:
+#   errors <- keys <- effects <- model <- coeffects <- decisions <- calculus <- trace
+#                                      <- component <- authoring
+#   errors <- effects <- engine <- fiber  \
+#                        model <- context  >- registry <- loader <- hmr
+#                                                               <- inspection
+#   keys <- model <- composition <- modules
+# The shell is three files and `registry` is the only one with concrete edges to the other
+# two (R-E): a Fiber reaches its runtime through HostLike and its context through
+# ContextLike, and Context.use constructs no Fiber because HostLike.instantiate does.
+# No TYPE_CHECKING import is used anywhere - the gate counts one as an edge.
 [tool.pypeeker.import-boundaries.allow]
-effects = []                                # values: Effect, Key, Undo; the bottom
-component = ["effects"]                     # a function read into a Component record; pure
-decisions = ["effects"]                     # what the runtime should do next; pure
-runtime = ["effects", "component", "decisions"]   # the shell: fibers, the store, the lifecycle, the effects
-inspection = ["effects", "decisions", "runtime"]  # the read-only view
-authoring = ["effects", "component"]        # the decorator, and scanning for what it marked
-composition = []                            # rows, layers, compose, plan, format_layer; pure
-loader = ["authoring", "component", "composition", "decisions", "effects", "inspection", "runtime"]
-testing = ["effects"]                       # drives a component's generator; performs nothing
+errors      = []
+keys        = ["errors"]
+effects     = ["errors"]
+model       = ["effects", "errors", "keys"]
+coeffects   = ["errors", "keys", "model"]
+component   = ["effects", "errors", "keys"]
+authoring   = ["component", "effects", "errors", "keys", "model"]
+decisions   = ["coeffects", "effects", "errors", "keys", "model"]
+calculus    = ["coeffects", "component", "decisions", "effects", "errors", "keys", "model"]
+trace       = ["calculus", "decisions", "errors", "keys", "model"]
+composition = ["coeffects", "errors", "keys", "model"]
+modules     = ["composition", "errors", "keys"]
+engine      = ["effects", "errors"]
+fiber       = ["decisions", "effects", "errors", "keys", "model"]
+context     = ["coeffects", "component", "decisions", "effects", "engine", "errors", "keys", "model"]
+registry    = ["coeffects", "context", "decisions", "effects", "engine", "errors", "fiber", "keys", "model"]
+loader      = ["component", "composition", "coeffects", "context", "decisions", "effects", "errors", "fiber", "keys", "model", "registry"]
+hmr         = ["component", "composition", "errors", "keys", "loader", "model", "modules", "registry"]
+inspection  = ["calculus", "coeffects", "decisions", "errors", "keys", "model", "registry"]
+testing     = ["coeffects", "component", "effects", "engine", "errors", "keys", "model"]
 
 [tool.pypeeker.import-time-side-effects]
 extra-impure = ["itertools.count", "importlib.resources.files", "threading.Condition"]
+# No allow list: cordis's budget here is zero. The uid allocator, the registry and the store
+# are all `Runtime` instance fields.
 
-# Purity is the default; this list is cordis's budget. Prefer the `decide` split (a pure rule in
-# decisions.py, its imperative half in runtime.py) over lengthening it.
+[tool.pypeeker.no-hidden-global-mutation]
+# Algorithm 10's cache transaction: the only module-level state cordis touches is the
+# interpreter's own import caches, evicted in Line 2 and restored in Line 8.
+allow = ["cordis.hmr:invalidate_caches", "cordis.hmr:restore_caches"]
+
+# Purity is the default; this list is cordis's budget (DESIGN.md §3.2). Prefer the `decide`
+# split (a pure rule in decisions.py, its imperative half in the shell) over lengthening it.
+# Eleven of the twenty modules have no entry at all: errors, keys, model, coeffects,
+# authoring, decisions, calculus, trace, composition, modules and inspection.
 [tool.pypeeker.no-impure-functions]
 include = ["cordis.*"]
 exclude = [
-    # the effects themselves: performing one is the point
-    "cordis.runtime:bind_step", "cordis.runtime:bind_step.undo",
-    "cordis.runtime:use_step",
-    "cordis.runtime:background_step", "cordis.runtime:background_step.finished",
-    "cordis.runtime:acquire_step",
-    "cordis.runtime:observe_step.listener", "cordis.runtime:observe_step.undo", "cordis.runtime:_stop_hearing",
-    # the state machine's imperative half; every decision it acts on is in cordis.decisions
-    "cordis.runtime:_mount", "cordis.runtime:_apply_target",
-    "cordis.runtime:_begin_transition", "cordis.runtime:_end_transition",
-    "cordis.runtime:_refresh", "cordis.runtime:_notify", "cordis.runtime:_drain",
-    "cordis.runtime:_live", "cordis.runtime:_lifetime", "cordis.runtime:_perform_all",
-    "cordis.runtime:Fiber.retire", "cordis.runtime:Runtime.mount", "cordis.runtime:Runtime.scope",
-    "cordis.loader:read_layer",                 # reads a layer file; parse_layer is the pure half
-    "cordis.authoring:component.deco.callback", # venusian's scan callback fills the mapping it is handed
+    # Algorithm 1 and the effect algebra: performing the effect is the point
+    "cordis.effects:lifo",                    # the one place an inverse is applied
+    "cordis.effects:advance",                 # one step of either iterator shape
+    "cordis.effects:Accumulator.push",        # mutates its own cell
+    "cordis.effects:Accumulator.extend",
+    "cordis.effects:Accumulator.run",
+    "cordis.effects:Accumulator.reset",       # also bumps the epoch
+    "cordis.engine:execute",                  # drives the iterator; writes into the sink
+    "cordis.engine:arm",                      # the armed cell and the spawned task
+    "cordis.engine:arm.run", "cordis.engine:arm.recover",
+    "cordis.engine:arm.dispose",
+
+    # the shell, every decision it acts on living in cordis.decisions
+    "cordis.context:Context.effect",
+    "cordis.context:Context.rewrite",         # Alg 7 L6/L8 and §5.2.1's metadata: the ONE mutator
+    "cordis.registry:Runtime.rewrite_context",  # its only caller, so the rule is in the import graph
+    "cordis.context:Context.set", "cordis.context:Context.set.callback",
+    "cordis.context:Context.set.callback.undo",
+    "cordis.context:Context.use", "cordis.context:Context.use.callback",
+    "cordis.context:Context.use.callback.retire",
+    "cordis.fiber:Fiber.retire",
+    "cordis.registry:Runtime.instantiate",    # Alg 4 L7-9: draws the uid, builds the Fiber and
+                                              # its Context (registration is `insert`'s, which
+                                              # is O-Insert's conclusion - see §1.10c)
+    "cordis.registry:Runtime.remove",         # O-Remove: drops the row, clears the uid
+    "cordis.registry:Runtime._reclaim",       # O-Remove for the rows an earlier episode used
+    "cordis.registry:Runtime.notify",
+    "cordis.registry:Runtime.refresh", "cordis.registry:Runtime.divert",
+    "cordis.registry:Runtime.reload", "cordis.registry:Runtime.unload",
+    "cordis.registry:Runtime.spawn",          # the one task factory and the owned set
+    "cordis.registry:Runtime.spawn_transition",  # the same, plus the quiescence accounting
+    "cordis.registry:Runtime.spawn_transition.finished",  # the done-callback: the ONE decrement
+    "cordis.registry:Runtime.settle", "cordis.registry:Runtime.idle",
+    "cordis.registry:Runtime.shutdown",
+
+    # the loader and HMR: files, modules, tasks
+    "cordis.loader:read_tree",                # reads a configuration file; parse_tree is the pure half
+    "cordis.loader:Loader.apply",             # issues instantiations and retirements
+    "cordis.loader:Loader.patch_isolation",   # Algorithm 7's writes; plan_isolation is the pure half
+    "cordis.loader:Loader.apply_metadata",    # §5.2.1's in-place intercept write
+    "cordis.loader:Loader.apply_config",      # writes the entry's ConfigCell, calls update
+    "cordis.loader:Loader.disable", "cordis.loader:Loader.enable",
+    "cordis.loader:Loader.release_realm",     # the refcount reaching zero (lines 3430-3431)
+    "cordis.loader:Loader.revise",            # §4.4's retire/remove/reinsert composite
+    "cordis.component:ConfigCell.__init__",   # the one mutable cell component.py defines
+    "cordis.hmr:reload_modules",              # Algorithm 10's transaction
+    "cordis.hmr:invalidate_caches",           # writes sys.modules, parent attributes, linecache
+    "cordis.hmr:restore_caches",
+
+    # `include`'s external configuration: the only file/url read on the loader side.
+    # `group`'s own apply is pure (it calls ctx.use, which the analysis does not count), and
+    # `group`/`include` are `Component` *values*, so there is no `group.apply` qualname to name:
+    # the shipped functions are module-level and private (wave-6 integration, measured).
+    "cordis.loader:_source_text",             # path.read_text / urlopen; _tree_of is the pure half
+    "cordis.loader:_include_apply",           # transitively, through _source_text
+
+    # the test seam: revert applies the inverses it collected
+    "cordis.testing:Driven.revert",
 ]
 
 [tool.pypeeker.over-exposed-module-symbol]
 allow = [
+    # the two test-support modules. `cordis_catalogue` deliberately gets NO wildcard: its own module
+    # docstring makes it the one test-support file where an export nothing uses is a real finding,
+    # and that invariant is intact — a public name added to it with no in-repo use is still flagged
+    # (measured at wave 2 with a throwaway export). `ToyConfig` is named here as the one exception,
+    # because nothing a test does can clear it: `pypeeker refs` reports **zero** cross-file
+    # references to any catalogue export, through either `from libs.cordis.tests.cordis_catalogue
+    # import Name` or the `cordis_catalogue.Name` attribute form `conftest`'s fixtures use, while
+    # `from cordis.composition import Splice` resolves normally. Making it `_ToyConfig` instead is
+    # not available: the test modules must reach it (it is the only channel a catalogue component has
+    # to a test's `Ledger`), and `under-exposed-access` forbids a test reaching another module's
+    # `_name`. So this is a measured tooling limit, recorded as one, and scoped to one symbol.
+    "cordis_catalogue:ToyConfig",
     "*test_*", "*test_*:*", "*conftest:*",
-    # @overload declarations read as unused symbols; the implementation below them is the API
-    "cordis.authoring:component*",
-    # a step's __name__ is what an Effect renders in explain() ("performed: bind(greet, greet)")
-    "cordis.runtime:*_step",
-    # named as a string ("cordis.loader:loader") by boot, like a layer file names a component
-    "cordis.loader:loader",
-    # the operator's API: reached through a value (`Booted.loader`, `Inspection.bindings`) or a key
-    "cordis.loader:Loader", "cordis.loader:LoaderConfig", "cordis.inspection:Held",
+    "cordis.authoring:component*",            # @overload declarations read as unused symbols
+    "cordis.loader:group", "cordis.loader:include",  # named by url in a configuration
+    "cordis.hmr:hmr",                         # ditto
+    "cordis.loader:Loader", "cordis.loader:Resolver", "cordis.loader:Booted",
+    "cordis.inspection:FiberInfo",            # reached through a value
+    "cordis.effects:IDENTITY", "cordis.effects:EMPTY",
+    # the paper's two preconditions nothing in the port raises: Context.get never fails (line 3330),
+    # and NotTotal belongs to X-4, which this phase does not build. Kept as documentation of
+    # Definition 20's `get` precondition and Definition 76; X-4 drops the second entry when it lands.
+    "cordis.errors:NotProvided", "cordis.errors:NotTotal",
+    "cordis.composition:NoProvider",          # `d2`'s absent marker, read inside composition only
+    "cordis.model:FiberLike", "cordis.model:ContextLike", "cordis.model:HostLike",  # implemented, not called
+    "cordis.calculus:NINE",                   # named by the invariants suite only
+    "cordis.trace:Violation",
 ]

@@ -7,26 +7,27 @@ links to the detail.
 
 ## cordis's words
 
-As [cordis's README](../libs/cordis/README.md) defines them (its "Concepts").
+As [cordis's README](../libs/cordis/README.md) defines them (its "Concepts"), with what bh-02's host
+and [cordis-helpers](../libs/cordis-helpers/README.md) add (layers, `lifecycle`, rows).
 
 - **plugin**: a package that ships components, found through its `cordis.plugins` entry point (`tui`, `agent`, `python`, `runner`, ...).
-- **component**: a recipe for one part of the program: what it needs, and the effects it yields; a layer names one as `plugin:component` (`agent:loop`).
+- **component**: a recipe for one part of the program: the keys it needs (`inject`), the keys it binds (`provide`), and a function of `(ctx, config)` that yields the inverses of what it does; a layer names one as `plugin:component` (`agent:loop`).
 - **row**: one entry of a composition: `id` (its role), `use` (which component fills it), `config`, `disabled`.
 - **layer**: a TOML file of rows, as `[[plugin]]` tables, applied in order over the layers before it ([Layers](../docs/bh-02/using/layers.md)).
-- **loader**: the part of cordis that reads the layers, starts the rows, and swaps only what changed when a layer file is edited; its handle is bound as `loader`.
-- **key**: the name a value is bound under, and the name of the parameter a component reads it by; two plugins agree on a key by name, never by importing each other.
-- **binding** (`bind`): a value held under a key, for as long as the row that bound it is up.
+- **loader**: the part of cordis that starts the rows and swaps only what changed when they change. The shell reads the layer files into it, watches them, and binds its handle over it as `loader` (`cordis_helpers.Composition`).
+- **key**: the object a value is bound under and read by (`ctx[LOOP]`), with a name (`loop`); plugins that may not import each other share the objects in `libs/bh-02-keys`.
+- **binding** (`ctx.set`): a value held under a key, for as long as the row that bound it is up.
 - **dependency**: a key a component needs: it runs only while every one is bound, and reloads when one is replaced.
 - **provider**, **consumer**: the row that binds a key, and a row that depends on it (not a **model provider**, below).
-- **contract**: the shape a component asks of a dependency: a Protocol of its own, checked when the value arrives.
-- **effect**: one step a component yields, with its undo: `bind`, `acquire`, `enter`, `use`, `background`, `performer`, `observe`.
-- **undo**: the other half of an effect, which reverses its step (unbinds the key, calls the remover, exits the context); a row's undos run in reverse order when it goes.
-- **provides=**: the keys a component declares it binds (`@component(provides=(...))`), checked, not inferred.
+- **contract**: the shape a component asks of a dependency: a Protocol of its own, which it checks before its first effect (`cordis_helpers.require`).
+- **effect**: one step a component takes with its undo (`ctx.effect`); `ctx.set` (bind a key) and `ctx.use` (start a child) are effects cordis undoes itself, and a component yields the inverse of anything else it did.
+- **undo** (cordis: **inverse**): the other half of an effect, which reverses its step (unbinds the key, calls the remover, exits the context); a row's undos run in reverse order when it goes.
+- **inject** and **provide**: the keys a component declares it reads and binds (`@component(inject=(...), provide=(...))`); reading or binding any other raises.
 - **unresolved** (row): a row whose `use` names no plugin or component bh-02 has, or whose module failed to import; cordis reports it and runs the rest, but at launch bh-02 stops with its error ([Layers](../docs/bh-02/using/layers.md#a-layer-that-names-what-bh-02-doesnt-have)).
-- **acquire**: an effect that calls a registration and keeps the **remover** it returns (the function that takes the entry back out), called when the row goes.
-- **broker**: one row binds a registry; others register into it with `acquire`, and leave without reloading anyone (`commands`, `frame`, `tools`).
-- **fiber**: a component running as a row, with a state: loading, active, unloading, inactive, failed.
-- **lifecycle event**: what a fiber just did (`reload`, `bind`, `active`, `unloading`, `inactive`, `failed`); `observe` hears them, `--trace` writes them, and a session keeps its `reload` and `failed` events in `rows.jsonl`, after a `run` line that marks each run's start.
+- **remover**: the function a registration returns, which takes the entry back out; a row yields it, so it is called when the row goes.
+- **broker**: one row binds a registry; others register into it, yield the remover, and leave without reloading anyone (`commands`, `frame`, `tools`).
+- **fiber**: a component running as a row, with a state: loading, active, unloading, inactive (a failed one is inactive and holds what it raised; `/rows` says `failed`).
+- **lifecycle event**: what a fiber just did (`reload`, `bind`, `active`, `unloading`, `inactive`, `failed`); the `lifecycle` value tells them to its listeners, `--trace` writes them, and a session keeps its `reload` and `failed` events in `rows.jsonl`, after a `run` line that marks each run's start.
 - **reload** and **restart**: a row started again because its layer changed or a dependency was replaced (reload), or because an operator asked (`restart`, as `/clear` does).
 
 ## bh-02's words
@@ -107,7 +108,7 @@ As [cordis's README](../libs/cordis/README.md) defines them (its "Concepts").
 - **event log** (a sub-agent's): `<session>/agents/NAME/events.jsonl`, 0600, under the sessions' state (`host.secrets`, so no jailed input reads or forges it): the agent's start, every event of its reply and its end, one JSON object a line, written by the agents row. A log whose write fails stops (the child goes on) and is told once, in a note, when the child's run ends; `bh-02 watch` then shows nothing more, until the session is no longer running or Ctrl-C leaves it.
 - **bh-02 watch**: `bh-02 watch SESSION AGENT`, which renders one event log read-only (`--once` stops after what is there); it accepts only a session id and an agent name bh-02 made, and its follow ends at the agent's end or, saying so, once the bh-02 running the session has gone (the pid in the session's `running.lock` is not a live process; nothing is locked). `/agents watch NAME` says the command.
 - **trajectory**: a session laid out in time: its conversations, replies, steps, calls, questions, sub-agents and row reloads, with timing and usage. It is computed from the session's files and never stored. `bh-02 trajectory` prints it.
-- **first load** (a row's): the row's first `reload` in a run of a session's `rows.jsonl`, the row id not seen since the run began (the file's start, or the last `run` line; cordis has no event of its own for it; a `failed` row has been seen too). `bh-02 trajectory` tells it from a reload (a restart, a dependency replaced, a layer edit): the first loads of a run that follow one another, with no reload or failure of the same writer's rows and none of its lines between, are one line, `row first load  TIME  N rows in S` (a single one is `row first load NAME`): the session's own at the start of a run (its boot, before that run's first reply, a resumed session's too, which is why its rows, all seen in the run before, are not a reload each), and a sub-agent's under its `sub-agent` line, before its first reply. The `run` line itself prints nothing. A row that comes up after the first reply, such as one a layer edit adds, is a line of its own. A reload is `row reload NAME` and a failure `row failed NAME`, a line each.
+- **first load** (a row's): the row's first `reload` in a run of a session's `rows.jsonl`, the row id not seen since the run began (the file's start, or the last `run` line; there is no event of its own for it; a `failed` row has been seen too). `bh-02 trajectory` tells it from a reload (a restart, a dependency replaced, a layer edit): the first loads of a run that follow one another, with no reload or failure of the same writer's rows and none of its lines between, are one line, `row first load  TIME  N rows in S` (a single one is `row first load NAME`): the session's own at the start of a run (its boot, before that run's first reply, a resumed session's too, which is why its rows, all seen in the run before, are not a reload each), and a sub-agent's under its `sub-agent` line, before its first reply. The `run` line itself prints nothing. A row that comes up after the first reply, such as one a layer edit adds, is a line of its own. A reload is `row reload NAME` and a failure `row failed NAME`, a line each.
 - **bh-02 trajectory**: `bh-02 trajectory [ID]`, which prints a session's trajectory read-only: the session as `--resume` takes it (the directory's newest when left out), from its transcript files (the live `transcript.jsonl` last, the backups `/clear` and `/compact` kept before it) and its sub-agents' (each under the call that started it), in your local time; `--follow` keeps reading and prints what is new. Each reply with its message, each step with its model, time to first chunk, generation time, speed, usage, cost and settings, each call with its answer, wait, run time and nested calls, each `/compact` boundary with the summary step's time and cost, and the rows from `rows.jsonl`, in time order among the lines of the session's own (or of the sub-agent whose rows they are): the first loads of a run that follow one another as one line (how many rows, and the time from the first to the last: the boot of the session's first run and of each run that resumed it), and each reload and failure as a line of its own; a session with a conversation and no `rows.jsonl` starts with the line `rows.jsonl not found: row reloads are not shown`. The date the model is told is your local day, so near midnight UTC it can differ from the UTC date the files keep. The raw request is not shown yet.
 - **roster** (key): `subagents:parent`'s count of running sub-agents and a way to hear it change, which `subagents:status` shows as the status bar's `agents: N running` field (absent at none).
 - **stop notice**: what the ui shows when Ctrl-C stops a reply, with the notes rows add to it (`commands.on_stop`), such as how many background agents still run.
@@ -121,7 +122,7 @@ As [cordis's README](../libs/cordis/README.md) defines them (its "Concepts").
 - **the modal**: where a question is put to you, with the code or the call shown whole: `y` runs it, `n` or Esc doesn't.
 - **host**: the side outside the jail: bh-02's own process and brig's host process, whose import paths, environment and files a jailed input can't reach.
 - **composer**: the box along the bottom of the app where you type a message or a command.
-- **ui** (row): `tui:ui`, the Textual app: it binds `input`, `output` and `frame`, and depends on nothing, so it never reloads.
+- **ui** (row): `tui:ui`, the Textual app: it binds `input`, `output` and `frame`, and depends only on the shell's `lifecycle` events, so no reload elsewhere reaches it.
 - **input**, **output** (keys): what the chat reads your lines from and shows replies, notes and questions through; the ui binds both.
 - **chat view**: the TUI widget that shows the conversation as a column of blocks, one per thing said (`ChatView`, `widgets/chat_view.py`); the `transcript` row is the conversation's record, not this widget.
 - **port**: a word in the tui plugin's code (`ports.py`): the values the ui binds for other rows, `input`, `output` and `frame`.
@@ -153,7 +154,7 @@ As [cordis's README](../libs/cordis/README.md) defines them (its "Concepts").
 - **pinned** (row): one of the three rows the shell adds itself after every layer (`session`, `host`, `shell`), `disabled = false`, so no layer can remove it.
 - **session** (row and key): `bh_02.bootstrap:session`, pinned: the running session, its id (`current`), which the status bar shows, and whether it was resumed (`resumed`).
 - **host** (row and key): `bh_02.bootstrap:host`, pinned: what the host is: `paths`, `trusted` and `code` (no input may write them), `secrets` (no input may read them: the sessions' state), and `auto_memory` (an input may write it).
-- **shell** (row): `bh_02.bootstrap:shell`, pinned: the shell's wait for the chat's `done`, declared as a dependency so cordis checks it like any other.
+- **shell** (row): `bh_02.bootstrap:shell`, pinned: the shell's wait for the chat's `done`, declared as a dependency, so a chat that never binds it is a row left waiting like any other.
 - **done** (key): what the chat binds; the shell waits on it, and follows it across a restart of the chat row.
 - **usage**: tokens and cost, per model step and summed for the session, in the status bar.
 - **credential**: what a claude-code endpoint reads through its `key` (an `env`, `cmd` or `op`) and the model row hands to the Claude Code CLI alone: the subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, or with `auth = "api-key"` an Anthropic API key; a claude-code endpoint through a gateway has none ([models-cordis-plugin](plugins/models-cordis-plugin/README.md#the-credential)).

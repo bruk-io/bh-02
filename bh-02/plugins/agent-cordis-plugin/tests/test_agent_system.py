@@ -3,9 +3,10 @@
 import datetime
 import os
 from pathlib import Path
+from typing import Any
 
 from agent_cordis_plugin import SystemConfig, SystemPrompt, branch_of, describe, system
-from cordis.testing import drive
+from bh_02_keys import SYSTEM
 
 
 def test_the_prompt_says_where_the_model_is_working() -> None:
@@ -107,7 +108,7 @@ def test_a_row_adds_a_section_read_fresh_and_its_remover_takes_it_out(tmp_path: 
     assert "second" not in prompt.text() and not prompt.text().endswith("\n")
 
 
-async def test_the_row_binds_the_prompt_under_system() -> None:
-    effects = await drive(system(config=SystemConfig()))
-    assert [(e.name, e.args[0]) for e in effects] == [("bind", "system")]
-    assert isinstance(effects[0].args[1], SystemPrompt)
+async def test_the_row_binds_the_prompt_under_system(brought_up: Any) -> None:
+    rt, _ = await brought_up(system, config=SystemConfig())
+    assert isinstance(rt.root.get(SYSTEM), SystemPrompt)
+    await rt.shutdown()

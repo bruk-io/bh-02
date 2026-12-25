@@ -293,7 +293,7 @@ class Bridge:
 
 
 class _Lifecycle(Protocol):
-    """What the output reads of one lifecycle event (cordis's `Event`, heard through `observe`)."""
+    """What the output reads of one lifecycle event (the host's `lifecycle` hooks)."""
 
     @property
     def kind(self) -> str: ...
@@ -354,7 +354,7 @@ class TuiOutput:
 
     def usage_field(self) -> Remover:
         """Show the totals so far (if there are any) in the status bar; return what takes the
-        field down, whichever push is current then. The ui row `acquire`s it."""
+        field down, whichever push is current then. The ui row yields it."""
         if self._used != _NOTHING_USED:
             self._show_usage()
         return self._hide_usage
@@ -483,7 +483,7 @@ class TuiOutput:
 class Frame:
     """Implements `frame` (CONTRACTS.md): what rows push into the app's frame.
 
-    Every push returns its remover, so a row `acquire`s it and its entry leaves with it. Two
+    Every push returns its remover, so a row yields it and its entry leaves with it. Two
     rows pushing the same status field: the later push shows until it is removed. A row that
     pushes a field reloads only with what it shows (the grades' row with the runner, never on
     `/clear`), so nothing here keeps a field across a reload.

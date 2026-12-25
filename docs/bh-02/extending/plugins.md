@@ -27,13 +27,15 @@ Its `pyproject.toml` declares the entry point cordis finds it by, and the librar
 name = "hello-cordis-plugin"
 version = "0.1.0"
 requires-python = ">=3.15"
-dependencies = ["cordis"]
+dependencies = ["bh-02-keys", "cordis", "cordis-helpers"]
 
 [project.entry-points."cordis.plugins"]
 hello = "hello_cordis_plugin"
 
 [tool.uv.sources]
+bh-02-keys = { workspace = true }
 cordis = { workspace = true }
+cordis-helpers = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
@@ -49,17 +51,20 @@ points from what is installed. Until then a layer naming the plugin shows an unr
 
 ## A component
 
-A component declares the keys it needs as keyword-only parameters, each annotated with a Protocol
-of its own that says what it needs of the value. It imports neither the plugin that provides the
-key nor the broker it registers into.
+A component names the keys it needs in `inject` (and those it binds in `provide`), reads each as
+`ctx[KEY]`, and checks the value against a Protocol of its own that says what it needs of it. It
+imports neither the plugin that provides the key nor the broker it registers into: the key objects
+are in `bh_02_keys`.
 
 This one adds a slash command, `/hello`, to the `commands` broker:
 
 ```python
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, Protocol, runtime_checkable
 
-from cordis import Effects, acquire, component
+from bh_02_keys import COMMANDS
+from cordis import Context, Inverse, component
+from cordis_helpers import require
 
 
 @runtime_checkable
@@ -73,17 +78,18 @@ async def greet(args: str) -> str:
     return f"hello, {args or 'there'}"
 
 
-@component
-async def hello(*, commands: Commands) -> Effects:
+@component(inject=(COMMANDS,))
+def hello(ctx: Context, config: object) -> Iterator[Inverse]:
+    commands = require(ctx[COMMANDS], Commands, "hello: commands")
     spec = {"name": "hello", "help": "Say hello", "usage": "/hello [NAME]"}
-    yield acquire(commands.register, spec, greet)
+    yield commands.register(spec, greet)
 ```
 
-`acquire` keeps the remover `register` returns and calls it when the row goes, so the command
-leaves with the row and nothing else reloads. cordis checks the value bound under `commands`
-against the Protocol before the component starts; bind the wrong thing there and the row fails
-at load with a message naming what is missing (`hello: commands is bound to a X, which is
-missing register`).
+The component yields the remover `register` returns, and cordis calls it when the row goes, so
+the command leaves with the row and nothing else reloads. `require` checks the value bound under
+`commands` against the Protocol before anything is registered; bind the wrong thing there and the
+row fails at load with a message naming what is missing (`hello: commands is bound to a X, which
+is missing register`).
 
 Then name it in a layer and start bh-02 with it:
 

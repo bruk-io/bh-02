@@ -87,10 +87,14 @@ input, which the loop serves as it does the model's own calls) starts one child:
    agents row (by its id, or any row using `subagents:parent`) gets an error from the call saying
    so, not a child with one (decision-0002); one that names the auto memory row (any row using
    `memory:auto`) gets the same, below. Then `subagents:output` and `subagents:child`.
-4. **Its realm**: `performer.perform(use(cordis.loader:loader, config=LoaderConfig(overrides=rows,
-   watch=None), expose={runner, approval, host, asker}, id="agents/NAME"))`. The realm's own
-   loader resolves each row by name (this plugin imports no other), and every key its rows bind
-   is its own: its `loop`, its `tools` broker, its `transcript`, its `model`. From outside it
+4. **Its realm**: a component `agents/NAME`, used (`ctx.use`) from the agents row's context sealed
+   (`ctx.seal`) but for the four keys below. It resolves each row by name (this plugin imports no
+   other), uses each under its id, and binds a `loader` of its own over them. A row whose `use`
+   names nothing (a layer edited mid-session) is `unresolved` in that loader and the rest start, as
+   in the parent's. Every key its rows bind is its own: its `loop`, its `tools` broker, its
+   `transcript`, its `model`. Every other key, whether this family's or a person's own plugin's,
+   is out of reach of each of its rows, by `ctx[key]` and `ctx.get`, declared or not; this is how
+   the child is wired, not a sandbox (a row in a layer runs in bh-02's process). From outside it
    reads only `runner` (its python tool's REPL is a program of the parent's runner: in a jail of
    its own from the same policy, until the session has one jail, TASK-0074; its stop is
    `/release`'s, as the parent's is), `approval` (the one rule, never a copy), `host` (what the
@@ -110,7 +114,7 @@ input, which the loop serves as it does the model's own calls) starts one child:
    tool's result also names the child, `child: NAME` beside `content` (the foreground report and
    the background start alike; a call that started none has no `child`), which the loop keeps on
    the call's record in the transcript (CONTRACTS.md: call record).
-7. **Its end**: retired (`Fiber.retire`, idempotent) when the run ends, however it ends; then,
+7. **Its end**: retired and removed from the runtime (idempotent) when the run ends, however it ends; then,
    if its event log stopped being written, one note says so (see Watching a child); then
    what it used, summed over its steps, is shown through the parent's `output.show` as one usage
    event after a note naming it (`agent NAME (TYPE) ended; it used:`), so it joins the session's
@@ -152,12 +156,12 @@ screen; the person sees the `agent` call and its report.
   `gave no report: it was stopped before it answered`.
 - **Background children** keep running through Ctrl-C (and an `agent_wait` it stops); the stop notice says how many.
 - **The agents row unloading** (a restart, a layer that drops it, the session ending) cancels
-  every background run and retires every child it still holds: each mount is an effect
-  performed on its fiber, whose undo is the child's retirement.
+  every background run and retires every child it still holds: each realm is used by
+  the row's fiber, so the row unloading retires it.
 
 ## What the person sees of a child
 
-cordis's lifecycle listeners are runtime-wide, so a child's rows would read as the parent's;
+A child's rows would read as the parent's in the row events;
 they run under `agents/NAME/...` instead, and the ui shows none of their lifecycle. `--trace`
 keeps every one, prefixed. The runner's status field describes its last start, which may be a
 child's: the policy is the same.

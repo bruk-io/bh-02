@@ -1,149 +1,94 @@
-"""A component, read out of a function's signature.
+"""Definition 48 — a component, and the two ways a configuration reaches one (DESIGN.md §1.5).
 
-    @component
-    async def git(*, config: GitConfig, subprocess: Subprocess) -> Effects:
-        client: GitClient = yield enter(GitClient(config.binary, subprocess))
-        yield bind("git", client)
-
-Keyword-only parameters are dependencies: the key is the parameter's annotation when it is
-a class, else the parameter's name. A parameter named `config` is configuration, built from
-its dataclass annotation. Nothing here runs a component; `cordis.runtime` instantiates one.
-
-Pure but for one memo: `derive` records the component on the function it read it from.
-That memo is how a name given to the decorator (`@component(name="x")`) reaches a later
-`mount(fn)` or `resolve("m:fn")`, which derive with no name and get the recorded one back.
+`apply` is typed loosely (`Callable[..., Effect]`) rather than naming `Context`, which is this
+repository's dodge for the gate's TYPE_CHECKING-counts-as-an-edge rule. Its real signature is
+`(ctx: Context, config: C) -> Effect`, Algorithm 4 Line 9.
 """
 
-import contextlib
-import dataclasses
-import inspect
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from cordis.effects import Effects, Key
+from cordis.effects import Callback, Effect
+from cordis.keys import Key
 
-_DERIVED = "__cordis_component__"
-_CONFIG = "config"
+__all__ = ["Component", "ConfigCell", "Update", "bind_cell", "bind_config"]
+
+type Update[C] = Callable[[Any, C, C], bool]
+"""A component-declared `update(ctx, old, new) -> bool` hook.
+
+`True` means "I applied it, do not reload", `False` means "material change, reload me".
+Nothing in the paper names it; it is what makes paper line 3418's "decides how to apply the
+new payload" expressible at all, and a component that declares none is the default."""
 
 
 @dataclass(frozen=True, slots=True)
-class Component:
-    """A recipe: dependencies, a name, and the generator that yields effects.
+class Component[C]:
+    """`(d, p, e) ∈ ℭΓ` (Definition 48), plus the optional §5.2.1 `config` hook.
 
-    Identity persists across versions and reloads: a component is what a row names, what a
-    dependency resolves to, and what an author tests. A fiber is one mounting of it.
+    `inject` is a **mapping**, not a set: the value is the component's declared metadata
+    `d(k)` of Definition 26's `𝔇_inter`, `None` where the component declares none.
+    `key in component.inject` is Algorithm 3 Line 5's and Algorithm 6 Line 5's test either
+    way, so Definition 21's `𝔇_Σ = Set(K)` is the degenerate case.
+
+    `provide` is `p : 𝔓Γ` — Definition 48's "no key outside `p` is one its effect function
+    installs a binding at", structurally enforced by `Context.set`.
     """
 
+    apply: Callable[..., Effect]
+    inject: frozendict[Key[Any, Any], Any]
+    provide: frozenset[Key[Any, Any]]
     name: str
-    inject: frozenset[Key]
-    params: tuple[tuple[str, Key], ...]  # parameter name -> key (the name itself)
-    wants_config: bool
-    config_type: type | None
-    fn: Callable[..., Effects]
-    contracts: tuple[tuple[str, type], ...] = ()  # parameter name -> the class its value must satisfy
-    provides: frozenset[Key] = frozenset()  # keys this component's author claims it binds
+    update: Update[C] | None = None
 
 
-def derive(
-    fn: Callable[..., Effects] | Component, *, name: str | None = None, provides: Iterable[Key] = ()
-) -> Component:
-    """The component for a function, recorded on it. A Component passes through.
+class ConfigCell[C]:
+    """The one-slot cell `bind_cell` binds against and the loader writes.
 
-    With no `name`, a recorded component wins, whatever name it was recorded under; with a
-    `name`, the record is replaced unless it already carries that name. The decorator relies
-    on this: it derives once with its name, and every later derivation sees that one.
+    Declared in `component.py` because `bind_cell` needs it and `loader.py` writes it; it is
+    the only mutable thing this module defines, and it is not a paper construct.
     """
-    if isinstance(fn, Component):
-        return fn
-    cached = getattr(fn, _DERIVED, None)
-    if isinstance(cached, Component) and (name is None or cached.name == name):
-        return cached
-    made = _read(fn, name, provides)
-    with contextlib.suppress(AttributeError, TypeError):
-        setattr(fn, _DERIVED, made)  # a builtin or a slotted callable simply re-derives
-    return made
+
+    __slots__ = ("payload",)
+
+    def __init__(self, payload: C, /) -> None:
+        self.payload = payload
 
 
-def _read(fn: Callable[..., Effects], name: str | None, provides: Iterable[Key] = ()) -> Component:
-    if not inspect.isasyncgenfunction(fn):
-        raise TypeError(
-            f"{getattr(fn, '__name__', fn)!r} is not a component: a component is an async "
-            f"generator that yields effects (`async def ... -> Effects`, with at least one `yield`)"
-        )
-    hints = _annotations(fn)
-    params: list[tuple[str, Key]] = []
-    contracts: list[tuple[str, type]] = []
-    positional: list[str] = []
-    wants_config = False
-    config_type: type | None = None
-    for param in inspect.signature(fn).parameters.values():
-        if param.kind is not param.KEYWORD_ONLY:
-            positional.append(param.name)
-        elif param.name == _CONFIG:
-            wants_config, config_type = True, _as_class(hints.get(_CONFIG))
-        else:
-            params.append((param.name, param.name))
-            if (contract := _as_class(hints.get(param.name))) is not None:
-                contracts.append((param.name, contract))
-    if positional:
-        raise TypeError(
-            f"{fn.__name__}: a component's parameters must be keyword-only (after `*`); got "
-            f"positional {positional}. A function with positional parameters is a value, not a "
-            f"component; bind it from one with `yield bind(name, partial(fn, **deps))`."
-        )
-    return Component(
-        name=name or fn.__name__,
-        inject=frozenset(key for _, key in params),
-        params=tuple(params),
-        wants_config=wants_config,
-        config_type=config_type,
-        fn=fn,
-        contracts=tuple(contracts),
-        provides=frozenset(provides),
-    )
+def bind_config[C](component: Component[C], config: C, /) -> Callable[[Any], Callback]:
+    """Algorithm 4 Line 9: fold `config` into a fixed `e` **at `ctx.use` time**.
 
-
-def _as_class(annotated: Any) -> type | None:
-    """A parameter's annotation as a class, or None when it is not one.
-
-    For a dependency that class is the contract its value must satisfy, checked when the
-    dependency is committed; for `config` it is the schema. `Any` is a class in 3.11+, so
-    `*, thing: Any` would otherwise read as a contract rather than as "a dependency named
-    thing whose shape this component does not constrain".
+    `fiber.apply` never re-reads it, so Lemma 59(5) ("`d_n, p_n, e_n, π_n` … never written
+    again") holds literally, and §4.4 Configuration's "one such component bound to two
+    payloads is two components of Definition 48" (paper line 2944) is true of the port.
     """
-    return annotated if isinstance(annotated, type) and annotated is not Any else None
+
+    def apply_for(ctx: Any) -> Callback:
+        def callback() -> Effect:
+            return component.apply(ctx, config)
+
+        return callback
+
+    return apply_for
 
 
-def _annotations(fn: Callable[..., Any]) -> dict[str, Any]:
-    try:
-        return inspect.get_annotations(fn, eval_str=True)
-    except Exception:  # a forward reference this module cannot resolve is not an error here
-        return {}
+def bind_cell[C](component: Component[C], cell: ConfigCell[C], /) -> Callable[[Any], Callback]:
+    """The delivery path for §5.2.1's `config` change (paper lines 3417-3418).
 
-
-def configure(raw: Any, want: type | None, owner: str) -> Any:
-    """Build a component's `config` argument from the row's payload.
-
-    A dataclass annotation is the schema: a wrong or missing key is a TypeError naming the
-    component, raised before any effect is performed, so a component never starts
-    half-configured. Any other annotation is documentation, and the payload passes through.
+    A `Component[C]` declaring an `update` hook is bound against a one-slot cell the **loader**
+    owns rather than against a frozen payload, so a `config` revision can write the new payload
+    and call the hook without a reload. §4.4 Configuration line 2944 makes this a **named
+    deviation**: a cell-bound component's `e_n` reads a value that changed after its entry,
+    which a per-step Lemma 59(5) check over that path is specified to fail. The exemption is
+    paid for at the endpoint — the hook's only sanctioned outcomes are "no material change"
+    (nothing happens) and "material change" (the loader falls back to `revise`, the calculus's
+    own answer) — and `test_config_update_endpoint_equals_revision` is what justifies it.
     """
-    if want is None or not dataclasses.is_dataclass(want):
-        return raw
-    if isinstance(raw, want):
-        return raw
-    if isinstance(raw, Mapping | None):
-        try:
-            return want(**(raw or {}))
-        except TypeError as e:
-            raise TypeError(f"{owner}: invalid config for {want.__name__}: {e}") from e
-    raise TypeError(f"{owner}: config must be a {want.__name__}, got {type(raw).__name__}")
 
+    def apply_for(ctx: Any) -> Callback:
+        def callback() -> Effect:
+            return component.apply(ctx, cell.payload)
 
-def arguments(component: Component, committed: Mapping[Key, Any], config: Any) -> dict[str, Any]:
-    """The keyword arguments a component's function is called with: its dependencies and config."""
-    kwargs: dict[str, Any] = {name: committed[key] for name, key in component.params}
-    if component.wants_config:
-        kwargs[_CONFIG] = configure(config, component.config_type, component.name)
-    return kwargs
+        return callback
+
+    return apply_for

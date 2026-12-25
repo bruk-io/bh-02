@@ -92,6 +92,11 @@ _CHECK_S = 120.0
 # so a `done` is under 500 KB. asyncio's default of 64 KiB would fail on 20,000 emoji.
 _LINE_LIMIT = 1 << 20
 _CONFIG_HOME = "$XDG_CONFIG_HOME/"  # a startup file in the person's config directory
+_LEFT = (
+    "error: the python row this call was made to has since left (restarted or removed), so this "
+    "input did not run and no REPL was started for it; a call made now goes to the python row there "
+    "is now, if there is one"
+)
 _CUT = 160  # the longest signature, in characters, the model is told of a function
 _READ = 4 * _CUT  # how much of one the Python process sends: the host cleans it, then cuts it at `_CUT`
 # The most characters of signatures (`name(signature)`, cleaned and cut) the model is told across a
@@ -620,7 +625,8 @@ def _inside(paths: Sequence[str], root: str) -> tuple[str, ...]:
 class PythonProcess:
     """The Python process: a persistent namespace, and the `python` tool's call (`call(input)`,
     over `run(code)`) and what the model is told about it (`instructions()`). An async context
-    manager: entering starts the worker in the runner, leaving stops it."""
+    manager: entering starts the worker in the runner, leaving stops it for good, so a call
+    still held from before runs nothing and starts nothing."""
 
     def __init__(
         self,
@@ -638,6 +644,8 @@ class PythonProcess:
         self._config = config
         self._access = access  # asked before an input opens a project file, for what it asks about
         self._lock = asyncio.Lock()
+        self._starting = asyncio.Lock()  # held as a worker starts, which leaving waits for
+        self._left = False  # left (`__aexit__`): no worker starts again
         self._process: Jailed | None = None
         # the last worker this python row started, kept once it has stopped: what its jail is (`reads`,
         # `notice`, `report`, `writes`) is this row's, never another program's of the same jail,
@@ -707,13 +715,18 @@ class PythonProcess:
         return _carried(self._names, self._startup_told, self._unlisted)
 
     async def __aenter__(self) -> PythonProcess:
+        self._left = False
         await self._start()
         return self
 
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, tb: TracebackType | None
     ) -> None:
-        await self._stop()
+        # Not `_lock`, which an input holds for as long as it runs: leaving ends the input's
+        # worker under it. Only a start is waited for, so that the worker it makes is stopped too.
+        self._left = True
+        async with self._starting:
+            await self._stop()
 
     async def call(self, input: Mapping[str, Any]) -> dict[str, Any]:
         """One call of the `python` tool (CONTRACTS.md: tools): its `code` run as an input,
@@ -758,6 +771,8 @@ class PythonProcess:
 
     async def _execute(self, code: str) -> _Output:
         async with self._lock:
+            if self._left:
+                return _Output("", _LEFT)
             if self._reader is not None and (self._reader.at_eof() or self._ended()):
                 # the worker ended between inputs (its jail ended it): start it again for this one.
                 # The jail may say so before the socket's end has reached this event loop, and an
@@ -775,6 +790,8 @@ class PythonProcess:
                         "not run; the next input tries again, and if it keeps failing, tell the "
                         "person (`/restart python` starts the row afresh)",
                     )
+                if self._left:  # none was started, or one `__aexit__` is waiting to stop
+                    return _Output("", _LEFT)
                 self._restarted = True
             prefix, self._pending = (f"({self._pending})\n" if self._pending else ""), ""
             try:
@@ -1063,12 +1080,24 @@ class PythonProcess:
         return message
 
     async def _start(self) -> None:
+        """Start a worker, unless the row has left: nothing would stop one started then."""
         root = str(Path(self._config.root).resolve())
-        self._process = self._worker = await self._runner.start(worker_argv, cwd=root)
-        self._reader, self._writer = await asyncio.open_unix_connection(
-            sock=self._process.connection, limit=_LINE_LIMIT
-        )
-        self._send({"op": "hello"})
+        async with self._starting:
+            # asked here, where leaving cannot come between: a caller may have awaited since it
+            # last asked, and `__aexit__` run to its end meanwhile
+            if self._left:
+                return
+            try:
+                self._process = self._worker = await self._runner.start(worker_argv, cwd=root)
+                self._reader, self._writer = await asyncio.open_unix_connection(
+                    sock=self._process.connection, limit=_LINE_LIMIT
+                )
+                self._send({"op": "hello"})
+            except BaseException:
+                # a row's setup that stops here has yielded no inverse, and an input's cancelled
+                # here would leave this worker under the next one's: nothing else stops it
+                await self._stop()
+                raise
         self._fresh, self._pending = True, ""  # a new worker runs its startup files afresh
         self._gone = tuple(name for name in self._names if name not in self._startup_told) or self._gone
         self._names, self._unlisted, self._startup_told = {}, 0, frozenset()

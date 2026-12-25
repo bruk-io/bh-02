@@ -225,7 +225,7 @@ def test_a_type_file_that_is_too_large_or_not_text_is_refused_saying_so(tmp_path
 @dataclass(frozen=True)
 class _Entry:
     id: str
-    use: str
+    url: str
     config: Mapping[str, Any] = field(default_factory=dict)
     disabled: bool = False
 
@@ -296,7 +296,7 @@ def _steps(events: list[Mapping[str, Any]], limit: int) -> list[bool]:
 
 
 def test_a_step_ends_with_its_last_call_s_result_or_a_stop_and_the_limit_ends_the_reply_there() -> None:
-    two_calls = [
+    two_calls: list[Mapping[str, Any]] = [
         {"type": "text", "text": "a"},
         {"type": "tool_call", "id": "1"},
         {"type": "tool_call", "id": "2"},
@@ -307,7 +307,7 @@ def test_a_step_ends_with_its_last_call_s_result_or_a_stop_and_the_limit_ends_th
     ]
     assert _steps(two_calls, 1) == [False, False, False, False, False, True, True]
     assert _steps([*two_calls, {"type": "tool_call", "id": "3"}, {"type": "tool_result"}], 2)[-1] is True
-    fed_back = [{"type": "stop", "reason": "silent"}]
+    fed_back: list[Mapping[str, Any]] = [{"type": "stop", "reason": "silent"}]
     assert _steps(fed_back, 1) == [True]  # the loop would feed it back: another step
     assert _steps([{"type": "stop", "reason": "answered"}], 1) == [False]  # it answered: done
     assert _steps([{"type": "stop", "reason": "refused"}], 1) == [False]

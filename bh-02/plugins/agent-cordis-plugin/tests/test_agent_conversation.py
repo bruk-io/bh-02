@@ -41,10 +41,10 @@ from agent_cordis_plugin import (
 from agent_cordis_plugin import transcript as transcript_row
 from agent_cordis_plugin.loop import request_for
 from agent_cordis_plugin.testing import Stepped, noon, on
-from cordis import Effects, Runtime, bind, component
+from bh_02_keys import CARRIED, COMMANDS, JOBS, LOADER, MODEL, OUTPUT, TOOLS, TRANSCRIPT
+from cordis import Context, Runtime, component
 from cordis.composition import Entry
-from cordis.loader import resolve
-from cordis_helpers import Hooks, Job
+from cordis_helpers import Hooks, Job, resolve
 
 type Json = Mapping[str, Any]
 
@@ -144,7 +144,9 @@ class Loader:
         self.states = {rid: "active" for rid in ("loop", "transcript", "python", "chat", "model")}
         self.rows: dict[str, Any] = {
             "loop": Mounted(Entry("loop", "agent:loop")),
-            "transcript": Mounted(Entry("transcript", "agent:transcript", {"path": path} if path else {})),
+            "transcript": Mounted(
+                Entry("transcript", "agent:transcript", config={"path": path} if path else {})
+            ),
             "python": Mounted(Entry("python", "python:tool")),
         }
         self.batches: list[tuple[str, ...]] = []
@@ -427,13 +429,13 @@ async def test_compact_over_a_whole_transcript_sends_the_request_it_always_sent(
 
 def test_the_transcript_s_file_is_the_running_agent_transcript_row_s_path() -> None:
     """From the row as the loader mounted it, not the layer files as they read now."""
-    row = Mounted(Entry("transcript", "agent:transcript", {"path": "/s/t.jsonl"}))
+    row = Mounted(Entry("transcript", "agent:transcript", config={"path": "/s/t.jsonl"}))
     assert kept_in("transcript", row, "active") == "/s/t.jsonl"
     with pytest.raises(Unchanged, match="no 'transcript' row is running"):
         kept_in("transcript", None, None)
     with pytest.raises(Unchanged, match="no 'transcript' row is running"):
         kept_in("transcript", row, "disabled")
-    other = Mounted(Entry("transcript", "mine:transcript", {"path": "/s/t.db"}))
+    other = Mounted(Entry("transcript", "mine:transcript", config={"path": "/s/t.db"}))
     with pytest.raises(Unchanged, match="filled by mine:transcript, not agent:transcript"):
         kept_in("transcript", other, "active")
     with pytest.raises(Unchanged, match="keeps the conversation in memory, not in a file"):
@@ -840,7 +842,7 @@ async def test_the_conversation_row_registers_clear_and_compact_and_queues_resta
     """It depends on the model, `tools` (the specs), `carried`, the loader, `commands`, `output` and `jobs`,
     never on the loop or the transcript, which it restarts. Each restart is queued in `jobs`,
     with what the person is told if it fails: the new conversation is written by then."""
-    assert resolve("agent:conversation").inject == {
+    assert {key.name for key in resolve("agent:conversation").inject} == {
         "model",
         "tools",
         "carried",
@@ -853,19 +855,19 @@ async def test_the_conversation_row_registers_clear_and_compact_and_queues_resta
     loader, commands, screen, jobs = Loader(str(path)), Registry(), Screen(), Jobs()
     model = Scripted([text("x holds 42"), stop("end_turn")], [text("x holds 42"), stop("end_turn")])
 
-    @component(provides=("model", "tools", "carried", "loader", "commands", "output", "jobs"))
-    async def values() -> Effects:
-        yield bind("model", model)
-        yield bind("tools", Offered())
-        yield bind("carried", Hooks[Callable[[], str]]())
-        yield bind("loader", loader)
-        yield bind("commands", commands)
-        yield bind("output", screen)
-        yield bind("jobs", jobs)
+    @component(provide=(MODEL, TOOLS, CARRIED, LOADER, COMMANDS, OUTPUT, JOBS))
+    def values(ctx: Context, config: None) -> None:
+        ctx.set(MODEL, model)
+        ctx.set(TOOLS, Offered())
+        ctx.set(CARRIED, Hooks[Callable[[], str]]())
+        ctx.set(LOADER, loader)  # type: ignore[misc]  # the host's wrapper, not cordis's Loader
+        ctx.set(COMMANDS, commands)
+        ctx.set(OUTPUT, screen)
+        ctx.set(JOBS, jobs)
 
     rt = Runtime()
-    rt.mount(values, id="values")
-    row = rt.mount(conversation, id="conversation", config=ConversationConfig(timeout=5))
+    rt.root.use(values)
+    row: Any = rt.root.use(conversation, ConversationConfig(timeout=5))
     await rt.settle()
     assert sorted(commands.commands) == ["clear", "compact"]
     spec, run = commands.commands["compact"]
@@ -893,7 +895,8 @@ async def test_the_conversation_row_registers_clear_and_compact_and_queues_resta
         "so the loop may still hold the old one; /rows shows what is running, and /restart "
         "transcript begins the new one"
     )
-    await row.retire()
+    row.retire()
+    await row
     await rt.settle()
     assert commands.commands == {}
     await rt.shutdown()
@@ -944,7 +947,9 @@ async def test_clear_with_nothing_to_keep_or_no_file_of_its_own_only_restarts(tm
     in_memory = await _clear(Loader(None))
     assert in_memory[-1] == {"type": "restarting", "rows": ["loop", "transcript", "python"]}
     other = Loader(str(_session(tmp_path)))
-    other.rows["transcript"] = Mounted(Entry("transcript", "mine:transcript", {"path": str(tmp_path / "t")}))
+    other.rows["transcript"] = Mounted(
+        Entry("transcript", "mine:transcript", config={"path": str(tmp_path / "t")})
+    )
     await _clear(other)
     assert not Path(f"{tmp_path / 'transcript.jsonl'}.bak").exists()
 
@@ -1121,19 +1126,21 @@ async def test_a_transcript_row_whose_file_was_replaced_restarts_all_the_same(tm
     same, and the row that takes its place writes to the new file."""
     path = tmp_path / "transcript.jsonl"
     rt = Runtime()
-    row = rt.mount(transcript_row, id="transcript", config=TranscriptConfig(path=str(path)))
+    row: Any = rt.root.use(transcript_row, TranscriptConfig(path=str(path)))
     await rt.settle()
-    old = row.ctx.get("transcript")
+    old = rt.root.get(TRANSCRIPT)
     assert isinstance(old, FileTranscript)
     await _replied(old)
     rewrite(str(path), [])  # what /clear does
     with pytest.raises(TranscriptReplaced):
         await _replied(old, "forged")
-    await row.retire()  # the restart: the row's leaving closes the transcript, which says why it refuses
+    row.retire()  # the restart: the row's leaving closes the transcript, which says why it refuses
+    await row
+    rt.remove(row)
     await rt.settle()
-    row = rt.mount(transcript_row, id="transcript", config=TranscriptConfig(path=str(path)))
+    row = rt.root.use(transcript_row, TranscriptConfig(path=str(path)))
     await rt.settle()
-    new = row.ctx.get("transcript")
+    new = rt.root.get(TRANSCRIPT)
     assert isinstance(new, FileTranscript) and new is not old and new.messages == ()
     await _replied(new, "a fresh question")
     await rt.shutdown()
@@ -1151,9 +1158,9 @@ async def test_a_transcript_row_whose_file_could_not_be_written_restarts_from_wh
     directory.mkdir()
     path = directory / "transcript.jsonl"
     rt = Runtime()
-    row = rt.mount(transcript_row, id="transcript", config=TranscriptConfig(path=str(path)))
+    row: Any = rt.root.use(transcript_row, TranscriptConfig(path=str(path)))
     await rt.settle()
-    old = row.ctx.get("transcript")
+    old = rt.root.get(TRANSCRIPT)
     assert isinstance(old, FileTranscript)
     await _replied(old)
     held = _entries(path)
@@ -1164,11 +1171,13 @@ async def test_a_transcript_row_whose_file_could_not_be_written_restarts_from_wh
     assert isinstance(refused.value, Recoverable) and str(path) in refused.value.message
     directory.unlink()  # room again: what the person did before /restart transcript
     moved.rename(directory)
-    await row.retire()
+    row.retire()
+    await row
+    rt.remove(row)
     await rt.settle()
-    row = rt.mount(transcript_row, id="transcript", config=TranscriptConfig(path=str(path)))
+    row = rt.root.use(transcript_row, TranscriptConfig(path=str(path)))
     await rt.settle()
-    new = row.ctx.get("transcript")
+    new = rt.root.get(TRANSCRIPT)
     assert isinstance(new, FileTranscript) and new is not old and list(new.messages) == held
     await _replied(new, "a fresh question")
     await rt.shutdown()
@@ -1202,7 +1211,7 @@ def test_the_summary_request_lists_what_rows_carry_and_says_so() -> None:
 
 
 def test_the_seed_tells_what_was_held_in_the_past_and_nothing_carried_leaves_it_as_it_was() -> None:
-    step: Json = {"at": AT}
+    step: Any = {"at": AT}
     bare = seeded("s", "", step)
     assert bare == seeded("s", "", step, ())
     assert bare[0]["content"] == (

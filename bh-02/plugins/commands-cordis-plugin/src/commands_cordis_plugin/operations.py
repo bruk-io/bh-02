@@ -20,7 +20,7 @@ __all__ = ["Loader", "Operator", "Queue", "rows_table"]
 
 @runtime_checkable
 class Loader(Protocol):
-    """What the operator needs of the `loader` value (cordis.loader.Loader)."""
+    """What the operator needs of the `loader` value: the host's handle over cordis's loader."""
 
     def status(self) -> dict[str, str]: ...
     def explain(self, rid: str) -> str: ...
@@ -72,7 +72,7 @@ class Operator:
         ]
 
     async def rows(self, args: str) -> str:
-        uses = {str(e.id): str(e.use) for e in self.loader.entries()}
+        uses = {str(e.id): str(e.url) for e in self.loader.entries()}
         return rows_table(self.loader.status(), uses)
 
     async def explain(self, args: str) -> str:

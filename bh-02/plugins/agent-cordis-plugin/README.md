@@ -8,12 +8,12 @@ and asks `asides`, and `/compact`, which begins a new conversation from the mode
 | Row | Binds | Consumes |
 |---|---|---|
 | `agent:loop` | `loop`; config: `max_nudges` (default 2), `requires` (the tools a conversation can't begin without; the shipped layer: `["python"]`), `wait` (how long it waits for them, and for a tool restarting; 30 s) | `model` (`complete`, `tool_changes`, `settings`), `tools` (`specs`, `get`, `ready`, `serve`), `transcript` (`messages`, `append`; `flush`, if it has one), `system` (`text`), `approval` (`unasked`), `output` (`confirm`), `asides` (iterated), `executor` (`run`) |
-| `agent:tools` | `tools`: a `ToolBroker`, the tools rows `acquire` with `register(spec, run, *, runs, show)`, offered in name order | |
+| `agent:tools` | `tools`: a `ToolBroker`, the tools rows register with `register(spec, run, *, runs, show)`, offered in name order | |
 | `agent:transcript` | `transcript`; config: `path` (a JSON-lines file, made 0600 and written off the event loop), in memory when unset | |
 | `agent:system` | `system`: the system prompt (`text()`: who the model is, the working directory and branch (its `.git/HEAD`, read from the root through no link), then the sections rows add, sorted by name); a broker, `add(name, section)`; config: `root` (default `.`) | |
-| `agent:asides` | `asides`: a `Hooks` (cordis-helpers) of functions rows `acquire` with `add(fn)` | |
-| `agent:carried` | `carried`: a `Hooks` of `() -> str` functions rows `acquire` with `add(fn)`, each one line of what the row keeps across `/compact` (the python row's: its namespace's names) | |
-| `agent:access` | `access`: an `Access`, the functions rows `acquire` with `before_read(fn)` and `before_write(fn)`, which a tool asks before it opens a file (`refusal(kind, path)`) | |
+| `agent:asides` | `asides`: a `Hooks` (cordis-helpers) of functions rows add with `add(fn)` | |
+| `agent:carried` | `carried`: a `Hooks` of `() -> str` functions rows add with `add(fn)`, each one line of what the row keeps across `/compact` (the python row's: its namespace's names) | |
+| `agent:access` | `access`: an `Access`, the functions rows add with `before_read(fn)` and `before_write(fn)`, which a tool asks before it opens a file (`refusal(kind, path)`) | |
 | `agent:executor` | `executor`: a `OneAtATime`, which runs a call off the event loop once the one before it has ended | |
 | `agent:conversation` | registers `/clear` and `/compact [WHAT TO KEEP]`, each restart queued in `jobs`; config: `timeout` (seconds, 300: /compact's summary), `loop` and `transcript` (the rows /compact restarts), `clear` (the rows /clear restarts: `loop`, `transcript`, `python`) | `model` (`complete`), `tools` (`specs`), `carried` (iterates), `loader` (`status`, `rows`, `restart`), `commands` (`register`), `output` (`show`), `jobs` (`put`) |
 
@@ -47,7 +47,10 @@ and only once it may (`Asked`): at once when the `approval` rule says it runs un
 tool, `runs="memory"`, which is never asked), else on the
 person's yes, which the loop asks itself (`output.confirm`, the approval modal). What approval
 makes of a call is an `Answer` (`Asked.approve`): `unasked`, `yes` or `no`, which the loop
-matches and never tests for truth (a `no` is a non-empty string). A no is its
+matches and never tests for truth (a `no` is a non-empty string). The name is looked up again after
+the yes, since a tool's row may leave while the person is asked: a tool registered since runs the
+call only if it would have been put to them in the same words, and otherwise the call is answered
+with why it did not run. A no is its
 answer (`DECLINED`: `denied: ...`), so approval is one rule for any model provider and any tool,
 and the loop
 keeps no copy of it. A call to a name it did not offer (`refusal`), or one whose input doesn't

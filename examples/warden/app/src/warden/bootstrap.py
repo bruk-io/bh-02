@@ -5,18 +5,23 @@ that needs the main thread for itself.
 import asyncio
 import threading
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-from cordis import Booted, Inspection, Row, Runtime, boot
+from cordis import CordisError, Key
+from cordis_helpers import Composition, LifecycleEvent, Row, Watched, require, while_up
+from warden_keys import TRAY
 
 __all__ = ["CompositionError", "layers", "run", "run_with_tray"]
 
+_WATCH_SECONDS = 0.5
+
 
 class CompositionError(Exception):
-    """A row that never started, with cordis's own diagnosis."""
+    """A row that never started, and why."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -35,6 +40,21 @@ class _Tray(Protocol):
     def run(self) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class _Booted:
+    """A composition that is up: its runtime, the composition of its layers, and the stop of
+    their file watch."""
+
+    runtime: Watched
+    composition: Composition
+    stop_watching: Callable[[], Any]
+
+    async def shutdown(self) -> None:
+        await self.stop_watching()
+        await self.composition.close()  # no restart mounts rows into what is leaving
+        await self.runtime.shutdown()
+
+
 def layers(*, tray: bool = False) -> list[Traversable]:
     """The shipped layers: the process registry, plus the tray under `--tray`."""
     shipped = resources.files("warden")
@@ -48,18 +68,39 @@ async def _boot(
     *,
     trace: Callable[[str], None] | None,
     report: Callable[[str], None] | None,
-) -> Booted:
-    rt = Runtime()
+) -> _Booted:
+    say = report if report is not None else lambda line: None
+    runtime = Watched()
     if trace is not None:
-        rt.listeners.append(lambda event: trace(str(event)))
-    return await boot([str(layer) for layer in layers], list(overrides), rt, report=report)
+        runtime.lifecycle.add(_tracing(trace))
+    composition = Composition(runtime, [str(layer) for layer in layers], overrides)
+    for rid, missing in composition.unsatisfiable().items():
+        say(f"{rid} needs {', '.join(missing)}; no row that can start provides it")
+    try:
+        await composition.reload()
+        await runtime.settle()
+    except CordisError as error:  # two providers of one key, and the like
+        await runtime.shutdown()
+        raise CompositionError(f"could not start:\n{error}") from error
+    except BaseException:
+        await runtime.shutdown()
+        raise
+    watching = while_up(
+        composition.watch(say, _WATCH_SECONDS),
+        lambda error: say(f"no longer watching the layers: {error!r}"),
+    )
+    return _Booted(runtime, composition, watching)
 
 
-async def _serve(booted: Booted) -> None:
+def _tracing(trace: Callable[[str], None]) -> Callable[[LifecycleEvent], None]:
+    return lambda event: trace(str(event))
+
+
+async def _serve(booted: _Booted) -> None:
     """Fail loudly if the composition never started; otherwise run until cancelled. Either
-    way, unwind: a row that never starts still mounted a `Runtime` with background work of
-    its own (the loader's file watch, at least), and leaving it running would leak it
-    exactly as leaking a supervised process would.
+    way, unwind: a row that never starts still leaves a `Runtime` with rows of its own up (and
+    the layer file watch), and leaving them running would leak them exactly as leaking a
+    supervised process would.
 
     There is no mode row yet (nothing has its own notion of being "done" the way `bh-02`'s
     chat session does), so this waits on cancellation directly rather than on a `done`
@@ -70,7 +111,7 @@ async def _serve(booted: Booted) -> None:
         _raise_if_stalled(booted)
         await asyncio.Event().wait()
     finally:
-        await booted.runtime.shutdown()
+        await booted.shutdown()
 
 
 async def run(
@@ -98,7 +139,7 @@ def run_with_tray(
     a signal. Call this from the main thread only; `run` from any thread.
     """
     ready = threading.Event()
-    booted_box: list[Booted] = []
+    bound_box: list[Callable[[], _Tray]] = []
     task_box: list[asyncio.Task[None]] = []
     error_box: list[BaseException] = []
 
@@ -110,7 +151,7 @@ def run_with_tray(
             booted = await _boot(layers, overrides, trace=trace, report=report)
             try:
                 _raise_if_stalled(booted)
-                booted_box.append(booted)
+                bound_box.append(_bound(booted, TRAY))
                 current = asyncio.current_task()
                 assert current is not None
                 task_box.append(current)
@@ -122,12 +163,14 @@ def run_with_tray(
                     ready.set()
                 raise
             finally:
-                await booted.runtime.shutdown()
+                await booted.shutdown()
 
         try:
             loop.run_until_complete(main())
-        except BaseException:  # already in error_box, or an ordinary cancel; nothing more to do here
-            pass
+        except BaseException as error:  # a cancel is the quit; a failure to boot is re-raised below
+            if not ready.is_set():
+                error_box.append(error)
+                ready.set()
         finally:
             loop.close()
 
@@ -137,10 +180,9 @@ def run_with_tray(
     if error_box:
         raise error_box[0]
 
-    booted, task = booted_box[0], task_box[0]
+    make_tray, task = bound_box[0], task_box[0]
     loop = task.get_loop()
-    make_tray: Callable[[], _Tray] = booted.runtime.root.get("tray")
-    tray = make_tray()
+    tray = require(make_tray(), _Tray, "warden: tray")
 
     def on_quit() -> None:
         loop.call_soon_threadsafe(task.cancel)
@@ -150,16 +192,17 @@ def run_with_tray(
     tray.run()
 
 
-def _raise_if_stalled(booted: Booted) -> None:
-    """Fail with cordis's own diagnosis for any row that is not active or disabled."""
-    stalled = {
-        row: state for row, state in booted.loader.status().items() if state not in ("active", "disabled")
-    }
-    if not stalled:
-        return
-    view = Inspection(booted.runtime)
-    lines = [
-        view.explain(row) if view.fiber(row) is not None else f"{row}: {state}"
-        for row, state in stalled.items()
-    ]
-    raise CompositionError("could not start:\n" + "\n".join(lines))
+def _bound(booted: _Booted, key: Key[Any]) -> Any:
+    """What a row bound under `key`, one of `warden_keys`."""
+    value = booted.runtime.root.get(key)
+    if value is None:
+        raise CompositionError(f"could not start:\nno row provides {key.name!r}; add one to a layer")
+    return value
+
+
+def _raise_if_stalled(booted: _Booted) -> None:
+    """Fail, saying why, if any enabled row is not active."""
+    status = booted.composition.status()
+    if stalled := [rid for rid, state in status.items() if state not in ("active", "disabled")]:
+        why = "\n".join(booted.composition.explain(rid) for rid in stalled)
+        raise CompositionError(f"could not start:\n{why}")

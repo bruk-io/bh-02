@@ -19,11 +19,14 @@ when it changes, and unloads it when it is deleted. The directory is the project
 extensions load again in every later session there.
 
 ```python
-from cordis import Effects, acquire, component
+from cordis import Key, component
+
+COMMANDS = Key("commands")
+SYSTEM = Key("system")
 
 
-@component
-async def todo(*, commands, system) -> Effects:
+@component(inject=(COMMANDS, SYSTEM))
+def todo(ctx, config):
     items: list[str] = []
 
     async def run(args: str) -> str:
@@ -32,8 +35,8 @@ async def todo(*, commands, system) -> Effects:
         return "\n".join(items) or "nothing to do"
 
     spec = {"name": "todo", "help": "Keep a to-do list", "usage": "/todo [ITEM]"}
-    yield acquire(commands.register, spec, run)
-    yield acquire(system.add, "The person keeps a to-do list with /todo.")
+    yield ctx[COMMANDS].register(spec, run)
+    yield ctx[SYSTEM].add("The person keeps a to-do list with /todo.")
 ```
 
 What an extension reaches of bh-02, each only to add to it, each returning its remover:
@@ -62,26 +65,30 @@ What an extension reaches of bh-02, each only to add to it, each returning its r
   told of each change as the loop tells any (`agent_cordis_plugin.toolset`), so a tool added
   mid-conversation waits for the next one on a provider that keeps the list fixed.
 
-A component may also `bind` keys of its own, which another extension's components can depend
-on. It can't replace a row, rebind one of bh-02's keys or reach the loader: those don't exist
-where it runs. Whatever it added leaves with it, through `acquire` or not: the extensions process takes back
+A component may also provide keys of its own (`provide=`, `ctx.set`), which another extension's
+components can inject: each module declares its own `Key(name)`, and the extensions process
+links them by name. Two rows providing one name is refused (the second is `failed`). It can't
+replace a row, rebind one of bh-02's keys or reach the loader: those don't exist where it runs.
+Whatever it added leaves with it, its remover yielded or not: the extensions process takes back
 any entry an extension never removed (a field pushed from background work) when it unloads.
 
 What the model is told (`watch.instructions`, the row's `system` section) is enough cordis to
 write one and no more, since it goes out with every request: the lifecycle rule (a component
-runs while what it needs is bound, starts again when that is replaced, and is undone in reverse
-when it leaves), the effects it uses (`acquire`, `bind`, `enter`, `background`), Protocol
-contracts, the four keys, and how to try a component in an input before writing its file
-(`asyncio.run(cordis.testing.drive(todo(commands=fake, system=fake)))`, cordis being importable
-there). The rest it can read: cordis's README, whose path it is given when bh-02 runs from the
-workspace (an editable install), and `help(cordis.background)` and the like.
+runs while what it needs is provided, starts again when that is replaced, and is undone in
+reverse when it leaves), what a component does (yield removers, `ctx.set`, hold a context
+manager, `cordis_helpers.while_up`), the four keys, and how to try a component in an input
+before writing its file (`asyncio.run(cordis.testing.drive(todo, commands=fake, system=fake))`,
+cordis being importable there). The rest it can read: cordis's README, whose path it is given
+when bh-02 runs from the workspace (an editable install), and `help(cordis.component)` and the
+like. An error that ends background work goes only to `while_up`'s `failed`: status.json shows it
+(`active, but its work failed`) when that is `cordis_helpers.lost(ctx)`.
 
 The model's prompt (`watch.instructions`) says how to extend bh-02 and names the extensions
 there are, nothing more: how each one is lives in `.bh-02/plugins/status.json`, so a load ending
 or failing never changes the prompt (each change is an aside the loop sends the model, so only an
 extension appearing or going is one). The file is written as each load ends, so an input can read
 it at once: per extension, `state` (`active`, `partly up`, `failed`, `loading`), each
-component's state (`active`, `waiting on: KEY`, `failed:` and the traceback from the
+component's state (`active`, `loading`, `waiting on: KEY`, `failed:` and the traceback from the
 extension's own frames), the module's `error`, its `commands`, and `problems` (a registration
 bh-02 refused). The status bar's `extensions` field shows the same to the person
 (`ext: todo ✓ keep ✗`).
@@ -141,12 +148,12 @@ it, and a SyntaxError on its first line would put that line in status.json and t
 
 The extensions process is `worker.py`, run by path (`python -I worker.py SOCKET`), and holds a
 cordis `Runtime`. An
-extension is one fiber that binds its own `commands`, `frame` and `system` (isolated, so each
-registration carries the extension's name), with the module's components mounted as its
-children (`NAME.component`); a load waits up to 10 s for them to come up and reports each one's
+extension is one fiber that provides its own `commands`, `frame`, `system` and `tools` (isolated,
+so each registration carries the extension's name), with the module's components used as its
+children (`NAME.component`). Unloading retires them, cancels a setup still running (cordis
+would wait for it to end) and removes the rows, so their keys can be provided again. A load waits up to 10 s for them to come up and reports each one's
 state. Its module is run from the source the host sent (so what the person approved is what
-runs), registered in `sys.modules` under a name of its own while it is loaded, since cordis's
-scan finds a component by its module.
+runs), registered in `sys.modules` under a name of its own while it is loaded, since `cordis_helpers.scan` finds a component by its module.
 
 Wire, newline-delimited JSON. Host to extensions process: `hello` once, then `load` (`name`, `path`,
 `source`), `unload` (`name`), `run` (`call`, `command`, `args`), `call` (`call`, `tool`,

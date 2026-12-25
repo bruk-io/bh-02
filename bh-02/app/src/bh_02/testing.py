@@ -22,7 +22,8 @@ import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
-from cordis import Effects, bind, component
+from bh_02_keys import LOOP, MODEL
+from cordis import Context, component
 
 __all__ = [
     "bomb",
@@ -48,22 +49,22 @@ class _Echo:
             yield {"type": "text", "text": f" {word}"}
 
 
-@component(provides=("loop",))
-async def echo(*, config: Mapping[str, Any] | None = None) -> Effects:
+@component(provide=(LOOP,))
+def echo(ctx: Context, config: object) -> None:
     """A model that shouts back: `use = "bh_02.testing:echo"`."""
-    yield bind("loop", _Echo())
+    ctx.set(LOOP, _Echo())
 
 
 _SLOW_START_S = 3.0
 
 
-@component(provides=("loop",))
-async def slow_start(*, config: Mapping[str, Any] | None = None) -> Effects:
+@component(provide=(LOOP,))
+async def slow_start(ctx: Context, config: object) -> None:
     """`echo`, taking a few seconds to start every time, as a slow model row would:
     `use = "bh_02.testing:slow_start"`. A `/clear` restarts it, so a real screen shows what
     bh-02 says while the model row is coming back up."""
     await asyncio.sleep(_SLOW_START_S)
-    yield bind("loop", _Echo())
+    ctx.set(LOOP, _Echo())
 
 
 _CHANGED = "(End of what changed.)\n\n"  # how the loop's aside on changed instructions ends
@@ -102,19 +103,19 @@ class _EchoModel:
         yield {"type": "stop", "reason": "end_turn"}
 
 
-@component(provides=("model",))
-async def echo_model(*, config: Mapping[str, Any] | None = None) -> Effects:
+@component(provide=(MODEL,))
+def echo_model(ctx: Context, config: object) -> None:
     """A model that shouts back, under the shipped loop: `id = "model"`, `use =
     "bh_02.testing:echo_model"`."""
-    yield bind("model", _EchoModel())
+    ctx.set(MODEL, _EchoModel())
 
 
-@component(provides=("model",))
-async def slow_model(*, config: Mapping[str, Any] | None = None) -> Effects:
+@component(provide=(MODEL,))
+async def slow_model(ctx: Context, config: object) -> None:
     """`echo_model`, taking a few seconds to start every time: `/clear` restarts it, so a real
     screen shows what bh-02 says while the model is coming back up."""
     await asyncio.sleep(_SLOW_START_S)
-    yield bind("model", _EchoModel())
+    ctx.set(MODEL, _EchoModel())
 
 
 def echo_provider(table: Mapping[str, Any]) -> _EchoModel:
@@ -225,12 +226,12 @@ def repl_provider(table: Mapping[str, Any]) -> _Repl:
     return _Repl()
 
 
-@component(provides=("model",))
-async def repl_model(*, config: Mapping[str, Any] | None = None) -> Effects:
+@component(provide=(MODEL,))
+def repl_model(ctx: Context, config: object) -> None:
     """A model whose every message is a python input, under the shipped loop: `id = "model"`,
     `use = "bh_02.testing:repl_model"`. Exercises the loop, the Python process, the jail and
     (unconfined, `--no-jail`) the approval modal on the real screen."""
-    yield bind("model", _Repl())
+    ctx.set(MODEL, _Repl())
 
 
 _DIFF = (
@@ -269,10 +270,10 @@ class _Showcase:
         yield {"type": "stop", "reason": "max_tokens"}
 
 
-@component(provides=("loop",))
-async def showcase(*, config: Mapping[str, Any] | None = None) -> Effects:
+@component(provide=(LOOP,))
+def showcase(ctx: Context, config: object) -> None:
     """A model that shows the transcript every kind of event: `use = "bh_02.testing:showcase"`."""
-    yield bind("loop", _Showcase())
+    ctx.set(LOOP, _Showcase())
 
 
 class _Unprintable:
@@ -289,7 +290,7 @@ class _Bomb:
         yield {"type": "text", "text": _Unprintable()}
 
 
-@component(provides=("loop",))
-async def bomb(*, config: Mapping[str, Any] | None = None) -> Effects:
+@component(provide=(LOOP,))
+def bomb(ctx: Context, config: object) -> None:
     """A model that crashes the ui: `use = "bh_02.testing:bomb"`, for the crash path."""
-    yield bind("loop", _Bomb())
+    ctx.set(LOOP, _Bomb())

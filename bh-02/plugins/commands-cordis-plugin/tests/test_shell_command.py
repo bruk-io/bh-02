@@ -8,13 +8,14 @@ import contextlib
 import os
 import signal
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from bh_02_keys import COMMANDS, HOST
 from commands_cordis_plugin import (
     Ran,
     ShellCommandConfig,
@@ -25,7 +26,7 @@ from commands_cordis_plugin import (
     run_line,
     shell_command,
 )
-from cordis import Effects, Runtime, State, bind, component
+from cordis import Component, Context, Fiber, FiberState, Runtime, component
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,12 +36,19 @@ class _Host:
     key_envs: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
 
-def _host(key_envs: Mapping[str, Sequence[str]]) -> Callable[..., Any]:
-    @component(provides=("host",))
-    async def host() -> Effects:
-        yield bind("host", _Host(key_envs))
+def _host(key_envs: Mapping[str, Sequence[str]]) -> Component[None]:
+    @component(provide=(HOST,))
+    def host(ctx: Context, config: None) -> None:
+        ctx.set(HOST, _Host(key_envs))
 
     return host
+
+
+def _mounted(rt: Runtime, config: dict[str, Any]) -> Fiber:
+    """A shell-command row on `rt`, configured as a layer writes it."""
+    row: object = rt.root.use(shell_command, config)
+    assert isinstance(row, Fiber)
+    return row
 
 
 _TOLD = "(Before this message the person ran a shell command themselves, in bh-02, not in your REPL:)"
@@ -91,7 +99,9 @@ async def test_a_command_runs_in_the_project_and_what_it_printed_is_shown_and_he
     tmp_path: Path,
 ) -> None:
     here = tmp_path.resolve()
-    note, told = await run_line("pwd; echo out; echo err >&2; exit 3", config=_config(tmp_path))
+    said = await run_line("pwd; echo out; echo err >&2; exit 3", config=_config(tmp_path))
+    assert isinstance(said, list)
+    note, told = said
     assert note == {"type": "note", "text": f"{here}\nout\nerr\nexit status 3; {_NEXT}"}
     assert told == {
         "type": "for_model",
@@ -272,24 +282,26 @@ async def test_the_row_claims_its_prefix_in_the_broker_once_and_takes_it_when_it
     tmp_path: Path,
 ) -> None:
     rt = Runtime()
-    rt.mount(registry, id="commands")
-    rt.mount(_host({}), id="host")
-    row = rt.mount(shell_command, id="shell-command", config={"cwd": str(tmp_path), "shell": "/bin/sh"})
+    rt.root.use(registry)
+    rt.root.use(_host({}))
+    row = _mounted(rt, {"cwd": str(tmp_path), "shell": "/bin/sh"})
     await rt.settle()
-    commands = rt.root.get("commands")
+    commands = rt.root.get(COMMANDS)
+    assert commands is not None
     assert commands.claims("!echo hi") and not commands.claims("echo hi")
     assert await commands.run("!echo hi") == [{"type": "note", "text": f"hi\nexit status 0; {_NEXT}"}]
     [told] = commands.take_for_model()  # held in the broker for the next message, not answered
     assert told.startswith(_TOLD) and "$ echo hi\nhi\n" in told
     assert "!COMMAND  run COMMAND in your shell, here, as you" in await commands.run("/help")
-    second = rt.mount(shell_command, id="another", config={"shell": "/bin/sh"})
+    second = _mounted(rt, {"shell": "/bin/sh"})
     await rt.settle()
-    assert second.state is State.FAILED  # one prefix, one row
-    assert "a prefix named '!' is already registered" in str(second.error)
-    other = rt.mount(shell_command, id="other", config={"prefix": "%", "cwd": str(tmp_path)})
+    assert second.outcome is not None  # one prefix, one row
+    assert "a prefix named '!' is already registered" in str(second.outcome)
+    other = _mounted(rt, {"prefix": "%", "cwd": str(tmp_path)})
     await rt.settle()
-    assert other.state is State.ACTIVE and commands.claims("% ls")
-    await row.retire()
+    assert other.state is FiberState.ACTIVE and commands.claims("% ls")
+    row.retire()
+    await row
     await rt.settle()
     assert not commands.claims("!echo hi")  # the row took its prefix with it
     await rt.shutdown()
@@ -300,11 +312,12 @@ async def test_the_row_withholds_the_variables_the_host_says_a_key_reads(
 ) -> None:
     monkeypatch.setenv("BH02_TEST_KEY", "a-secret")
     rt = Runtime()
-    rt.mount(registry, id="commands")
-    rt.mount(_host({"BH02_TEST_KEY": ("work",)}), id="host")
-    rt.mount(shell_command, id="shell-command", config={"cwd": str(tmp_path), "shell": "/bin/sh"})
+    rt.root.use(registry)
+    rt.root.use(_host({"BH02_TEST_KEY": ("work",)}))
+    _mounted(rt, {"cwd": str(tmp_path), "shell": "/bin/sh"})
     await rt.settle()
-    commands = rt.root.get("commands")
+    commands = rt.root.get(COMMANDS)
+    assert commands is not None
     [note] = await commands.run("!echo ${BH02_TEST_KEY:-withheld}")
     assert note["text"].startswith("withheld\n")
     await rt.shutdown()

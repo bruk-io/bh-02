@@ -3,11 +3,13 @@ what runs unasked, under `approval`; and `/release`."""
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from cordis import Effects, acquire, bind, component
+from bh_02_keys import APPROVAL, COMMANDS, HOST, RUNNER
+from cordis import Context, Inverse, component
+from cordis_helpers import configured, require
 from runner_cordis_plugin import allowlist
 from runner_cordis_plugin.approval import Approval, Graded
 from runner_cordis_plugin.jail import BrigJail, Host
@@ -46,8 +48,8 @@ class _Keyed(Host, Protocol):
     def models_file(self) -> str: ...
 
 
-@component(provides=("runner",))
-async def confined(*, config: BrigConfig, host: _Keyed) -> Effects:
+@component(inject=(HOST,), provide=(RUNNER,))
+async def confined(ctx: Context, config: object) -> None:
     """Fills a `runner` row: `use = "runner:confined"`. A brig jail for each program it starts:
     writes confined to the project, no network, credentials unreadable, graded honestly. Depends
     on `host` so a program can never write the files the running composition is read from. The
@@ -57,37 +59,41 @@ async def confined(*, config: BrigConfig, host: _Keyed) -> Effects:
 
     Raises:
         Refused: `runner.toml` can't be used, or the list holds a variable a key reads."""
+    settings = configured(config, BrigConfig, "runner")
+    host = require(ctx[HOST], _Keyed, "runner: host")
     file = allowlist.location(os.environ, Path.home())
     standing = await asyncio.to_thread(allowlist.read, file, Path.cwd())
     jailed, note = allowlist.effective(
-        config, standing, file=file, readers=host.key_envs, models_file=host.models_file
+        settings, standing, file=file, readers=host.key_envs, models_file=host.models_file
     )
-    yield bind("runner", Runner(BrigJail(jailed, host, note=note)))
+    ctx.set(RUNNER, Runner(BrigJail(jailed, host, note=note)))
 
 
-@component(provides=("runner",))
-async def unconfined() -> Effects:
+@component(provide=(RUNNER,))
+def unconfined(ctx: Context, config: object) -> None:
     """Fills a `runner` row with no confinement: `use = "runner:unconfined"` (`--no-jail`). Every
     input, and every extension to load, is then put to the person."""
-    yield bind("runner", Runner(Unjailed()))
+    ctx.set(RUNNER, Runner(Unjailed()))
 
 
-@component(provides=("approval",))
-async def approval(*, runner: Graded) -> Effects:
+@component(inject=(RUNNER,), provide=(APPROVAL,))
+def approval(ctx: Context, config: object) -> None:
     """Fills an `approval` row: `use = "runner:approval"`. The rule for what runs unasked: what
     runs in the runner, when the runner confines it. Asking the person is the asker's (the loop,
     the extensions row), through `output.confirm`. Depends on the runner alone, so `/clear` (a new
     Python process) leaves it up. It runs in bh-02's own process: only a layer replaces it."""
-    yield bind("approval", Approval(runner))
+    ctx.set(APPROVAL, Approval(require(ctx[RUNNER], Graded, "approval: runner")))
 
 
-@component
-async def release(*, runner: _Releasing, commands: _Registrar) -> Effects:
+@component(inject=(RUNNER, COMMANDS))
+def release(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `release` row: `use = "runner:release"`. `/release` asks each row that started a
     program in the runner to stop its own (the Python process, the extensions process), then has
     the runner let go of what it holds on the host (on Linux, the empty directories it keeps in place
     of write-denied paths that do not exist yet, such as `.envrc`) until the next start: the way to
     create one of those mid-session."""
+    runner = require(ctx[RUNNER], _Releasing, "release: runner")
+    commands = require(ctx[COMMANDS], _Registrar, "release: commands")
 
     async def run(args: str) -> str:
         return await runner.release() or "Nothing runs in the runner, and it holds nothing."
@@ -97,4 +103,4 @@ async def release(*, runner: _Releasing, commands: _Registrar) -> Effects:
         "help": "stop what runs in the runner until the next input (to create a path the jail holds)",
         "usage": "",
     }
-    yield acquire(commands.register, spec, run)
+    yield commands.register(spec, run)

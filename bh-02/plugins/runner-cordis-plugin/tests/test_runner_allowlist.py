@@ -13,8 +13,9 @@ from typing import Any
 
 import pytest
 
-from cordis.testing import drive
+from bh_02_keys import HOST, RUNNER
 from runner_cordis_plugin import BASELINE_ENV, BrigConfig, Runner, allowlist, confined
+from runner_cordis_plugin.testing import BroughtUp
 
 
 @dataclass(frozen=True)
@@ -229,14 +230,13 @@ async def _names_in_the_jail(runner: Runner, project: Path) -> list[str]:
         await started.stop()
 
 
-async def _runner_of(config: BrigConfig, host: _Host) -> Any:
-    effects = await drive(confined(config=config, host=host))
-    return effects[0].args[1]
+async def _runner_of(brought_up: BroughtUp, config: BrigConfig, host: _Host) -> Any:
+    return await brought_up(confined, RUNNER, {HOST: host}, config)
 
 
 @pytest.mark.usefixtures("_jailable")
 async def test_the_jail_holds_the_baseline_and_the_file_s_names_and_a_key_exported_and_not_listed_is_absent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brought_up: BroughtUp
 ) -> None:
     """With the file and no layer: the worker's environment is the baseline (what is set of it)
     plus the file's names; a provider key in the shell that the file does not list is not there."""
@@ -248,7 +248,7 @@ async def test_the_jail_holds_the_baseline_and_the_file_s_names_and_a_key_export
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.chdir(project)
-    names = await _names_in_the_jail(await _runner_of(BrigConfig(), _Host()), project)
+    names = await _names_in_the_jail(await _runner_of(brought_up, BrigConfig(), _Host()), project)
     assert "GITHUB_TOKEN" in names
     assert "OPENROUTER_API_KEY" not in names and "UNLISTED_THING" not in names
     assert "PATH" in names  # the baseline still passes
@@ -256,29 +256,31 @@ async def test_the_jail_holds_the_baseline_and_the_file_s_names_and_a_key_export
 
 @pytest.mark.usefixtures("_jailable")
 async def test_with_no_file_the_jail_holds_the_baseline_alone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brought_up: BroughtUp
 ) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty"))
     monkeypatch.setenv("GITHUB_TOKEN", "stand-in")
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.chdir(project)
-    assert "GITHUB_TOKEN" not in await _names_in_the_jail(await _runner_of(BrigConfig(), _Host()), project)
+    assert "GITHUB_TOKEN" not in await _names_in_the_jail(
+        await _runner_of(brought_up, BrigConfig(), _Host()), project
+    )
 
 
 async def test_a_malformed_file_stops_the_row_before_a_jail_exists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brought_up: BroughtUp
 ) -> None:
     _file(tmp_path, 'env = ["A"]\nbogus = 1')
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     (tmp_path / "project").mkdir()
     monkeypatch.chdir(tmp_path / "project")
     with pytest.raises(allowlist.Refused, match="bogus"):
-        await drive(confined(config=BrigConfig(), host=_Host()))
+        await _runner_of(brought_up, BrigConfig(), _Host())
 
 
 async def test_a_name_a_key_reads_stops_the_row_at_startup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brought_up: BroughtUp
 ) -> None:
     _file(tmp_path, 'env = ["OPENROUTER_API_KEY"]')
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -287,4 +289,4 @@ async def test_a_name_a_key_reads_stops_the_row_at_startup(
     monkeypatch.chdir(project)
     host = _Host(key_envs={"OPENROUTER_API_KEY": ("openrouter",)}, models_file="/m/models.toml")
     with pytest.raises(allowlist.Refused, match="OPENROUTER_API_KEY"):
-        await drive(confined(config=BrigConfig(), host=host))
+        await _runner_of(brought_up, BrigConfig(), host)

@@ -5,17 +5,21 @@ description = "warden: a process supervisor built on cordis, composed the way bh
 requires-python = ">=3.15"
 dependencies = [
     "cordis",
+    "cordis-helpers",
     "click>=8",
     # The shipped layers name these by entry point; the app imports neither.
     "warden-cordis-plugin",
     "warden-systray-cordis-plugin; sys_platform == 'darwin'",
+    "warden-keys",
 ]
 
 [project.scripts]
 warden = "warden.cli:main"
 
 [tool.uv.sources]
+warden-keys = { workspace = true }
 cordis = { workspace = true }
+cordis-helpers = { workspace = true }
 warden-cordis-plugin = { workspace = true }
 warden-systray-cordis-plugin = { workspace = true }
 

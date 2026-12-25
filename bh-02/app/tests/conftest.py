@@ -30,11 +30,14 @@ ONE_REPLY = (
 PLUGIN = '''
 import asyncio
 import threading
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from cordis import Effects, acquire, background, bind, component, use
+from bh_02_keys import ASIDES, DONE, FRAME, HOST, INPUT, LOOP, MODEL, OUTPUT, TOOLS
+from bh_02_keys import SYSTEM as SYSTEM_PROMPT
+from cordis import Context, Inverse, component
+from cordis_helpers import configured, dismiss, mounted, while_up
 
 
 class Slow(Exception):
@@ -118,9 +121,9 @@ class Upper:
         yield {"type": "text", "text": message.upper()}
 
 
-@component(provides=("loop",))
-async def upper_model() -> Effects:
-    yield bind("loop", Upper())
+@component(provide=(LOOP,))
+def upper_model(ctx: Context, config: object) -> None:
+    ctx.set(LOOP, Upper())
 
 
 # A session a test can pace: the first message at once, the second when SECOND is set.
@@ -169,8 +172,8 @@ def answers(*these: bool) -> None:
     ASKED.clear()
 
 
-@component
-async def echo_tool(*, tools: Any) -> Effects:
+@component(inject=(TOOLS,))
+def echo_tool(ctx: Context, config: object) -> Iterator[Inverse]:
     """A layer row's tool, run in bh-02's own process: `echo(text)`."""
 
     async def run(input: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -181,7 +184,7 @@ async def echo_tool(*, tools: Any) -> Effects:
         "description": "Echo the text.",
         "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     }
-    yield acquire(tools.register, spec, run, runs="host")
+    yield ctx[TOOLS].register(spec, run, runs="host")
 
 
 class Record(Drop):
@@ -216,19 +219,21 @@ class Prompt:
     prompt: str
 
 
-@component(provides=("done",))
-async def one_reply(*, loop: Any, output: Any, config: Prompt) -> Effects:
+@component(inject=(LOOP, OUTPUT), provide=(DONE,))
+def one_reply(ctx: Context, config: object) -> Iterator[Inverse]:
     """A one-shot chat row: show the reply to `config.prompt`, then done. A failure is not caught:
     it reaches the bootstrap through `done`, the way the chat row's failure does."""
-    task = yield background(output.show(loop.reply(config.prompt)))
-    yield bind("done", task)
+    prompt = configured(config, Prompt, "one_reply").prompt
+    task = asyncio.create_task(ctx[OUTPUT].show(ctx[LOOP].reply(prompt)))
+    yield while_up(task, lambda error: None)  # whoever awaits `done` gets the error
+    ctx.set(DONE, task)
 
 
-@component(provides=("output", "frame"))
-async def recorded_ui() -> Effects:
+@component(provide=(OUTPUT, FRAME))
+def recorded_ui(ctx: Context, config: object) -> None:
     """An output that records, and no input: for a one-shot chat row (`one_reply`)."""
-    yield bind("output", Record())
-    yield bind("frame", Pushed())
+    ctx.set(OUTPUT, Record())
+    ctx.set(FRAME, Pushed())
 
 
 def shown() -> str:
@@ -236,18 +241,18 @@ def shown() -> str:
     return "".join(SHOWN)
 
 
-@component(provides=("input", "output", "frame"))
-async def scripted_ui() -> Effects:
-    yield bind("input", Scripted())
-    yield bind("frame", Pushed())
-    yield bind("output", Record())
+@component(provide=(INPUT, OUTPUT, FRAME))
+def scripted_ui(ctx: Context, config: object) -> None:
+    ctx.set(INPUT, Scripted())
+    ctx.set(FRAME, Pushed())
+    ctx.set(OUTPUT, Record())
 
 
-@component(provides=("input", "output", "frame"))
-async def paced_ui() -> Effects:
-    yield bind("input", Paced())
-    yield bind("frame", Pushed())
-    yield bind("output", Record())
+@component(provide=(INPUT, OUTPUT, FRAME))
+def paced_ui(ctx: Context, config: object) -> None:
+    ctx.set(INPUT, Paced())
+    ctx.set(FRAME, Pushed())
+    ctx.set(OUTPUT, Record())
 
 
 class Counting:
@@ -259,9 +264,9 @@ class Counting:
         yield {"type": "stop", "reason": "stop"}
 
 
-@component(provides=("model",))
-async def counting_model() -> Effects:
-    yield bind("model", Counting())
+@component(provide=(MODEL,))
+def counting_model(ctx: Context, config: object) -> None:
+    ctx.set(MODEL, Counting())
 
 
 class Held:
@@ -294,30 +299,31 @@ class Held:
 HELD = Held()
 
 
-@component(provides=("system",))
-async def held_system() -> Effects:
-    yield bind("system", HELD)
+@component(provide=(SYSTEM_PROMPT,))
+def held_system(ctx: Context, config: object) -> None:
+    ctx.set(SYSTEM_PROMPT, HELD)
 
 
-@component(provides=("input", "output", "frame"))
-async def one_message_recorded_ui() -> Effects:
-    yield bind("input", OneMessage())
-    yield bind("frame", Pushed())
-    yield bind("output", Record())
+@component(provide=(INPUT, OUTPUT, FRAME))
+def one_message_recorded_ui(ctx: Context, config: object) -> None:
+    ctx.set(INPUT, OneMessage())
+    ctx.set(FRAME, Pushed())
+    ctx.set(OUTPUT, Record())
 
 
-@component(provides=("loop",))
-async def echo_model() -> Effects:
-    yield bind("loop", Echo())
+@component(provide=(LOOP,))
+def echo_model(ctx: Context, config: object) -> None:
+    ctx.set(LOOP, Echo())
 
 
-@component
-async def host_seen(*, host: Any, config: Mapping[str, Any]) -> Effects:
+@component(inject=(HOST,))
+def host_seen(ctx: Context, config: Mapping[str, Any]) -> None:
     """Writes the `host` value's `secrets`, `trusted` and `code` to `config["out"]` as JSON: what
     the jail keeps an input from, as the composition was booted."""
     import json
     from pathlib import Path
 
+    host = ctx[HOST]
     seen = {
         "secrets": list(host.secrets),
         "trusted": list(host.trusted),
@@ -326,68 +332,65 @@ async def host_seen(*, host: Any, config: Mapping[str, Any]) -> Effects:
         "models_file": host.models_file,
     }
     Path(config["out"]).write_text(json.dumps(seen))
-    return
-    yield
 
 
-@component(provides=("loop",))
-async def angry_model() -> Effects:
-    yield bind("loop", Angry())
+@component(provide=(LOOP,))
+def angry_model(ctx: Context, config: object) -> None:
+    ctx.set(LOOP, Angry())
 
 
-@component(provides=("loop",))
-async def held_model() -> Effects:
-    yield bind("loop", Echo())
+@component(provide=(LOOP,))
+def held_model(ctx: Context, config: object) -> None:
+    ctx.set(LOOP, Echo())
 
 
-@component(provides=("done",))
-async def bad_done_mode() -> Effects:
+@component(provide=(DONE,))
+def bad_done_mode(ctx: Context, config: object) -> None:
     """Binds `done` to something that is not awaitable: a contract violation for bh-02's
     own `shell` row (bh_02.bootstrap:_ChatDone), not a shape any chat row should produce."""
-    yield bind("done", 42)
+    ctx.set(DONE, 42)
 
 
-@component
-async def fragile_model() -> Effects:
+@component()
+def fragile_model(ctx: Context, config: object) -> Iterator[Inverse]:
     """Binds the model through a child, then retires that child mid-run."""
-    child = yield use(held_model)
+    child = mounted(ctx, held_model)
 
     async def leave() -> None:
         await asyncio.sleep(0.01)
-        await child.retire()
+        await dismiss(child)
 
-    yield background(leave())
-
-
-@component(provides=("input", "output", "frame"))
-async def silent_ui() -> Effects:
-    yield bind("input", Silent())
-    yield bind("frame", Pushed())
-    yield bind("output", Drop())
+    yield while_up(leave(), lambda error: None)
 
 
-@component(provides=("input", "output", "frame"))
-async def one_message_ui() -> Effects:
-    yield bind("input", OneMessage())
-    yield bind("frame", Pushed())
-    yield bind("output", Drop())
+@component(provide=(INPUT, OUTPUT, FRAME))
+def silent_ui(ctx: Context, config: object) -> None:
+    ctx.set(INPUT, Silent())
+    ctx.set(FRAME, Pushed())
+    ctx.set(OUTPUT, Drop())
 
 
-@component
-async def broken_on_purpose() -> Effects:
+@component(provide=(INPUT, OUTPUT, FRAME))
+def one_message_ui(ctx: Context, config: object) -> None:
+    ctx.set(INPUT, OneMessage())
+    ctx.set(FRAME, Pushed())
+    ctx.set(OUTPUT, Drop())
+
+
+@component()
+def broken_on_purpose(ctx: Context, config: object) -> None:
     """A row whose setup raises."""
     raise RuntimeError("broken on purpose")
-    yield
 
 
-@component
-async def heartbeat() -> Effects:
+@component()
+def heartbeat(ctx: Context, config: object) -> Iterator[Inverse]:
     """Background work owned by a row that is not the chat row: never resolves on its own."""
 
     async def forever() -> None:
         await asyncio.Event().wait()
 
-    yield background(forever())
+    yield while_up(forever(), lambda error: None)
 
 
 # What the model was last told as the system prompt (the project context and the tool's).
@@ -418,9 +421,9 @@ class InputScript:
         yield {"type": "stop", "reason": "end_turn"}
 
 
-@component(provides=("model",))
-async def input_model(*, config: Inputs) -> Effects:
-    yield bind("model", InputScript(tuple(config.code)))
+@component(provide=(MODEL,))
+def input_model(ctx: Context, config: object) -> None:
+    ctx.set(MODEL, InputScript(tuple(configured(config, Inputs, "input_model").code)))
 
 
 class OneInput:
@@ -437,9 +440,9 @@ class OneInput:
         yield {"type": "stop", "reason": "stop"}
 
 
-@component(provides=("model",))
-async def one_input_model() -> Effects:
-    yield bind("model", OneInput())
+@component(provide=(MODEL,))
+def one_input_model(ctx: Context, config: object) -> None:
+    ctx.set(MODEL, OneInput())
 
 
 def zebra(input: Mapping[str, Any]) -> str:
@@ -447,10 +450,10 @@ def zebra(input: Mapping[str, Any]) -> str:
     return "Zebra: another row's aside." if input.get("touched") else ""
 
 
-@component
-async def another_aside(*, asides: Any) -> Effects:
+@component(inject=(ASIDES,))
+def another_aside(ctx: Context, config: object) -> Iterator[Inverse]:
     """A layer's own row adding to `asides`: `zebra`'s aside with each input that opened a file."""
-    yield acquire(asides.add, zebra)
+    yield ctx[ASIDES].add(zebra)
 
 
 # What the compacting model was sent: each request's messages and the names of the tools offered.
@@ -488,9 +491,9 @@ class Compacting:
         yield {"type": "stop", "reason": "end_turn"}
 
 
-@component(provides=("model",))
-async def compacting_model() -> Effects:
-    yield bind("model", Compacting())
+@component(provide=(MODEL,))
+def compacting_model(ctx: Context, config: object) -> None:
+    ctx.set(MODEL, Compacting())
 
 
 # Set once the slow summarising model is asked for a summary: the person leaves then.
@@ -514,9 +517,9 @@ class SlowSummary(Compacting):
             yield chunk
 
 
-@component(provides=("model",))
-async def slow_summary_model() -> Effects:
-    yield bind("model", SlowSummary())
+@component(provide=(MODEL,))
+def slow_summary_model(ctx: Context, config: object) -> None:
+    ctx.set(MODEL, SlowSummary())
 
 
 class Quitting(Scripted):
@@ -533,11 +536,11 @@ class Quitting(Scripted):
         await QUIT.wait()
 
 
-@component(provides=("input", "output", "frame"))
-async def quitting_ui() -> Effects:
-    yield bind("input", Quitting())
-    yield bind("frame", Pushed())
-    yield bind("output", Record())
+@component(provide=(INPUT, OUTPUT, FRAME))
+def quitting_ui(ctx: Context, config: object) -> None:
+    ctx.set(INPUT, Quitting())
+    ctx.set(FRAME, Pushed())
+    ctx.set(OUTPUT, Record())
 
 
 # The type of every event a drawing output was shown, in order.
@@ -558,11 +561,11 @@ class Drawing(Record):
         await super().show(drawn())
 
 
-@component(provides=("input", "output", "frame"))
-async def drawing_ui() -> Effects:
-    yield bind("input", Scripted())
-    yield bind("frame", Pushed())
-    yield bind("output", Drawing())
+@component(provide=(INPUT, OUTPUT, FRAME))
+def drawing_ui(ctx: Context, config: object) -> None:
+    ctx.set(INPUT, Scripted())
+    ctx.set(FRAME, Pushed())
+    ctx.set(OUTPUT, Drawing())
 '''
 
 

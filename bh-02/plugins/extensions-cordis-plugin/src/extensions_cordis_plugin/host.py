@@ -285,7 +285,14 @@ class Extensions:
         )
 
     async def __aenter__(self) -> Extensions:
-        await self.look()  # what is there already loads before the row is up
+        # The row holds this one's leave only once entering has returned, so an entry that stops
+        # part-way (a load that raises, the program leaving while the person is asked about one)
+        # takes back what the earlier loads added, and stops the worker, itself.
+        try:
+            await self.look()  # what is there already loads before the row is up
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
         self._watcher = asyncio.ensure_future(self._watch())
         return self
 

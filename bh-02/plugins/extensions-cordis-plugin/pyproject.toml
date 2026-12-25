@@ -7,12 +7,14 @@ dependencies = [
     "cordis",
     "cordis-helpers",
     "host-paths",
+    "bh-02-keys",
 ]
 
 [project.entry-points."cordis.plugins"]
 extensions = "extensions_cordis_plugin"
 
 [tool.uv.sources]
+bh-02-keys = { workspace = true }
 cordis = { workspace = true }
 cordis-helpers = { workspace = true }
 host-paths = { workspace = true }

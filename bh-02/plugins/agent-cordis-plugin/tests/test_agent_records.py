@@ -319,17 +319,26 @@ async def test_each_step_receives_the_requests_entries_and_the_tools_it_offered_
 
 def test_settings_are_recorded_for_a_conversation_s_first_step_and_when_they_differ_from_the_last() -> None:
     other = {"model": "work/sonnet", "provider": "claude-code"}
-    sampled = {"model": "local/llama", "provider": "openai", "max_tokens": 4096, "temperature": 0.2}
+    sampled: dict[str, Any] = {
+        "model": "local/llama",
+        "provider": "openai",
+        "max_tokens": 4096,
+        "temperature": 0.2,
+    }
     assert settings_to_record(SETTINGS, []) == SETTINGS  # a conversation's first step
     assert settings_to_record(None, []) is None and settings_to_record("opus", []) is None
     assert settings_to_record({"other": 1}, []) is None  # none of what a transcript records
     assert settings_to_record({"model": "work/opus"}, []) is None  # no provider: not a `Settings`
-    recorded = [{"role": "assistant", "content": "", "step": {"at": START, "settings": SETTINGS}}]
-    later = [*recorded, {"role": "user", "content": "x"}, {"role": "assistant", "step": {"at": START}}]
+    recorded: list[Json] = [{"role": "assistant", "content": "", "step": {"at": START, "settings": SETTINGS}}]
+    later: list[Json] = [
+        *recorded,
+        {"role": "user", "content": "x"},
+        {"role": "assistant", "step": {"at": START}},
+    ]
     assert settings_to_record(SETTINGS, recorded) is None  # unchanged
     assert settings_to_record(SETTINGS, later) is None  # unchanged, found past steps that recorded none
     assert settings_to_record(other, later) == other  # the model changed
-    assert settings_to_record(sampled, later) == sampled
+    assert settings_to_record(sampled, later) == dict(sampled)
     assert settings_to_record(sampled | {"temperature": 0.3}, [{"step": {"settings": sampled}}]) == {
         **sampled,
         "temperature": 0.3,

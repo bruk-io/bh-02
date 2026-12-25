@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from cordis.loader import read_layer
+from cordis_helpers import read_layer
 from models_cordis_plugin import (
     Catalog,
     ModelConfig,
@@ -42,11 +42,13 @@ def _ids(*ids: object, status: int = 200) -> Reply:
 @dataclass
 class _Entry:
     id: str
-    use: str | None
+    url: str | None
     config: dict[str, Any]
 
 
 class _Loader:
+    layers: tuple[str, ...] = ()
+
     def __init__(self, *entries: _Entry) -> None:
         self.entries_now = list(entries)
         self.reloads = 0

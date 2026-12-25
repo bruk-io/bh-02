@@ -1,6 +1,6 @@
 """A supervised subprocess: spawned on entry, terminated on exit.
 
-Nothing is spawned until entered (`yield enter(managed_process(config.command))`), the same
+Nothing is spawned until entered (`warden:supervised` enters it and yields its exit), the same
 promise bh-02's `models_cordis_plugin.claude_code.ClaudeCodeModel` makes for a Claude Code process.
 """
 
