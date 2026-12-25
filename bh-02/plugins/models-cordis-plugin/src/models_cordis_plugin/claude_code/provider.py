@@ -159,6 +159,19 @@ _ERRORS: Final[Mapping[str, str]] = {
     ),
     "server_error": "Claude had a server error. Try again in a moment.",
 }
+# What an endpoint on an API key (`auth = "api-key"`) is told instead of the subscription's advice
+# above; `{where}` is the endpoint.
+_API_KEY_ERRORS: Final[Mapping[str, str]] = {
+    "authentication_failed": (
+        "The API key that the `key` of {where} gives was refused: it may be mistyped or revoked. Make "
+        "a new one in the Claude Console, put it where that `key` reads it, and send the message again "
+        "(for an `env` key, start bh-02 again first), or /model another model."
+    ),
+    "billing_error": (
+        "A billing problem was reported for the API key of {where}. Check the credit balance and "
+        "billing in the Claude Console, then send the message again, or /model another model."
+    ),
+}
 
 
 class ClaudeCodeError(Exception):
@@ -219,12 +232,17 @@ def model_id(name: str, seen: str | None = None) -> str:
     return seen or _ALIASES.get(name, name)
 
 
-def failure_of(error: str | None, detail: str, gateway: Gateway | None = None) -> ClaudeCodeError:
+def failure_of(
+    error: str | None, detail: str, gateway: Gateway | None = None, *, api_key_model: str | None = None
+) -> ClaudeCodeError:
     """The readable, recoverable error for a step Claude Code reported failed: its error kind
     (`AssistantMessage.error`), and what it said about it. `gateway`: the one the step went through,
-    whose key is its command's, not the subscription token."""
+    whose key is its command's, not the subscription token. `api_key_model`: the named model
+    (`ENDPOINT/MODEL`, or "") of a step on an Anthropic API key; None on the subscription."""
     kind = error or "result_error"
     message = _ERRORS.get(kind, "Claude couldn't finish the step. Send the message again.")
+    if api_key_model is not None and (said := _API_KEY_ERRORS.get(kind)) is not None:
+        message = said.format(where=_endpoint(api_key_model))
     if kind == "authentication_failed" and gateway is not None:
         return ClaudeCodeError(
             kind,
@@ -236,9 +254,37 @@ def failure_of(error: str | None, detail: str, gateway: Gateway | None = None) -
     return ClaudeCodeError(kind, f"{message} ({detail})" if detail else message)
 
 
+def _endpoint(model: str) -> str:
+    """The endpoint of the named model `model` (`ENDPOINT/MODEL`), as a message says it."""
+    name = model.partition("/")[0]
+    return f"the endpoint {name!r}" if name else "the endpoint"
+
+
+def _no_api_key(model: str, token: KeySpec | None) -> str:
+    """What to do when an endpoint on an API key (the named model `model`'s) has none: `token` is
+    its `key` (None when it has none). Never a value."""
+    where = _endpoint(model)
+    if token is None:
+        return (
+            f"No Anthropic API key: {where} has no `key`. Write one in its table in your models file, "
+            'like `key = { env = "BH02_ANTHROPIC_API_KEY" }`, then send the message again.'
+        )
+    if token.command is None:
+        return (
+            f"No Anthropic API key: {token.value}, which the `key` of {where} reads, is not set in "
+            "bh-02's environment (the one it was started with). Set it to an API key from the Claude "
+            'Console, or write another source in that `key` (`{ cmd = "..." }` or '
+            '`{ op = "op://vault/item/field" }`), then start bh-02 again; or /model another model.'
+        )
+    return (
+        f"No Anthropic API key: `{token.command}`, the `key` of {where}, printed no key. Run it in a "
+        "terminal to see why, then send the message again, or /model another model."
+    )
+
+
 def _no_token(token: KeySpec | None) -> str:
-    """What to do when there is no credential: `token` is the endpoint's `key` (None when it has
-    none). Never a value."""
+    """What to do when there is no subscription token: `token` is the endpoint's `key` (None when
+    it has none). Never a value."""
     if token is None:
         return f"No Claude credential: the endpoint has no `key`. {_MAKE_ONE}, then send the message again."
     if token.command is None:
@@ -428,7 +474,7 @@ class ClaudeCodeModel:
         so no frame of bh-02's holds it as a local."""
         spec = self._config.token
         if spec is None:
-            raise ClaudeCodeError("authentication_failed", _no_token(spec))
+            raise ClaudeCodeError("authentication_failed", self._no_credential())
         command = spec.command
         try:
             env = child_env(
@@ -441,8 +487,13 @@ class ClaudeCodeModel:
         except ModelsError as error:
             raise ClaudeCodeError(error.kind, error.message) from None
         if not env[API_KEY_VARIABLE if self._config.api_key else TOKEN_VARIABLE]:
-            raise ClaudeCodeError("authentication_failed", _no_token(spec))
+            raise ClaudeCodeError("authentication_failed", self._no_credential())
         return env
+
+    def _no_credential(self) -> str:
+        """What the person is told when the endpoint's `key` gives no credential."""
+        config = self._config
+        return _no_api_key(config.name, config.token) if config.api_key else _no_token(config.token)
 
     def _settings(self) -> str | None:
         """The settings layer of bh-02's own the CLI is given: a gateway's, an API key endpoint's
@@ -727,7 +778,12 @@ class ClaudeCodeModel:
                             )
                             if not is_error and failure is None:
                                 detail = detail or "it ended the query without a step"
-                            raise failure_of(failure.error if failure else None, detail, self._config.gateway)
+                            raise failure_of(
+                                failure.error if failure else None,
+                                detail,
+                                self._config.gateway,
+                                api_key_model=self._config.name if self._config.api_key else None,
+                            )
         except ClaudeSDKError as error:
             self._held = replace(self._held, ended=FAILED)
             await self._end()

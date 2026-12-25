@@ -540,15 +540,17 @@ credential file: a claude-code endpoint without a `base_url` says where the toke
   token goes to Anthropic alone: `auth = "subscription"` with a `base_url` is refused.
 - **The model's code never gets it from bh-02.** The person may export it (that is where an `env`
   key reads it), and bh-02's own process then holds it. The jail's environment is an allow-list that
-  leaves it out; `runner:unconfined` (`--no-jail`) starts every program without `CLAUDE*` or
-  `ANTHROPIC_*` (`tests/test_runner_tmux.py`), and `!COMMAND` runs without them too (the commands
+  leaves it out; `runner:unconfined` (`--no-jail`) starts every program without `CLAUDE*`,
+  `ANTHROPIC_*` or a variable the models file names as a key source
+  (`tests/test_runner_tmux.py`), and `!COMMAND` runs without them too (the commands
   plugin's README). An input approved under `--no-jail` runs with the person's permissions, so it
   could still read the environment of a process the person owns: the
   [runner plugin's README](../runner-cordis-plugin/README.md) has the jail's policy.
 - **Without it** the row still binds, and each step answers `authentication_failed`, saying the
   endpoint has no `key`, or that its variable is not set in bh-02's environment, or that its
   command printed nothing, and to make a token with `claude setup-token` and write
-  `key = { env = "CLAUDE_CODE_OAUTH_TOKEN" }`.
+  `key = { env = "CLAUDE_CODE_OAUTH_TOKEN" }`. An `api-key` endpoint's missing, refused and billing
+  messages name the endpoint and speak of its API key, never of the subscription.
 
 ### Through a gateway
 

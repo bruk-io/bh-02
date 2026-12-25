@@ -10,9 +10,11 @@ import contextlib
 import os
 import signal
 import socket
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
+from host_paths import config_home
 from runner_cordis_plugin.runner import ArgvFor, reserved_endpoint, unreserve_endpoint
 
 __all__ = ["Unjailed", "UNENFORCED"]
@@ -32,9 +34,10 @@ _STOP_GRACE_S = 2.0
 # launched bh-02 left in it (CLAUDECODE, CLAUDE_PID, CLAUDE_CODE_* such as a messaging token).
 # The worker needs none of them. Unjailed confines nothing else, so this keeps a secret out of
 # `os.environ` in an input, not out of reach: the input can still read the environment of any
-# process of the same user (`ps eww`), the Claude Code child's included. Every other variable
-# passes, a model's provider key (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) among them: under
-# `--no-jail` the model's code can read them.
+# process of the same user (`ps eww`), the Claude Code child's included. A variable the models
+# file names as a key source (`key = { env = "NAME" }`) is a key whatever it is called, and is
+# dropped too. Every other variable passes, a provider key no endpoint names among them: under
+# `--no-jail` the model's code can read it.
 _HOST_ONLY = ("ANTHROPIC_", "CLAUDE")
 # tmux's: `TMUX` names the server's socket and `TMUX_PANE` the pane bh-02 runs in (decision-0002,
 # Watching). The confined runner's allowlist never passes them; this one passes everything else, so
@@ -42,13 +45,37 @@ _HOST_ONLY = ("ANTHROPIC_", "CLAUDE")
 _TMUX = ("TMUX", "TMUX_PANE")
 
 
-def _program_env(environ: Mapping[str, str]) -> dict[str, str]:
+def _key_variables(text: str) -> frozenset[str]:
+    """The variables a models file's endpoints read as their key (`key = { env = "NAME" }`): what
+    the app's `host.key_envs` names. Pure and lenient: a file that is not TOML, or an endpoint with
+    no such key, adds nothing; the models plugin says what is wrong with the file."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return frozenset()
+    keys = (table.get("key") for table in data.values() if isinstance(table, dict))
+    variables = (key.get("env") for key in keys if isinstance(key, dict))
+    return frozenset(name for name in variables if isinstance(name, str))
+
+
+def _read_key_variables(models_file: Path) -> frozenset[str]:
+    """`_key_variables` of the file at `models_file`: none when there is none or it can't be read.
+    A file in the project, which the models plugin does not read, is read all the same: a name it
+    adds only takes a variable away."""
+    try:
+        return _key_variables(models_file.read_text(encoding="utf-8"))
+    except OSError, UnicodeDecodeError:
+        return frozenset()
+
+
+def _program_env(environ: Mapping[str, str], keys: frozenset[str]) -> dict[str, str]:
     """The environment of a program the unconfined runner starts: the host's, less the Claude
-    credentials and anything Claude's (`_HOST_ONLY`) and tmux's (`_TMUX`)."""
+    credentials and anything Claude's (`_HOST_ONLY`), tmux's (`_TMUX`) and `keys`, the variables
+    the models file reads keys from."""
     return {
         name: value
         for name, value in environ.items()
-        if not name.startswith(_HOST_ONLY) and name not in _TMUX
+        if not name.startswith(_HOST_ONLY) and name not in _TMUX and name not in keys
     }
 
 
@@ -129,6 +156,11 @@ class _Process:
 class Unjailed:
     """The unconfined runner's mechanism (`runner.Mechanism`): no confinement at all."""
 
+    # Every variable the models file has named as a key at any start. It only grows: a variable
+    # the file no longer names is still in bh-02's environment, and still a key. On the class, so a
+    # subclass with an `__init__` of its own has it too.
+    _keys: frozenset[str] = frozenset()
+
     def report(self) -> Mapping[str, str]:
         return UNENFORCED
 
@@ -141,6 +173,8 @@ class Unjailed:
         return ""
 
     async def start(self, argv_for: ArgvFor, *, cwd: str) -> _Process:
+        models_file = config_home(os.environ, Path.home()) / "bh-02" / "models.toml"
+        self._keys |= await asyncio.to_thread(_read_key_variables, models_file)
         endpoint = reserved_endpoint()
         log = Path(endpoint).with_name("stderr.log")
         try:
@@ -148,7 +182,7 @@ class Unjailed:
                 process = await asyncio.create_subprocess_exec(
                     *argv_for(endpoint),
                     cwd=cwd,
-                    env=_program_env(os.environ),
+                    env=_program_env(os.environ, self._keys),
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=stderr,
