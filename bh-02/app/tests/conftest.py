@@ -34,7 +34,7 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from bh_02_keys import ASIDES, DONE, FRAME, HOST, INPUT, LOOP, MODEL, OUTPUT, TOOLS
+from bh_02_keys import ASIDES, DONE, FRAME, HOST, INPUT, LOADER, LOOP, MODEL, OUTPUT, TOOLS
 from bh_02_keys import SYSTEM as SYSTEM_PROMPT
 from cordis import Context, Inverse, component
 from cordis_helpers import configured, dismiss, mounted, while_up
@@ -57,10 +57,15 @@ class Angry:
         yield
 
 
+# Set once a silent input is asked for a line: the chat row is up and reading.
+READING = asyncio.Event()
+
+
 class Silent:
     """An input that never answers, so only a model leaving ends the run."""
 
     async def read(self) -> str | None:
+        READING.set()
         await asyncio.Event().wait()
         return None
 
@@ -131,13 +136,30 @@ SECOND = asyncio.Event()
 SHOWN: list[str] = []
 
 
+async def boot_over(loader: Any) -> None:
+    """Return once no row is still starting and the boot has found them all up, however long
+    that took: what a test does to the rows after this is a change to a running composition."""
+    await loader.settle()
+    # The boot waits on the rows too, and may resume after this task: give it the loop, so it
+    # has looked at the rows before they change. Turns of the loop, not time.
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+# One for each read a paced input began: a third says the chat row restarted and reads again.
+READS: list[None] = []
+
+
 class Paced:
-    def __init__(self) -> None:
+    def __init__(self, loader: Any) -> None:
         self._sent = 0
+        self._loader = loader
 
     async def read(self) -> str | None:
         """A read cancelled part-way (the chat row restarting) is not a read: nothing is lost."""
+        READS.append(None)
         if self._sent == 0:
+            await boot_over(self._loader)
             self._sent = 1
             return "one"
         if self._sent == 1:
@@ -155,11 +177,14 @@ class Paced:
 
 NOTES: list[str] = []
 SCRIPT: list[str] = []
+# How long the scripted ui waits before each line.
+PAUSE = [0.2]
 
 
-def script(*lines: str) -> None:
-    """What the scripted ui will read, in order."""
+def script(*lines: str, pause: float = 0.2) -> None:
+    """What the scripted ui will read, in order, waiting `pause` seconds before each."""
     SCRIPT[:] = lines
+    PAUSE[0] = pause
 
 
 ASKED: list[Mapping[str, Any]] = []
@@ -201,10 +226,15 @@ class Record(Drop):
 
 
 class Scripted:
-    """Reads SCRIPT a line at a time, pausing so a queued restart can land between lines."""
+    """Reads SCRIPT a line at a time, pausing so a queued restart can land between lines; the
+    first once the boot is over, so a `/clear` there is not taken for a row that never started."""
+
+    def __init__(self, loader: Any) -> None:
+        self._loader = loader
 
     async def read(self) -> str | None:
-        await asyncio.sleep(0.2)
+        await boot_over(self._loader)
+        await asyncio.sleep(PAUSE[0])
         return SCRIPT.pop(0) if SCRIPT else None
 
     async def interrupted(self) -> None:
@@ -241,16 +271,16 @@ def shown() -> str:
     return "".join(SHOWN)
 
 
-@component(provide=(INPUT, OUTPUT, FRAME))
+@component(inject=(LOADER,), provide=(INPUT, OUTPUT, FRAME))
 def scripted_ui(ctx: Context, config: object) -> None:
-    ctx.set(INPUT, Scripted())
+    ctx.set(INPUT, Scripted(ctx[LOADER]))
     ctx.set(FRAME, Pushed())
     ctx.set(OUTPUT, Record())
 
 
-@component(provide=(INPUT, OUTPUT, FRAME))
+@component(inject=(LOADER,), provide=(INPUT, OUTPUT, FRAME))
 def paced_ui(ctx: Context, config: object) -> None:
-    ctx.set(INPUT, Paced())
+    ctx.set(INPUT, Paced(ctx[LOADER]))
     ctx.set(FRAME, Pushed())
     ctx.set(OUTPUT, Record())
 
@@ -351,13 +381,16 @@ def bad_done_mode(ctx: Context, config: object) -> None:
     ctx.set(DONE, 42)
 
 
-@component()
+@component(inject=(LOADER,))
 def fragile_model(ctx: Context, config: object) -> Iterator[Inverse]:
-    """Binds the model through a child, then retires that child mid-run."""
+    """Binds the model through a child, then retires that child mid-run: once the chat row is
+    reading (`silent_ui`) and no row is still starting, however long the boot took."""
     child = mounted(ctx, held_model)
+    loader = ctx[LOADER]
 
     async def leave() -> None:
-        await asyncio.sleep(0.01)
+        await READING.wait()
+        await boot_over(loader)
         await dismiss(child)
 
     yield while_up(leave(), lambda error: None)
@@ -375,6 +408,12 @@ def one_message_ui(ctx: Context, config: object) -> None:
     ctx.set(INPUT, OneMessage())
     ctx.set(FRAME, Pushed())
     ctx.set(OUTPUT, Drop())
+
+
+@component()
+async def slow_to_start(ctx: Context, config: object) -> None:
+    """A row that keeps the boot going well after the other rows are up."""
+    await asyncio.sleep(0.1)
 
 
 @component()
@@ -536,9 +575,9 @@ class Quitting(Scripted):
         await QUIT.wait()
 
 
-@component(provide=(INPUT, OUTPUT, FRAME))
+@component(inject=(LOADER,), provide=(INPUT, OUTPUT, FRAME))
 def quitting_ui(ctx: Context, config: object) -> None:
-    ctx.set(INPUT, Quitting())
+    ctx.set(INPUT, Quitting(ctx[LOADER]))
     ctx.set(FRAME, Pushed())
     ctx.set(OUTPUT, Record())
 
@@ -561,9 +600,9 @@ class Drawing(Record):
         await super().show(drawn())
 
 
-@component(provide=(INPUT, OUTPUT, FRAME))
+@component(inject=(LOADER,), provide=(INPUT, OUTPUT, FRAME))
 def drawing_ui(ctx: Context, config: object) -> None:
-    ctx.set(INPUT, Scripted())
+    ctx.set(INPUT, Scripted(ctx[LOADER]))
     ctx.set(FRAME, Pushed())
     ctx.set(OUTPUT, Drawing())
 '''
