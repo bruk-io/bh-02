@@ -55,13 +55,12 @@ about a minute, mypy several seconds per run), so run each once, at the point it
   pull request a draft): a requirement that says "scripts/check passes" is the reviewer's to
   prove, so say you did not run it.
 - Read every exit code directly, never through a pipe. A PostToolUse hook formats the Python files
-  you edit. After a cordis runtime change also run `libs/cordis/tests/test_invariants.py`.
+  you edit. After a cordis runtime change also run `libs/cordis/tests/test_cordis_invariants.py`.
 - Never make a name public only so a test can reach it.
 
 ## The credential
 
-Never print, log, copy or commit the Claude credential (`local.env`), and never set
-`ANTHROPIC_API_KEY`.
+**The Claude credential goes only to the Claude Code CLI.** `CLAUDE_CODE_OAUTH_TOKEN` comes from a claude-code endpoint's `key` (an `env`, `cmd` or `op`) and the provider passes it only in the explicit environment of the Claude Code CLI it starts (never into bh-02's own `os.environ`, never to the Python process or a jail). The person's shell may export it; the runners drop `CLAUDE*` from what they start. Never print, log, echo or commit it, never copy it into a file, test fixture or command line. An Anthropic API key (a claude-code endpoint with `auth = "api-key"`) is the same kind of secret and takes the same path: it is set as `ANTHROPIC_API_KEY` only in the explicit environment of the Claude Code CLI the provider starts, never in bh-02's own `os.environ`, and bh-02 never writes `ANTHROPIC_API_KEY` anywhere else. A test that needs the real one reads `CLAUDE_CODE_OAUTH_TOKEN` from the environment and skips when it is unset.
 
 ## Commit and report
 

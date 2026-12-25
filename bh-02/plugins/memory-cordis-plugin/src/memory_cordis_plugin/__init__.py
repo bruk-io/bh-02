@@ -6,7 +6,16 @@ reads and deletes them; and `/memory`, which lists them."""
 
 from memory_cordis_plugin.auto import INDEX, AutoMemory, auto_section, indexed
 from memory_cordis_plugin.directory import call, keep
-from memory_cordis_plugin.keeping import MEMORY, Delete, Read, Save, topic_text, understood, with_line
+from memory_cordis_plugin.keeping import (
+    MEMORY,
+    Delete,
+    Read,
+    Save,
+    over_cap,
+    topic_text,
+    understood,
+    with_line,
+)
 from memory_cordis_plugin.listing import SPEC, listing
 from memory_cordis_plugin.markdown import imports, uncommented, without_trailing
 from memory_cordis_plugin.memory import (
@@ -61,6 +70,7 @@ __all__ = [
     "matches",
     "files",
     "on_touch",
+    "over_cap",
     "read",
     "recalled",
     "rule",
