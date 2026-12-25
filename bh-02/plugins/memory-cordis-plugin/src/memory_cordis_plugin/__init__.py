@@ -20,6 +20,7 @@ from memory_cordis_plugin.memory import (
     where,
 )
 from memory_cordis_plugin.reading import LIMIT, read, secret, under
+from memory_cordis_plugin.recall import Told, Topic, by_paths, by_words, framed, recalled, told
 from memory_cordis_plugin.rules import Rule, frontmatter, matches, rule
 from memory_cordis_plugin.touch import Asides, OnTouch, Transcript
 from memory_cordis_plugin.wiring import auto, files, on_touch
@@ -41,11 +42,16 @@ __all__ = [
     "Rule",
     "Save",
     "Source",
+    "Told",
+    "Topic",
     "Transcript",
     "auto",
     "auto_section",
+    "by_paths",
+    "by_words",
     "call",
     "described",
+    "framed",
     "frontmatter",
     "imports",
     "indexed",
@@ -56,8 +62,10 @@ __all__ = [
     "files",
     "on_touch",
     "read",
+    "recalled",
     "rule",
     "secret",
+    "told",
     "topic_text",
     "uncommented",
     "under",
