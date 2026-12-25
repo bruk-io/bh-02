@@ -17,6 +17,10 @@ hang. `chat.py` is the logic the row runs (`converse`), the shapes it needs
 (`Loop`, `Input`, `Output`, `Commands`, `Jobs`) and `Recoverable`; `testing.py` ships fakes for
 the shapes.
 
+The row's one setting is `verbatim` (false): with it, every line goes to the model and
+`commands.claims` is never asked, so a line starting `/` or `!` runs nothing. The shipped layer
+leaves it false; `bh-02 run` sets it, since its task may be text piped in.
+
 Which lines are commands is the `commands` value's to say (`claims(line)`), never the chat's:
 a slash command, or a line starting with a prefix a layer's row claimed (`!`). A command runs
 until it answers or the input closes (`input.closed()`: the person left), which cancels it, so

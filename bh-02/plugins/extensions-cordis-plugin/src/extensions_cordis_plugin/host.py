@@ -174,10 +174,11 @@ class Rule(Protocol):
 
 @runtime_checkable
 class Confirm(Protocol):
-    """What the extensions need of the `output` value: the person's yes or no about a load the
-    rule does not let run unasked."""
+    """What the extensions need of the `output` value: the yes or no about a load the rule does
+    not let run unasked, and why a no is a no (`why_no`: `""`, the person said no)."""
 
     async def confirm(self, question: Mapping[str, Any]) -> bool: ...
+    def why_no(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +208,12 @@ class _Gone(Exception):
 
 class _Refused(Exception):
     """bh-02 does not read what the model wrote there (a link, a hard link), and says why."""
+
+
+def _not_loaded(why_no: str) -> str:
+    """The status of an extension whose load was asked about and answered no: the person's no when
+    `why_no` is `""`, else `why_no` (`output.why_no`)."""
+    return f"{why_no} and did not allow loading it" if why_no else "the person declined to load it"
 
 
 def worker_argv(endpoint: str) -> list[str]:
@@ -445,7 +452,7 @@ class Extensions:
             return
         if not await self._approved(name, source):
             await self._unload(name)  # what an earlier version added goes; this one never loads
-            self._statuses[name] = Status(error="the person declined to load it")
+            self._statuses[name] = Status(error=_not_loaded(self._output.why_no()))
             return
         self._statuses[name] = Status(loading=True)
         self._problems[name] = []

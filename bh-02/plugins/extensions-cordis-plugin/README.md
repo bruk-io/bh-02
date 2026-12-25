@@ -6,7 +6,7 @@ restart; what keeps that safe is where the code runs, not who reads it first.
 
 | Row | Binds | Consumes |
 |---|---|---|
-| `extensions:process` | nothing: what extensions add goes into `commands`, `frame`, `system` and `tools`; its own `system` section tells the model how; registers the extensions process's stop with the runner (`/release`) | `runner` (`start`, `released`, `on_release`), `commands`, `frame`, `system`, `tools` (`register`, `specs`), `approval` (`confined`, `unasked`), `output` (`confirm`) |
+| `extensions:process` | nothing: what extensions add goes into `commands`, `frame`, `system` and `tools`; its own `system` section tells the model how; registers the extensions process's stop with the runner (`/release`) | `runner` (`start`, `released`, `on_release`), `commands`, `frame`, `system`, `tools` (`register`, `specs`), `approval` (`confined`, `unasked`), `output` (`confirm`, `why_no`) |
 
 Config (`ExtensionsConfig`): `root` (the project, `.`), `path` (the extensions directory under
 it, `.bh-02/plugins`), `watch` (how often it is looked at, 0.5 s).
@@ -104,7 +104,7 @@ model's plugins are as contained as its inputs. With `--no-jail` (`runner:unconf
 extension would run with the person's own permissions, so the rule says no (`unasked`) and the
 row puts each load to the person itself (`output.confirm`), the source shown whole (`Load the
 model's extension todo into bh-02, unjailed (12 lines)?`), and a no leaves it unloaded until
-the file changes. What the model is told about it follows `approval.confined`.
+the file changes, its status saying the person declined it (or the reason `output.why_no` gives). What the model is told about it follows `approval.confined`.
 
 Nothing of an extension crosses into bh-02 but data over the extensions process's socket: a command's spec
 and, when the person runs it, its argument text out and its answer back; a field's text; a

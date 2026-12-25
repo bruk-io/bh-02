@@ -703,6 +703,9 @@ class _Added:
     async def confirm(self, question: Mapping[str, Any]) -> bool:
         raise AssertionError("a confined load is never put to the person")
 
+    def why_no(self) -> str:
+        return ""
+
 
 async def test_on_linux_the_extensions_worker_imports_cordis_from_an_editable_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -51,7 +51,9 @@ matches and never tests for truth (a `no` is a non-empty string). The name is lo
 the yes, since a tool's row may leave while the person is asked: a tool registered since runs the
 call only if it would have been put to them in the same words, and otherwise the call is answered
 with why it did not run. A no is its
-answer (`DECLINED`: `denied: ...`), so approval is one rule for any model provider and any tool,
+answer (`DECLINED`: `denied: the person said no ...`; when `output.why_no` gives a reason, the
+answer is `denied: <reason> and did not allow this call ...`, which names no person), so approval is
+one rule for any model provider and any tool,
 and the loop
 keeps no copy of it. A call to a name it did not offer (`refusal`), or one whose input doesn't
 fit the spec (`malformed`: a `required` property missing, one not of its schema's simple type),
