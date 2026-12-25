@@ -87,8 +87,11 @@ def pypeeker(gate: Path, *args: str, capture: bool) -> subprocess.CompletedProce
 
 
 def expanded(gate: Path, patterns: list[str]) -> list[str]:
-    """The directories the globs match, relative to the gate, in a stable order."""
-    return sorted({str(p.relative_to(gate)) for pattern in patterns for p in gate.glob(pattern) if p.is_dir()})
+    """The directories the globs match that hold a .py file, relative to the gate, in a stable order.
+
+    One that holds none is no source: a removed member's src/ stays while its __pycache__ does."""
+    matched = {p for pattern in patterns for p in gate.glob(pattern) if p.is_dir()}
+    return sorted(str(p.relative_to(gate)) for p in matched if any(p.rglob("*.py")))
 
 
 def replace_file(path: Path, text: str) -> None:
