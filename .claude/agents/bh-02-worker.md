@@ -52,7 +52,7 @@ about a minute, mypy several seconds per run), so run each once, at the point it
   member check once more.
 - Never run the full `scripts/check` by hand (`asdlc task stop` runs it once, from `.asdlc/checks`;
   it can outlast a foreground Bash call, so run that in the background, and a failure leaves the
-  pull request a draft): a criterion that says "scripts/check passes" is the reviewer's to
+  pull request a draft): a requirement that says "scripts/check passes" is the reviewer's to
   prove, so say you did not run it.
 - Read every exit code directly, never through a pipe. A PostToolUse hook formats the Python files
   you edit. After a cordis runtime change also run `libs/cordis/tests/test_invariants.py`.
