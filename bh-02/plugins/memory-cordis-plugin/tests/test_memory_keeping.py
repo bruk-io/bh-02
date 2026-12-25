@@ -182,3 +182,56 @@ def test_a_bullet_may_be_a_star_or_a_plus_or_none_and_the_title_anything() -> No
         "[x](prefers-tabs.md)",
     ):
         assert with_line(f"{line}\nkept\n", "prefers-tabs", None) == "kept\n"
+
+
+def test_a_save_s_paths_read_back_from_its_frontmatter_as_the_same_patterns() -> None:
+    paths = ["src/**/*.{ts,tsx}", "docs/*, lib/*", "*.py", "a dir/with: a colon", "[0-9]*.sql"]
+    save = understood({**_SAVE, "paths": paths})
+    assert isinstance(save, Save) and save.paths == tuple(paths)
+    said, body = frontmatter(topic_text(save))
+    assert said == {
+        "name": "prefers-tabs",
+        "description": "Tabs, not spaces, in this project",
+        "type": "feedback",
+        "paths": paths,
+    }
+    assert body.strip() == save.body
+
+
+def test_a_path_is_saved_without_the_space_around_it() -> None:
+    save = understood({**_SAVE, "paths": ["  src/db/** \n"]})
+    assert isinstance(save, Save) and save.paths == ("src/db/**",)
+
+
+@pytest.mark.parametrize("given", [{}, {"paths": []}, {"paths": None}], ids=["absent", "empty-list", "null"])
+def test_a_save_without_paths_writes_a_memory_with_none(given: dict[str, Any]) -> None:
+    save = understood({**_SAVE, **given})
+    assert isinstance(save, Save) and save.paths == ()
+    assert "paths" not in topic_text(save).split("---")[1]
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        pytest.param("src/**", id="one-string"),
+        pytest.param({"src/**": True}, id="an-object"),
+        pytest.param(3, id="a-number"),
+        pytest.param(["src/**", 3], id="a-number-among-them"),
+        pytest.param([["src/**"]], id="a-list-among-them"),
+        pytest.param([""], id="empty"),
+        pytest.param(["src/**", "  "], id="blank"),
+        pytest.param(["src/**\nlib/**"], id="two-lines"),
+        pytest.param(["src/**\u2028lib/**"], id="two-lines-by-a-unicode-separator"),
+    ],
+)
+def test_a_save_whose_paths_are_not_globs_is_refused_saying_what_to_fix(paths: object) -> None:
+    refused = understood({**_SAVE, "paths": paths})
+    assert isinstance(refused, str) and refused.startswith("error: ") and "`paths`" in refused
+    assert "src/" in refused or "one line" in refused
+
+
+def test_the_spec_takes_paths_as_a_list_of_text_that_a_save_may_leave_out() -> None:
+    paths = MEMORY["parameters"]["properties"]["paths"]
+    assert paths["type"] == "array" and paths["items"] == {"type": "string"}
+    assert "project's root" in paths["description"] and "save" in paths["description"]
+    assert "paths" not in MEMORY["parameters"]["required"]
