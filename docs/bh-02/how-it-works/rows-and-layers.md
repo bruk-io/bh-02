@@ -60,13 +60,16 @@ alone:
   Nothing stops a reading of the prompt part-way, so however often the loop reloads, Ctrl-C
   after Ctrl-C leaves at most one reading running, and the next waits for it.
 - **`asides`**, **`access`** and **`system`** are brokers that depend on nothing (`system` on its
-  config alone). So is **`prefaces`**, what the model is told with your message, which no shipped
-  row adds to yet. The row that adds to `asides` and `access`, memory's on-touch row, depends on
+  config alone). So is **`prefaces`**, what the model is told with your message. The row that adds to
+  `asides` and `access`, memory's on-touch row, depends on
   `transcript`, so a new conversation (`/clear`) is told afresh and a resumed one is not told
   again what its transcript holds. It has no config of its own: it asks the `memory` row, whose
   `root`, `home`, `instruction_files` and `excludes` hold for both.
 - **`memory-auto`** is a row of its own over `transcript`, so a new conversation reads the
-  MEMORY.md index afresh, and `disabled = true` on it turns auto memory off. It also registers the
+  MEMORY.md index afresh and has told no memory, and `disabled = true` on it turns auto memory off.
+  It adds recall to `prefaces` and `asides`, choosing with the `recall-chooser` row (`memory:chooser`,
+  which depends on nothing), and takes the project's root from the `memory` row, so disabling that
+  row turns auto memory off too. It also registers the
   `memory` tool in `tools` (a row that depends on nothing, so the tool coming or going reloads no
   other row), which is why a sub-agent, which never gets this row, never has the tool.
 - **`status`** depends on the loader, `models`, `session` and `frame`; **`grades`** on the runner,

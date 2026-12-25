@@ -4,13 +4,14 @@ Claude Code's memory in bh-02, as [Claude Code's docs](https://code.claude.com/d
 describe it: the CLAUDE.md and AGENTS.md files, the files they import and the rules, found where
 Claude Code finds them and told as a section of the system prompt; the ones for a subdirectory
 or some files told as an aside to the result of the first input that opens a file they cover;
-auto memory, the memories the model keeps for itself; and `/memory`, which lists them. The system prompt itself is agent's (`agent:system`); this adds a
+auto memory, the memories the model keeps for itself, each recalled when a message or a file a call opened needs it; and `/memory`, which lists them. The system prompt itself is agent's (`agent:system`); this adds a
 section to it.
 
 | Row | Binds | Consumes |
 |---|---|---|
 | `memory:files` | `memory` (`text() -> str`, `touched(paths) -> [(file, text)]`, `listed() -> [Entry]`, `places()`); registers `/memory`; config: `root` (default `.`), `home`, `instruction_files` (default `claude-md-or-agents-md`), `excludes`, `managed` | `system` (`add`), `commands` (`register`), `host` (`auto_memory`: for `/memory`) |
-| `memory:auto` | adds auto memory to `system`: how to keep it, and its MEMORY.md index; registers the `memory` tool (`runs="memory"`) that saves, reads and deletes a memory | `system` (`add`), `host` (`auto_memory`), `transcript` (its lifetime), `tools` (`register`) |
+| `memory:auto` | adds auto memory to `system`: how to keep it, and its MEMORY.md index; registers the `memory` tool (`runs="memory"`) that saves, reads and deletes a memory; adds recall to `prefaces` and `asides` | `system` (`add`), `host` (`auto_memory`), `transcript` (its lifetime, and `messages`: what it has told), `tools` (`register`), `memory` (`places`), `prefaces` (`add`), `asides` (`add`), `recall-chooser` (`by_words`, `by_paths`) |
+| `memory:chooser` | binds `recall-chooser`: which memories a message, or some files, need; no config, depends on nothing | |
 | `memory:on_touch` | adds `OnTouch` to `asides`, and its `before_write` to `access`; no config: the memory files are `memory`'s | `memory` (`touched`), `asides` (`add`), `transcript` (`messages`), `access` (`before_write`) |
 
 ## What loads at launch
@@ -167,7 +168,8 @@ it (`AutoMemory`; the row depends on `transcript`, so `/clear` and `/compact` re
 a memory saved in one conversation is in the next one's index), as Claude Code reads it at the
 start of one: a write to it later in the conversation is the model's own, and telling it back as
 a change in its instructions would only repeat it. `disabled = true` on the `memory-auto` row
-turns auto memory off, and with it the tool.
+turns auto memory off, and with it the tool and recall. So does disabling the `memory` row: recall
+needs the project's root, which that row knows, so `memory:auto` depends on it.
 
 Among its rules for keeping memories, the model is told:
 
@@ -186,19 +188,27 @@ Among its rules for keeping memories, the model is told:
 
 ## Recall
 
-What a message, or the files a call opened, need of the auto memories: pure functions
-(`recall.py`), which no row uses yet.
+As Claude Code attaches the memory files a message needs, `memory:auto` tells the model the
+memories that what you typed, or the files a call opened, need (`recall.py`). You see a note
+naming each one.
 
-- **The choosers**, both answering at once. `by_words(message, memories)` takes a memory that
-  shares at least two different content words with the message, in its name and description
-  together (words: runs of letters and digits, lowercased, a name split at its hyphens; a content
-  word has three characters or more and is not a common word): those sharing most first, then by
-  name, five at most, and none for a message of one word. `by_paths(paths, memories)` takes a
-  memory whose `paths` match one of the files, from the project's root, as a rule's `paths` do.
-  A memory is its `name`, `description` and `paths`.
-- **The cut** (`told`): a memory's text, without the space around it, up to 200 lines or 4,096
-  bytes, at a whole line where one fits.
-- **The framing** (`framed`): one text for each telling, every line of a memory quoted.
+- **With your message**: the memories that match its words, told with it (`prefaces`), before the
+  model's first step. Only what you typed is matched: never a sub-agent's prompt or mail, nothing
+  bh-02 adds, nothing a command held for the model.
+- **With a call's result**: the memories whose `paths` match a file of the project the call opened
+  (`asides`).
+- **Once a conversation**, whichever way, and **at most 60 KB** (61,440 bytes of memory text, the
+  framing not counted): a memory that does not fit in what is left is not told. What was told and
+  spent is read back from the transcript (`recalled`), so a resumed conversation knows it;
+  `/clear` and `/compact` begin again.
+- **One telling** holds five memories at most. A memory is read as it is at that moment, from the
+  `.md` files right in the auto memory directory whose names the `memory` tool could give (never
+  `MEMORY.md`), through no link; a link, a second name for another file, and a file that says
+  nothing are no memories.
+- **Cut** at 200 lines or 4,096 bytes, at a whole line where one fits, with a line saying the
+  `memory` tool's `read` gives the rest.
+- **Framed** as notes saved earlier, not instructions and not your words, with every line of a
+  memory quoted, so none can end the framing or pass as a line of bh-02's or yours:
 
 ```
 Recalled from memory: deploy-steps, prefers-tabs
@@ -212,14 +222,27 @@ prefers-tabs:
 > Use tabs.
 ```
 
-- **What was told** (`recalled`) is read back from those texts among a transcript's `prefaces`
-  and `asides`: the names, and the bytes of memory text as told, without the framing. The two are
-  exact inverses, so a resumed conversation knows what it was told and has spent.
+**Which memories** is the `recall-chooser` value, which the `recall-chooser` row binds
+(`memory:chooser`); a row of yours at that id chooses otherwise, and the once-only, the five and
+the budget hold whatever it names. The shipped choosers answer at once, with no model:
+
+- `by_words(message, memories)` takes a memory that shares at least two different content words
+  with the message, in its name and description together (words: runs of letters and digits,
+  lowercased, a name split at its hyphens; a content word has three characters or more and is not
+  a common word): those sharing most first, then by name, five at most, and none for a message of
+  one word.
+- `by_paths(paths, memories)` takes a memory whose `paths` match one of the files, from the
+  project's root, as a rule's `paths` do, by name.
+
+So a description that uses the words you would use is what brings a memory back. A memory the
+model has just saved or read can be recalled all the same. What a reply stopped before the model
+got it is told again, but a memory told to a call an input made itself (`tools.NAME(...)`), in a
+reply stopped before that input ended, stays marked told until the conversation restarts.
 
 ## Reading safely
 
 `reading.py`'s `read(path, files, root)` is the one way a memory file is read, for the prompt
 and for an input's result alike. `markdown.py` (`imports`, `uncommented`) and `rules.py`
-(`rule`, `matches`) are pure, as is `recall.py`, and so is `keeping.py`, the `memory` tool's spec and the decisions it
+(`rule`, `matches`) are pure, as are `recall.py`'s choosers, cut and framing, and so is `keeping.py`, the `memory` tool's spec and the decisions it
 makes (`understood`, `topic_text`, `over_cap`, `with_line`); `directory.py` is the tool at work, over
 `host_paths`' opener and writer.

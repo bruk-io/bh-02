@@ -132,29 +132,71 @@ class _Tools:
 
 
 class _Said:
-    """A `transcript` value: the row depends on it, and reads nothing of it."""
+    """A `transcript` value holding no entry."""
 
     messages: tuple[Mapping[str, Any], ...] = ()
 
 
-async def test_the_row_adds_the_section_and_the_tool_and_nothing_without_a_directory(tmp_path: Path) -> None:
-    prompt, tools = _Prompt(), _Tools()
-    driven = await drive(auto, system=prompt, host=_Host(str(tmp_path)), transcript=_Said(), tools=tools)
+class _Broker:
+    """An `asides` or `prefaces` value: the functions added to it and not removed."""
+
+    def __init__(self) -> None:
+        self.functions: list[object] = []
+
+    def add(self, fn: object) -> Callable[[], None]:
+        self.functions.append(fn)
+        return lambda: self.functions.remove(fn)
+
+
+class _Places:
+    """A `memory` value: the project's root and the person's home."""
+
+    def places(self) -> tuple[Path, Path]:
+        return Path("/nonexistent"), Path("/nonexistent")
+
+
+class _Chooser:
+    def by_words(self, message: str, memories: object) -> list[str]:
+        return []
+
+    def by_paths(self, paths: object, memories: object) -> list[str]:
+        return []
+
+
+def _recalling(asides: _Broker, prefaces: _Broker) -> dict[str, Any]:
+    """What the row needs besides to recall its memories."""
+    return {"memory": _Places(), "asides": asides, "prefaces": prefaces, "recall-chooser": _Chooser()}
+
+
+async def test_the_row_adds_the_section_the_tool_and_recall_and_nothing_without_a_directory(
+    tmp_path: Path,
+) -> None:
+    prompt, tools, asides, prefaces = _Prompt(), _Tools(), _Broker(), _Broker()
+    needs = _recalling(asides, prefaces)
+    driven = await drive(
+        auto, system=prompt, host=_Host(str(tmp_path)), transcript=_Said(), tools=tools, **needs
+    )
     assert driven.raised is None
+    assert len(asides.functions) == len(prefaces.functions) == 1
     [(name, section)] = prompt.sections
     assert name == "memory: auto" and isinstance(section, AutoMemory)
     [(spec, _, runs)] = tools.registered
     assert spec is MEMORY and runs == "memory"
     await driven.revert()
     assert prompt.sections == [] and tools.registered == []
-    none = await drive(auto, system=prompt, host=_Host(""), transcript=_Said(), tools=tools)
+    assert asides.functions == prefaces.functions == []
+    none = await drive(auto, system=prompt, host=_Host(""), transcript=_Said(), tools=tools, **needs)
     assert none.raised is None and none.inverses == ()
     assert prompt.sections == [] and tools.registered == []
+    assert asides.functions == prefaces.functions == []
 
 
 async def test_the_tool_the_row_registers_keeps_the_directory_the_host_names(tmp_path: Path) -> None:
     tools = _Tools()
-    driven = await drive(auto, system=_Prompt(), host=_Host(str(tmp_path)), transcript=_Said(), tools=tools)
+    needs = _recalling(_Broker(), _Broker())
+    driven = await drive(
+        auto, system=_Prompt(), host=_Host(str(tmp_path)), transcript=_Said(), tools=tools, **needs
+    )
     assert driven.raised is None
     [(_, run, _)] = tools.registered
     said = await run({"action": "save", "name": "a-fact", "type": "user", "description": "d", "body": "b"})
