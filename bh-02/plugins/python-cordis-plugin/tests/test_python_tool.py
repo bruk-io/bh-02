@@ -32,6 +32,9 @@ from python_cordis_plugin import (
 )
 from runner_cordis_plugin import UNENFORCED, Approval, Mechanism, Runner, Unjailed
 
+# what the first input of each start is told of its interpreter, on a project with no `.venv`
+_NO_VENV = "there is no .venv at the project's root, so inputs run on bh-02's own Python"
+
 
 def _process(
     mechanism: Mechanism | Runner,
@@ -122,20 +125,23 @@ async def test_the_project_s_startup_file_runs_first_when_inputs_are_confined(tm
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("sh('ls')")
         assert first == (
-            f"(.bh-02/startup.py ran first: functions sh(cmd). {_bare('.bh-02/startup.py', 'sh')})\n'ls'"
+            f"({_NO_VENV}. "
+            f".bh-02/startup.py ran first: functions sh(cmd). {_bare('.bh-02/startup.py', 'sh')})\n'ls'"
         )
         assert await k.run("TOOLS") == "2"  # told once, then plain inputs
     (tmp_path / ".bh-02" / "startup.py").write_text("raise RuntimeError('broken file')\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         failed = await k.run("1")
         assert (
-            failed.startswith("(.bh-02/startup.py ran first and failed")
+            failed.startswith(f"({_NO_VENV}. .bh-02/startup.py ran first and failed")
             and "RuntimeError: broken file" in failed
         )
         assert failed.endswith(")\n1")
     async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path))) as k:  # unjailed: not unasked
         told = await k.run("1")
-        assert told.startswith("(.bh-02/startup.py was not run: inputs here are put to the person")
+        assert told.startswith(
+            f"({_NO_VENV}. .bh-02/startup.py was not run: inputs here are put to the person"
+        )
         assert "exec(open('.bh-02/startup.py').read())" in told and "broken" not in told
 
 
@@ -191,7 +197,7 @@ async def test_the_person_s_startup_file_runs_before_the_project_s(tmp_path: Pat
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("sh('ls'), WIDTH")
         assert first == (
-            f"({person} ran first: functions show(x). {_bare(person, 'show')}. "
+            f"({_NO_VENV}. {person} ran first: functions show(x). {_bare(person, 'show')}. "
             f".bh-02/startup.py ran next: functions sh(cmd). {_bare('.bh-02/startup.py', 'sh')})\n"
             "('<ls>', 100)"
         )
@@ -202,14 +208,16 @@ async def test_the_person_s_startup_file_runs_before_the_project_s(tmp_path: Pat
 async def test_a_startup_file_that_is_not_there_is_passed_over(tmp_path: Path) -> None:
     person = _person_s("MARK = 1\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:  # the project has none
-        assert await k.run("MARK") == f"({person} ran first: no public functions)\n1"
+        assert await k.run("MARK") == f"({_NO_VENV}. {person} ran first: no public functions)\n1"
     person.unlink()
     _project_s(tmp_path, "TOOLS = 2\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:  # the person has none
-        assert await k.run("TOOLS") == "(.bh-02/startup.py ran first: no public functions)\n2"
+        assert await k.run("TOOLS") == f"({_NO_VENV}. .bh-02/startup.py ran first: no public functions)\n2"
     (tmp_path / ".bh-02" / "startup.py").unlink()
-    async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:  # neither: nothing to tell
-        assert await k.run("1") == "1"
+    async with _process(
+        Confined(), PythonProcessConfig(root=str(tmp_path))
+    ) as k:  # neither: the interpreter alone
+        assert await k.run("1") == f"({_NO_VENV})\n1"
 
 
 async def test_a_failing_startup_file_says_why_and_the_next_one_still_runs(tmp_path: Path) -> None:
@@ -219,7 +227,9 @@ async def test_a_failing_startup_file_says_why_and_the_next_one_still_runs(tmp_p
     project = _project_s(tmp_path, "TOOLS = 2\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("TOOLS")
-        assert first.startswith(f"({person} ran first and failed, so what it defines is missing:\n")
+        assert first.startswith(
+            f"({_NO_VENV}. {person} ran first and failed, so what it defines is missing:\n"
+        )
         assert (
             f'File "{person}", line 5, in <module>\n' in first and "RuntimeError: broken person file" in first
         )
@@ -230,14 +240,17 @@ async def test_a_failing_startup_file_says_why_and_the_next_one_still_runs(tmp_p
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("MARK")
         assert first.startswith(
-            f"({person} ran first: no public functions. .bh-02/startup.py ran next and failed, so what "
+            f"({_NO_VENV}. "
+            f"{person} ran first: no public functions. .bh-02/startup.py ran next and failed, so what "
             "it defines is missing:\n"
         )
         assert "ValueError: broken project file" in first and first.endswith(")\n1")
     _person_s(b"MARK = '\xff'\n")  # not UTF-8: the host can't read it, and says so
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         told = await k.run("1")
-        assert told.startswith(f"({person} could not be read ('utf-8' codec can't decode byte 0xff")
+        assert told.startswith(
+            f"({_NO_VENV}. {person} could not be read ('utf-8' codec can't decode byte 0xff"
+        )
         assert "so what it defines is missing. .bh-02/startup.py ran next and failed" in told
 
 
@@ -250,12 +263,14 @@ async def test_a_startup_file_that_ends_the_repl_is_named_and_passed_over_after(
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         ended = await k.run("1")
         assert ended == (
+            f"({_NO_VENV})\n"
             f"the REPL's process ended as {person} ran, before this input, so this input did not run; "
             f"a new one starts with the next, without {person} (`/restart python` runs it again)"
         )
         passed = await k.run("TOOLS")
         assert passed.startswith(
-            f"(the REPL was started again; what earlier inputs defined is gone. {person} was not run: it "
+            f"(the REPL was started again; what earlier inputs defined is gone. {_NO_VENV}. "
+            f"{person} was not run: it "
             "ended the REPL's process when it last ran, so what it defines is missing (`/restart python` "
             "runs it again). .bh-02/startup.py ran next: no public functions)\n"
         ), passed
@@ -271,7 +286,7 @@ async def test_a_startup_file_that_ends_the_repl_keeps_what_the_opening_had_to_t
     async with _process(jail, PythonProcessConfig(root=str(tmp_path))) as k:
         assert (
             await k.run("kept = MARK")
-            == f"({person} ran first: no public functions)\n(namespace: + kept (int))"
+            == f"({_NO_VENV}. {person} ran first: no public functions)\n(namespace: + kept (int))"
         )
         _person_s("import os\nos._exit(3)\n")
         await jail.trip("the host undid the jail's hold on /w/private.txt; the next one holds it again")
@@ -279,7 +294,7 @@ async def test_a_startup_file_that_ends_the_repl_keeps_what_the_opening_had_to_t
     assert ended == (
         "(the REPL was started again, because the host undid the jail's hold on /w/private.txt; the "
         "next one holds it again; what earlier inputs defined is gone. the earlier REPL's names are "
-        "gone: MARK, kept)\n"
+        f"gone: MARK, kept. {_NO_VENV})\n"
         f"the REPL's process ended as {person} ran, before this input, so this input did not run; "
         f"a new one starts with the next, without {person} (`/restart python` runs it again)"
     ), ended
@@ -301,7 +316,7 @@ async def test_a_startup_file_stopped_part_way_keeps_what_the_opening_had_to_tel
         told = await asyncio.wait_for(k.run("'kept' in globals()"), 5)
     assert told == (
         "(the REPL was started again, because the host undid the jail's hold on /w/private.txt; what "
-        "earlier inputs defined is gone. the earlier REPL's names are gone: MARK, kept. "
+        f"earlier inputs defined is gone. the earlier REPL's names are gone: MARK, kept. {_NO_VENV}. "
         f"{person} was stopped as it ran, so what it defines may be "
         "missing, and no startup file after it ran)\nFalse"
     ), told
@@ -320,7 +335,8 @@ async def test_a_startup_file_stopped_part_way_is_not_run_again_in_that_repl(tmp
         await asyncio.gather(hanging, return_exceptions=True)
         told = await asyncio.wait_for(k.run("sorted(n for n in globals() if not n.startswith('_'))"), 5)
     assert told == (
-        f"({person} was stopped as it ran, so what it defines may be missing, and no startup file after "
+        f"({_NO_VENV}. "
+        f"{person} was stopped as it ran, so what it defines may be missing, and no startup file after "
         "it ran)\n['A', 'time']"
     ), told
     person.write_text(
@@ -336,7 +352,8 @@ async def test_a_startup_file_stopped_part_way_is_not_run_again_in_that_repl(tmp
         await asyncio.gather(hanging, return_exceptions=True)
         told = await asyncio.wait_for(k.run("TOOLS"), 5)
     assert told == (
-        f"(the REPL was started again; what earlier inputs defined is gone. {person} was not run: it would "
+        f"(the REPL was started again; what earlier inputs defined is gone. {_NO_VENV}. "
+        f"{person} was not run: it would "
         "not stop at Ctrl-C when it last ran, so what it defines is missing (`/restart python` runs it "
         "again). .bh-02/startup.py ran next: no public functions)\n2"
     ), told
@@ -349,7 +366,8 @@ async def test_a_startup_file_s_names_are_what_its_code_binds_on_a_line_of_their
     _project_s(tmp_path, "WIDTH = 80\nTOOLS = 2\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("WIDTH") == (
-            f"({person} ran first: no public functions. .bh-02/startup.py ran next: no public functions)\n80"
+            f"({_NO_VENV}. "
+            f"{person} ran first: no public functions. .bh-02/startup.py ran next: no public functions)\n80"
         )
 
 
@@ -361,7 +379,8 @@ async def test_a_startup_file_saved_with_a_byte_order_mark_runs(tmp_path: Path) 
     (tmp_path / ".bh-02" / "startup.py").write_bytes(b"\xef\xbb\xbfB = 2\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("A + B") == (
-            f"({person} ran first: no public functions. .bh-02/startup.py ran next: no public functions)\n3"
+            f"({_NO_VENV}. "
+            f"{person} ran first: no public functions. .bh-02/startup.py ran next: no public functions)\n3"
         )
 
 
@@ -416,7 +435,8 @@ async def test_a_startup_file_tells_the_functions_and_classes_it_defines_and_not
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("run_tests()")
         assert first == (
-            "(.bh-02/startup.py ran first: functions run_tests(path='.', *, quiet=True), changed(), "
+            f"({_NO_VENV}. "
+            ".bh-02/startup.py ran first: functions run_tests(path='.', *, quiet=True), changed(), "
             "Suite(root), square(x), Handler(). .bh-02/startup.py findings: "
             "run_tests example, no-untyped-def; changed example, no-untyped-def; "
             "Suite D101, example, no-untyped-def; "
@@ -431,7 +451,7 @@ async def test_a_private_name_is_not_told_but_works(tmp_path: Path) -> None:
     _project_s(tmp_path, "def loud(x):\n    return x\n\n\ndef _quiet(x):\n    return -x\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("_quiet(1), loud(1)") == (
-            "(.bh-02/startup.py ran first: functions loud(x). "
+            f"({_NO_VENV}. .bh-02/startup.py ran first: functions loud(x). "
             f"{_bare('.bh-02/startup.py', 'loud', elsewhere='no-untyped-def')})\n(-1, 1)"
         )
 
@@ -441,7 +461,7 @@ async def test_a_name_only_imported_is_not_told_but_works(tmp_path: Path) -> Non
     _project_s(tmp_path, "import json\nfrom json import dumps\nfrom os.path import join\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         told = await k.run("join('a', 'b'), dumps([1]), json.loads('2')")
-    assert told == "(.bh-02/startup.py ran first: no public functions)\n('a/b', '[1]', 2)"
+    assert told == f"({_NO_VENV}. .bh-02/startup.py ran first: no public functions)\n('a/b', '[1]', 2)"
 
 
 _EXPORTS = """\
@@ -477,7 +497,7 @@ async def test_a_file_with_all_tells_exactly_the_callables_it_names_imported_one
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         told = await k.run("other(), mine(1), _exported(2)")
     assert told == (
-        "(.bh-02/startup.py ran first: functions dedent(text), mine(x), _exported(y). "
+        f"({_NO_VENV}. .bh-02/startup.py ran first: functions dedent(text), mine(x), _exported(y). "
         f"{_bare('.bh-02/startup.py', 'mine', '_exported', elsewhere=_EXPORTED_ELSEWHERE)})\n(None, 1, 2)"
     )
 
@@ -489,14 +509,14 @@ async def test_all_names_only_what_the_file_that_bound_it_made(tmp_path: Path) -
     _project_s(tmp_path, "def extra(z):\n    return z\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("1") == (
-            f"({person} ran first: functions dedent(text), mine(x), _exported(y). "
+            f"({_NO_VENV}. {person} ran first: functions dedent(text), mine(x), _exported(y). "
             f"{_bare(person, 'mine', '_exported', elsewhere=_EXPORTED_ELSEWHERE)}. "
             f".bh-02/startup.py ran next: functions extra(z). {_bare('.bh-02/startup.py', 'extra')})\n1"
         )
     _project_s(tmp_path, "def extra(z):\n    return z\n\n\ndef more():\n    pass\n\n\n__all__ = ['more']\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("1") == (
-            f"({person} ran first: functions dedent(text), mine(x), _exported(y). "
+            f"({_NO_VENV}. {person} ran first: functions dedent(text), mine(x), _exported(y). "
             f"{_bare(person, 'mine', '_exported', elsewhere=_EXPORTED_ELSEWHERE)}. "
             ".bh-02/startup.py ran next: functions more(). "
             f"{_bare('.bh-02/startup.py', 'more', elsewhere='no-untyped-def')})\n1"
@@ -511,13 +531,13 @@ async def test_all_that_is_not_a_list_or_a_tuple_names_nothing(tmp_path: Path) -
         # ruff reads no set as `__all__` and calls no name public then: `example` alone; mypy says a set
         # is not what `__all__` is, of the file and not of a function
         assert await k.run("1") == (
-            "(.bh-02/startup.py ran first: functions a(x), b(). .bh-02/startup.py findings: "
+            f"({_NO_VENV}. .bh-02/startup.py ran first: functions a(x), b(). .bh-02/startup.py findings: "
             "a example, no-untyped-def; b example, no-untyped-def; elsewhere in the file: misc)\n1"
         )
     _project_s(tmp_path, "def a(x):\n    return x\n\n\ndef b():\n    pass\n\n\n__all__ = ('b',)\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("1") == (
-            "(.bh-02/startup.py ran first: functions b(). "
+            f"({_NO_VENV}. .bh-02/startup.py ran first: functions b(). "
             f"{_bare('.bh-02/startup.py', 'b', elsewhere='no-untyped-def')})\n1"
         )
 
@@ -532,7 +552,7 @@ async def test_a_name_bound_to_what_an_earlier_file_made_is_not_told_again(tmp_p
     )
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("display(1)") == (
-            f"({person} ran first: functions show(x), fmt(x). {_bare(person, 'show', 'fmt')}. "
+            f"({_NO_VENV}. {person} ran first: functions show(x), fmt(x). {_bare(person, 'show', 'fmt')}. "
             f".bh-02/startup.py ran next: functions fmt(x, y). {_bare('.bh-02/startup.py', 'fmt')})\n'<1>'"
         )
 
@@ -592,7 +612,8 @@ def _private(x):
         first = await k.run("[bare(1), late(2), _private(3), run(4)]")
         listing, findings = first.splitlines()[0], first.splitlines()[1]
         assert listing.startswith(
-            "(.bh-02/startup.py ran first: functions run(cmd: str) -> str, Tests(), bare(x), late(x)"
+            f"({_NO_VENV}. "
+            ".bh-02/startup.py ran first: functions run(cmd: str) -> str, Tests(), bare(x), late(x)"
         )
         assert findings == "[1, 2, 3, 4]"
         assert listing.endswith(
@@ -610,7 +631,7 @@ async def test_a_finding_stops_nothing_and_hides_nothing(tmp_path: Path) -> None
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("show(run(1)), WIDTH, TOOLS")
     assert first == (
-        f"({person} ran first: functions show(x). {_bare(person, 'show')}. "
+        f"({_NO_VENV}. {person} ran first: functions show(x). {_bare(person, 'show')}. "
         ".bh-02/startup.py ran next: functions run(cmd: str) -> str, Tests())\n('<1>', 80, 2)"
     )
 
@@ -623,7 +644,7 @@ async def test_a_file_with_no_findings_and_one_that_tells_nothing_add_nothing_to
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("WIDTH")
     assert first == (
-        f"({person} ran first: no public functions. "
+        f"({_NO_VENV}. {person} ran first: no public functions. "
         ".bh-02/startup.py ran next: functions run(cmd: str) -> str, Tests())\n80"
     )
 
@@ -638,7 +659,8 @@ async def test_the_check_runs_ruff_with_bh_02s_flags_whatever_the_project_s_conf
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("1")
     assert first == (
-        f"(.bh-02/startup.py ran first: functions bare(x). {_bare('.bh-02/startup.py', 'bare')})\n1"
+        f"({_NO_VENV}. "
+        f".bh-02/startup.py ran first: functions bare(x). {_bare('.bh-02/startup.py', 'bare')})\n1"
     )
 
 
@@ -650,7 +672,7 @@ async def test_the_person_s_file_is_checked_from_the_text_the_host_hands_the_jai
     async with _process(Hiding(os.environ["XDG_CONFIG_HOME"]), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("TOOLS")
     assert first == (
-        f"({person} ran first: functions show(x). {_bare(person, 'show')}. "
+        f"({_NO_VENV}. {person} ran first: functions show(x). {_bare(person, 'show')}. "
         ".bh-02/startup.py ran next: no public functions)\n2"
     )
 
@@ -666,7 +688,8 @@ async def test_a_check_that_could_not_run_is_said_so_and_the_file_still_ran(tmp_
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("bare(5)")
     assert first == (
-        "(.bh-02/startup.py ran first: functions bare(x). .bh-02/startup.py docstrings and types could not "
+        f"({_NO_VENV}. "
+        ".bh-02/startup.py ran first: functions bare(x). .bh-02/startup.py docstrings and types could not "
         "be checked)\n5"
     )
     assert "ZeroDivisionError" not in first
@@ -679,14 +702,14 @@ async def test_a_startup_file_named_like_an_option_is_still_a_file_to_check(tmp_
     config = PythonProcessConfig(root=str(tmp_path), startup=["-odd.py"])
     async with _process(Confined(), config) as k:
         first = await k.run("bare(1)")
-    assert first == f"(-odd.py ran first: functions bare(x). {_bare('-odd.py', 'bare')})\n1"
+    assert first == f"({_NO_VENV}. -odd.py ran first: functions bare(x). {_bare('-odd.py', 'bare')})\n1"
     person = _person_s("def show(x):\n    return x\n")
     odd = person.with_name("-odd.py")
     person.rename(odd)
     config = PythonProcessConfig(root=str(tmp_path), startup=[str(odd)])
     async with _process(Hiding(os.environ["XDG_CONFIG_HOME"]), config) as k:
         first = await k.run("show(1)")
-    assert first == f"({odd} ran first: functions show(x). {_bare(odd, 'show')})\n1"
+    assert first == f"({_NO_VENV}. {odd} ran first: functions show(x). {_bare(odd, 'show')})\n1"
 
 
 async def test_a_file_that_fails_is_not_checked(tmp_path: Path) -> None:
@@ -720,7 +743,7 @@ async def test_two_files_share_600_characters_of_signatures_and_the_rest_are_tol
     ten = ", ".join(f"p{n:02}{arguments}" for n in range(1, 11))
     five = ", ".join(f"q{n:02}{arguments}" for n in range(1, 6))
     assert first == (
-        f"({person} ran first: functions {ten}. "
+        f"({_NO_VENV}. {person} ran first: functions {ten}. "
         f"{_bare(person, *(f'p{n:02}' for n in range(1, 11)))}. .bh-02/startup.py ran next: "
         f"functions {five}, q06(a, b, c, d); by name only: q07, q08. "
         f"{_bare('.bh-02/startup.py', *(f'q{n:02}' for n in range(1, 9)))})\n1"
@@ -742,7 +765,7 @@ async def test_the_first_function_that_does_not_fit_closes_the_budget_for_the_fi
         + _bare(".bh-02/startup.py", "go", "stop")
         + ")\n1"
     )
-    assert f"({person} ran first: functions p01(" in first and "p16(a" not in first
+    assert f"({_NO_VENV}. {person} ran first: functions p01(" in first and "p16(a" not in first
 
 
 async def test_a_told_function_s_signature_is_cleaned_cut_or_dots_whatever_its_defaults_repr_does(
@@ -766,7 +789,7 @@ async def test_a_told_function_s_signature_is_cleaned_cut_or_dots_whatever_its_d
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("1")
     assert first == (
-        "(.bh-02/startup.py ran first: functions colored(a=<[31mred>), "
+        f"({_NO_VENV}. .bh-02/startup.py ran first: functions colored(a=<[31mred>), "
         f"long(a={'L' * 157}…, boom(...), unreadable(...). "
         f"{_bare('.bh-02/startup.py', 'colored', 'long', 'boom', 'unreadable', elsewhere=elsewhere)})\n1"
     ), first
@@ -800,7 +823,7 @@ async def test_an_object_that_misbehaves_when_asked_is_not_told_and_does_not_fai
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         told = await k.run("1")
     assert told == (
-        "(.bh-02/startup.py ran first: functions plain(). "
+        f"({_NO_VENV}. .bh-02/startup.py ran first: functions plain(). "
         f"{_bare('.bh-02/startup.py', 'plain', elsewhere='no-untyped-def')})\n1"
     )
 
@@ -815,7 +838,9 @@ async def test_a_startup_file_that_still_uses_the_old_decorator_fails_at_start_w
     _project_s(tmp_path, "def run():\n    return 1\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("sorted(n for n in globals() if not n.startswith('_'))")
-    assert first.startswith(f"({person} ran first and failed, so what it defines is missing:\n"), first
+    assert first.startswith(
+        f"({_NO_VENV}. {person} ran first and failed, so what it defines is missing:\n"
+    ), first
     assert f'File "{person}", line 1, in <module>\n    @helper' in first
     assert "NameError: name 'helper' is not defined" in first
     assert first.endswith(
@@ -824,7 +849,7 @@ async def test_a_startup_file_that_still_uses_the_old_decorator_fails_at_start_w
     mine = _project_s(tmp_path, "@helper\ndef run():\n    return 1\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         again = await k.run("1")
-    assert again.startswith(f"({person} ran first and failed")
+    assert again.startswith(f"({_NO_VENV}. {person} ran first and failed")
     assert f'File "{mine.relative_to(tmp_path)}", line 1, in <module>\n    @helper' in again
     assert again.endswith(")\n1")
 
@@ -852,7 +877,8 @@ async def test_unconfined_neither_startup_file_runs_unasked(tmp_path: Path) -> N
     async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path))) as k:
         told = await k.run("1")
     assert told == (
-        f"({person} and .bh-02/startup.py were not run: inputs here are put to the person, so run them "
+        f"({_NO_VENV}. "
+        f"{person} and .bh-02/startup.py were not run: inputs here are put to the person, so run them "
         "as an input of your own if you want them: "
         f"exec(open({str(person)!r}).read()); exec(open('.bh-02/startup.py').read()))\n1"
     )
@@ -867,7 +893,7 @@ async def test_the_person_s_startup_file_runs_in_a_jail_that_cannot_read_it(tmp_
     async with _process(Hiding(os.environ["XDG_CONFIG_HOME"]), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run(f"open({str(person)!r})")
         assert first.startswith(
-            f"({person} ran first: functions show(x). {_bare(person, 'show')}. "
+            f"({_NO_VENV}. {person} ran first: functions show(x). {_bare(person, 'show')}. "
             ".bh-02/startup.py ran next: no public functions)\n"
         )
         assert "PermissionError: [Errno 13] the jail hides it" in first  # an input can't read it
@@ -890,19 +916,19 @@ async def test_a_person_s_file_whose_way_leads_through_the_project_is_read_only_
     person = config / "bh-02" / "startup.py"
     (dotfiles / "bh-02" / "startup.py").write_text("MARK = 1\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
-        assert await k.run("MARK") == f"({person} ran first: no public functions)\n1"
+        assert await k.run("MARK") == f"({_NO_VENV}. {person} ran first: no public functions)\n1"
     hidden = tmp_path_factory.mktemp("hidden")
     (hidden / "secret.py").write_text("SECRET = 'a stand-in, not a secret'\n")
     (dotfiles / "bh-02" / "startup.py").unlink()
     (dotfiles / "bh-02" / "startup.py").symlink_to(hidden / "secret.py")  # what a model could do
     async with _process(Hiding(str(hidden)), PythonProcessConfig(root=str(tmp_path))) as k:
         told = await k.run("'SECRET' in globals()")
-        assert told.startswith(f"({person} ran first and failed") and "PermissionError" in told
+        assert told.startswith(f"({_NO_VENV}. {person} ran first and failed") and "PermissionError" in told
         assert "stand-in" not in told and told.endswith(")\nFalse")
     (dotfiles / "bh-02" / "startup.py").unlink()
     (dotfiles / "bh-02" / "startup.py").symlink_to(_project_s(tmp_path, "TOOLS = 2\n"))
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:  # the project's own, once
-        assert await k.run("TOOLS") == f"({person} ran first: no public functions)\n2"
+        assert await k.run("TOOLS") == f"({_NO_VENV}. {person} ran first: no public functions)\n2"
 
 
 async def test_run_from_the_home_directory_the_person_s_file_is_read_in_the_jail_and_still_theirs(
@@ -918,7 +944,7 @@ async def test_run_from_the_home_directory_the_person_s_file_is_read_in_the_jail
     person.parent.mkdir(parents=True)
     person.write_text("MARK = 1\n")
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
-        assert await k.run("MARK") == f"({person} ran first: no public functions)\n1"
+        assert await k.run("MARK") == f"({_NO_VENV}. {person} ran first: no public functions)\n1"
         told = k.instructions()
         assert "go in .bh-02/startup.py, the project's startup file" in told
         assert f"own in {person}, which comes before it, and that file is theirs." in told
@@ -928,7 +954,7 @@ async def test_run_from_the_home_directory_the_person_s_file_is_read_in_the_jail
     person.symlink_to(hidden / "secret.py")  # what a model could do
     async with _process(Hiding(str(hidden)), PythonProcessConfig(root=str(tmp_path))) as k:
         told = await k.run("'SECRET' in globals()")
-        assert told.startswith(f"({person} ran first and failed") and "PermissionError" in told
+        assert told.startswith(f"({_NO_VENV}. {person} ran first and failed") and "PermissionError" in told
         assert "stand-in" not in told and told.endswith(")\nFalse")
 
 
@@ -955,14 +981,17 @@ async def test_a_person_s_file_whose_way_leads_through_any_root_an_input_writes_
             "import linecache\n'SECRET' in globals(), linecache.getlines(" + repr(str(person)) + ")"
         )
     assert told.startswith(
-        f"({person} ran first and failed (its way passes through {dotfiles}, where inputs can write, so "
+        f"({_NO_VENV}. "
+        f"{person} ran first and failed (its way passes through {dotfiles}, where inputs can write, so "
         "bh-02 left it to the jail), so what it defines is missing:\n"
     ), told
     assert "PermissionError" in told and "stand-in" not in told and told.endswith(")\n(False, [])")
     (dotfiles / "bh-02" / "startup.py").unlink()
     (dotfiles / "bh-02" / "startup.py").write_text("MARK = 1\n")
     async with _process(Writing(str(hidden), [str(dotfiles)]), PythonProcessConfig(root=str(project))) as k:
-        assert await k.run("MARK") == f"({person} ran first: no public functions)\n1"  # read in the jail
+        assert (
+            await k.run("MARK") == f"({_NO_VENV}. {person} ran first: no public functions)\n1"
+        )  # read in the jail
 
 
 async def test_a_startup_file_is_named_from_home_or_the_config_directory_on_the_host(
@@ -981,14 +1010,14 @@ async def test_a_startup_file_is_named_from_home_or_the_config_directory_on_the_
     )
     async with _process(Hiding(str(home)), config) as k:
         assert await k.run("A + B") == (
-            f"({home}/.config/bh-02/startup.py ran first: no public functions. "
+            f"({_NO_VENV}. {home}/.config/bh-02/startup.py ran first: no public functions. "
             f"{home}/extra.py ran next: no public functions)\n3"
         )
         told = k.instructions()
         assert f"functions of their own in {home}/.config/bh-02/startup.py and {home}/extra.py" in told
     one = PythonProcessConfig(root=str(tmp_path), startup="~/extra.py")  # a single string is one file
     async with _process(Confined(), one) as k:
-        assert await k.run("B") == f"({home}/extra.py ran first: no public functions)\n2"
+        assert await k.run("B") == f"({_NO_VENV}. {home}/extra.py ran first: no public functions)\n2"
 
 
 def test_the_model_is_told_only_the_project_s_startup_file_is_its_to_edit() -> None:
@@ -1186,7 +1215,7 @@ def test_the_model_is_told_its_tool_is_a_repl_of_its_own_that_persists_and_how_t
 async def test_a_program_s_own_output_reaches_an_input_only_when_captured(tmp_path: Path) -> None:
     async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path))) as k:
         assert await k.run("import subprocess; subprocess.run(['echo', 'lost']).returncode") == (
-            "(namespace: + subprocess (module))\n0"
+            f"({_NO_VENV})\n(namespace: + subprocess (module))\n0"
         )
         said = await k.run("print(subprocess.run(['echo', 'kept'], capture_output=True, text=True).stdout)")
         assert said == "kept"
@@ -2146,7 +2175,10 @@ async def test_an_input_asks_before_it_writes_a_project_file_and_a_refusal_stops
     untouched, and is told after the output too; the refused file is among what it touched."""
     gate = _Gate(("write",), {"guarded.txt": "read src/CLAUDE.md first"})
     async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path)), gate) as k:
-        assert await k.run("open('free.txt', 'w').write('a'); open('free.txt', 'a').write('b')") == "1"
+        assert (
+            await k.run("open('free.txt', 'w').write('a'); open('free.txt', 'a').write('b')")
+            == f"({_NO_VENV})\n1"
+        )
         refused = await k.call({"code": "x = 1\nopen('guarded.txt', 'w').write('no')"})
     guarded = tmp_path.resolve() / "guarded.txt"
     content = refused["content"]
@@ -2165,7 +2197,7 @@ async def test_a_refusal_the_input_caught_is_still_told_with_its_result(tmp_path
     async with _process(Unjailed(), PythonProcessConfig(root=str(tmp_path)), gate) as k:
         said = await k.run("try:\n    open('guarded.txt', 'w')\nexcept OSError:\n    pass\n'carried on'")
     guarded = tmp_path.resolve() / "guarded.txt"
-    assert said == f"'carried on'\n(bh-02 refused to let this input write {guarded}: not yet)"
+    assert said == f"({_NO_VENV})\n'carried on'\n(bh-02 refused to let this input write {guarded}: not yet)"
 
 
 async def test_only_the_kinds_of_opening_a_row_asks_about_are_asked_and_only_in_the_project(
@@ -2180,16 +2212,16 @@ async def test_only_the_kinds_of_opening_a_row_asks_about_are_asked_and_only_in_
     outside = tmp_path_factory.mktemp("outside") / "elsewhere.txt"
     reads = _Gate(("read",), {"secret.txt": "not this one"})
     async with _process(Unjailed(), PythonProcessConfig(root=str(project)), reads) as k:
-        assert await k.run("open('new.txt', 'w').write('n')") == "1"
+        assert await k.run("open('new.txt', 'w').write('n')") == f"({_NO_VENV})\n1"
         said = await k.run(f"open({str(outside)!r}, 'w').write('o'); open('secret.txt').read()")
     assert reads.asked == [("read", "secret.txt")] and "PermissionError" in said
     both = _Gate(("read", "write"), {})
     async with _process(Unjailed(), PythonProcessConfig(root=str(project)), both) as k:
-        assert await k.run("open('both.txt', 'r+').read()") == "'b'"
+        assert await k.run("open('both.txt', 'r+').read()") == f"({_NO_VENV})\n'b'"
     assert both.asked == [("read", "both.txt"), ("write", "both.txt")]
     none = _Gate((), {"new.txt": "never asked"})
     async with _process(Unjailed(), PythonProcessConfig(root=str(project)), none) as k:
-        assert await k.run("open('new.txt', 'w').write('again')") == "5"
+        assert await k.run("open('new.txt', 'w').write('again')") == f"({_NO_VENV})\n5"
     assert none.asked == []
 
 
@@ -2316,7 +2348,8 @@ async def test_a_startup_file_is_type_checked_strictly_and_the_aside_names_the_c
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("clean(1)")
     assert first == (
-        "(.bh-02/startup.py ran first: functions untyped(a, b), wrong(a: int) -> int, clean(a: int) -> int. "
+        f"({_NO_VENV}. "
+        ".bh-02/startup.py ran first: functions untyped(a, b), wrong(a: int) -> int, clean(a: int) -> int. "
         ".bh-02/startup.py findings: untyped no-untyped-def; wrong operator; "
         "elsewhere in the file: import-not-found)\n1"
     )
@@ -2335,7 +2368,7 @@ async def test_an_import_the_repl_can_not_make_is_import_not_found_to_mypy_too(t
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path))) as k:
         first = await k.run("repr(helper_bh)")
     assert first == (
-        "(.bh-02/startup.py ran first: functions clean(a: int) -> int. "
+        f"({_NO_VENV}. .bh-02/startup.py ran first: functions clean(a: int) -> int. "
         ".bh-02/startup.py findings: elsewhere in the file: import-not-found)\n'None'"
     )
 
@@ -2357,7 +2390,7 @@ async def test_a_name_the_repl_provides_is_declared_with_a_bare_annotation_and_t
     async with _process(Confined(), PythonProcessConfig(root=str(tmp_path)), tools=offering) as k:
         first = await k.run("echo('hi')")
         assert first == (
-            "(.bh-02/startup.py ran first: functions echo(text: str) -> str)\n"
+            f"({_NO_VENV}. .bh-02/startup.py ran first: functions echo(text: str) -> str)\n"
             "(bh-02's other tools, run by bh-02 when you call one: tools.echo; help(tools.NAME) "
             "says what one takes)\n'echo: hi'"
         )

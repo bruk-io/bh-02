@@ -67,10 +67,21 @@ def _needs_a_jail() -> None:
         )
 
 
+# What the first input of each start is told of its interpreter, on these projects, which have no
+# `.venv`. What it says is the python plugin's tests' to check (`test_python_venv.py`), so it is taken
+# out of what is compared here.
+_NO_VENV = "there is no .venv at the project's root, so inputs run on bh-02's own Python"
+
+
+def _without_interpreter(text: str) -> str:
+    """`text` without what each start's first input is told of its interpreter."""
+    return text.replace(f"({_NO_VENV})\n", "").replace(f"({_NO_VENV}. ", "(")
+
+
 def _shown() -> str:
     import fragile  # the module the fixture wrote, imported by the composition
 
-    return str(fragile.shown())
+    return _without_interpreter(str(fragile.shown()))
 
 
 def _asked() -> list[str]:
@@ -793,7 +804,7 @@ async def test_on_linux_the_person_s_startup_file_runs_in_a_jail_that_has_no_hom
     (project / ".bh-02" / "startup.py").write_text("TOOLS = 2\n")
     async with _python(BrigJail(BrigConfig(), _Host()), PythonProcessConfig(root=str(project))) as process:
         out = await process.run(f"import os\nprint(os.path.exists({str(person)!r}))\nshow(TOOLS)")
-    assert out.startswith(
+    assert _without_interpreter(out).startswith(
         f"({person} ran first: functions show(x). {person} findings: show D103, example, no-untyped-def. "
         ".bh-02/startup.py ran next: no public functions)\n"
     ), out
@@ -821,7 +832,7 @@ async def test_on_linux_a_startup_file_s_functions_are_listed_by_signature_from_
     )
     async with _python(BrigJail(BrigConfig(), _Host()), PythonProcessConfig(root=str(project))) as process:
         out = await process.run("show(run('ls'))")
-    assert out == (
+    assert _without_interpreter(out) == (
         f"({person} ran first: functions show(x). {person} findings: show D103, example, no-untyped-def. "
         ".bh-02/startup.py ran next: functions run(cmd, *, quiet=True). "
         ".bh-02/startup.py findings: run D103, example, no-untyped-def; "
@@ -893,7 +904,7 @@ async def test_on_linux_the_checks_run_in_the_jail_on_a_file_with_findings_and_o
             "types.stdout.count('[no-untyped-def]'))\n"
             "show(1)"
         )
-    assert out == (
+    assert _without_interpreter(out) == (
         f"({person} ran first: functions show(x: int) -> str. "
         ".bh-02/startup.py ran next: functions run(cmd), go(x: int) -> str, fine() -> None. "
         ".bh-02/startup.py findings: run D415, example, no-untyped-def; go doctest, return-value; "
@@ -980,7 +991,7 @@ async def test_a_session_run_from_home_can_t_choose_what_a_later_session_reads_a
     ]
     jail = BrigJail(BrigConfig(), _Host(trusted=trusted))
     async with _python(jail, PythonProcessConfig(root=str(home))) as process:  # session A, from home
-        said = [await process.run(code) for code in inputs]
+        said = [_without_interpreter(await process.run(code)) for code in inputs]
     assert said[0].startswith(f"({person} ran first: no public functions)\n"), said[0]
     assert [s.rsplit("\n", 1)[-1] for s in said] == ["DENIED"] * len(inputs), said
     with contextlib.suppress(FileNotFoundError):
@@ -993,7 +1004,7 @@ async def test_a_session_run_from_home_can_t_choose_what_a_later_session_reads_a
         BrigJail(BrigConfig(), _Host(trusted=trusted)), PythonProcessConfig(root=str(project))
     ) as process:
         seen = await process.run(f"import linecache\n''.join(linecache.getlines({str(person)!r})), MARK")
-    assert seen == (
+    assert _without_interpreter(seen) == (
         f"({person} ran first: no public functions)\n(namespace: + linecache (module))\n('MARK = 1\\n', 1)"
     ), seen
     assert "STAND-IN" not in seen
@@ -1591,7 +1602,7 @@ async def test_a_resumed_conversation_is_told_its_asides_once_and_clear_tells_th
     fragile.script("go", "/clear", "go")
     _answers(*[True] * 6)
     await asyncio.wait_for(run([*layers(), resumed]), 30)
-    again, afresh = fragile.SHOWN
+    again, afresh = map(_without_interpreter, fragile.SHOWN)
     assert again.startswith(told) and again.endswith("\n[2] 6\n[3] 0\n"), again  # resumed: none again
     assert afresh.startswith(told) and afresh.endswith("\n[2] 6\n[3] 0\n"), afresh  # /clear: told afresh
     assert (
@@ -1645,4 +1656,6 @@ async def test_a_resumed_session_reads_what_its_inputs_were_told_from_the_asides
     assert first["asides"] == [f"{guide}\n\nUse the session.\n\n(Never by script.)\n\n{rule}", other]
     assert resumed["asides"] == [trimmed, other]
     for entry in (first, resumed):
-        assert entry["content"] == "\n\n".join(["6", *entry["asides"]])  # what the model reads, as before
+        assert _without_interpreter(entry["content"]) == "\n\n".join(
+            ["6", *entry["asides"]]
+        )  # what the model reads, as before

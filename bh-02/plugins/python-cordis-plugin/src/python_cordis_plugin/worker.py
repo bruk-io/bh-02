@@ -55,6 +55,7 @@ import traceback
 from collections.abc import Callable, Mapping, Sequence
 from itertools import islice
 from sys import _getframe, addaudithook, modules
+from sys import path as import_path
 from types import BuiltinFunctionType, FrameType, FunctionType, MethodType, ModuleType
 from typing import Any
 
@@ -746,7 +747,10 @@ def _importing(bootstrap: dict[str, Any], external: dict[str, Any]) -> bool:
 
 def main(argv: Sequence[str]) -> None:
     """Listen on the socket at `argv[0]`, wait for the host to say hello (for `argv[1]`
-    seconds at most, `_HELLO_S` by default, and only while the parent lives), then serve inputs."""
+    seconds at most, `_HELLO_S` by default, and only while the parent lives), then serve inputs.
+    A hello with a `root` (the host sends one when this is the project's `.venv`'s interpreter)
+    has it appended to the import path: after the standard library and the installed packages,
+    so a file of the project's shadows neither."""
     root = os.getcwd()  # the project's (a jail starts the worker there), taken before an input can move
     parent = os.getppid()
     deadline = time.monotonic() + (float(argv[1]) if len(argv) > 1 else _HELLO_S)
@@ -766,9 +770,11 @@ def main(argv: Sequence[str]) -> None:
             os._exit(0)
         conn.settimeout(None)
         file = conn.makefile("r", encoding="utf-8")
-        if file.readline().strip():
+        if hello := file.readline().strip():
             break
         conn.close()  # a readiness probe: connected, said nothing, left
+    if project := json.loads(hello).get("root"):
+        import_path.append(str(project))
     repl = _Repl(_Channel(conn, file), root)
     addaudithook(_hook(repl.heard))
 
