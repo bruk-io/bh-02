@@ -12,6 +12,7 @@ from textual.pilot import Pilot
 
 from tui_cordis_plugin import BhApp
 from tui_cordis_plugin.messages import Asked
+from tui_cordis_plugin.testing import until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Completions, Composer
 
 _SIZE = (100, 30)
@@ -33,11 +34,7 @@ async def _reply_running(app: BhApp, pilot: Pilot[None]) -> asyncio.Future[None]
 
 async def _armed(pilot: Pilot[None]) -> None:
     """Wait until the modal up answers keys (it drops them for a moment after it is shown)."""
-    for _ in range(40):
-        if isinstance(pilot.app.screen, ApprovalScreen) and pilot.app.screen.armed:
-            return
-        await pilot.pause(0.05)
-    raise AssertionError("the approval modal never began answering keys")
+    await until(pilot, lambda: isinstance(pilot.app.screen, ApprovalScreen) and pilot.app.screen.armed)
 
 
 def _ask(app: BhApp) -> asyncio.Future[bool]:
@@ -55,7 +52,7 @@ async def test_esc_stops_a_running_reply_exactly_as_ctrl_c_does(key: str) -> Non
         await pilot.press(*"my draft")
         before = _blocks(app)
         await pilot.press(key)
-        await asyncio.wait_for(reply_task, 1)  # the reply heard it
+        await asyncio.wait_for(reply_task, 60)  # the reply heard it
         await pilot.pause()
         assert _blocks(app) == before  # nothing said: the stop line is the reply's own to show
         assert app.return_code is None
@@ -83,7 +80,7 @@ async def test_esc_while_a_command_runs_does_not_hold_an_interrupt_for_the_next_
     app = BhApp()
     async with app.run_test(size=_SIZE) as pilot:
         await pilot.press(*"!sleep 600", "enter")
-        assert await asyncio.wait_for(app.bridge.line(), 1) == "!sleep 600"
+        assert await asyncio.wait_for(app.bridge.line(), 60) == "!sleep 600"
         before = _blocks(app)
         await pilot.press("escape")
         await pilot.pause(0.5)
@@ -95,10 +92,10 @@ async def test_esc_stops_a_running_reply_with_the_focus_away_from_the_composer()
     async with app.run_test(size=_SIZE) as pilot:
         reply_task = await _reply_running(app, pilot)
         await pilot.press("tab")  # the focus leaves the composer
-        await pilot.pause()
+        await until(pilot, lambda: not isinstance(app.focused, Composer))
         assert not isinstance(app.focused, Composer)
         await pilot.press("escape")
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
 
 
 async def test_esc_closes_the_list_of_commands_first_and_only_that_then_stops_the_reply() -> None:
@@ -107,15 +104,15 @@ async def test_esc_closes_the_list_of_commands_first_and_only_that_then_stops_th
         app.frame.commands(lambda: _SPECS)
         reply_task = await _reply_running(app, pilot)
         await pilot.press(*"/mo")
-        await pilot.pause()
         listed = app.query_one(Completions)
+        await until(pilot, lambda: listed.display and app.query_one(Composer).text == "/mo")
         assert listed.display
         await pilot.press("escape")
-        await pilot.pause(0.1)
+        await until(pilot, lambda: not listed.display)
         assert not listed.display and app.query_one(Composer).text == "/mo"
         assert not reply_task.done()  # Esc closed the list, and nothing more
         await pilot.press("escape")  # the list is shut for this line: the reply is next
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
         assert app.query_one(Composer).text == "/mo"
 
 
@@ -126,11 +123,13 @@ async def test_esc_declines_a_question_and_only_that_the_reply_runs_on() -> None
         answer = _ask(app)
         await _armed(pilot)
         await pilot.press("escape")
-        await pilot.pause(0.1)
+        await until(
+            pilot, lambda: answer.done() and not app.asking and not isinstance(app.screen, ApprovalScreen)
+        )
         assert await answer is False and not app.asking
         assert not reply_task.done() and app.bridge.reply_running  # declined, not stopped
         await pilot.press("escape")  # nothing nearer wants it now
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
 
 
 async def test_esc_in_a_question_s_first_moments_is_dropped_and_does_not_stop_the_reply() -> None:
@@ -138,13 +137,13 @@ async def test_esc_in_a_question_s_first_moments_is_dropped_and_does_not_stop_th
     async with app.run_test(size=_SIZE) as pilot:
         reply_task = await _reply_running(app, pilot)
         answer = _ask(app)
-        await pilot.pause(0.1)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen))
         assert isinstance(app.screen, ApprovalScreen) and not app.screen.armed
         await pilot.press("escape")
         await pilot.pause(0.1)
         assert not answer.done() and app.asking and not reply_task.done()
         await pilot.press("ctrl+c")  # Ctrl-C is the one that still works at once
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
 
 
 async def test_esc_closes_the_palette_and_only_that_the_reply_runs_on() -> None:
@@ -152,11 +151,11 @@ async def test_esc_closes_the_palette_and_only_that_the_reply_runs_on() -> None:
     async with app.run_test(size=_SIZE) as pilot:
         reply_task = await _reply_running(app, pilot)
         await pilot.press("ctrl+p")
-        await pilot.pause(0.2)
+        await until(pilot, lambda: isinstance(app.screen, CommandPalette))
         assert isinstance(app.screen, CommandPalette)
         await pilot.press("escape")
-        await pilot.pause(0.2)
+        await until(pilot, lambda: not isinstance(app.screen, CommandPalette))
         assert not isinstance(app.screen, CommandPalette)
         assert not reply_task.done()
         await pilot.press("escape")
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)

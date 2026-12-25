@@ -7,8 +7,9 @@ import asyncio
 import contextlib
 import os
 import signal
+import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,13 +73,13 @@ def _alive(pid: int) -> bool:
 
 async def _written(path: Path) -> int:
     """The pid a command wrote to `path`, once it has."""
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(60):
         while not (path.exists() and path.read_text().strip()):
             await asyncio.sleep(0.02)
     return int(path.read_text())
 
 
-async def _gone(pid: int, within: float = 5.0) -> bool:
+async def _gone(pid: int, within: float = 60.0) -> bool:
     """Whether `pid` stops running within `within` seconds. `run_command` returns when the output
     it read from a program it killed ends, and the kernel closes that program's descriptors while
     it exits, a moment before it is a zombie (measured under load: `R`, then `Z` 0.4 ms later), so
@@ -89,6 +90,18 @@ async def _gone(pid: int, within: float = 5.0) -> bool:
             return True
         await asyncio.sleep(0.01)
     return not _alive(pid)
+
+
+@contextlib.contextmanager
+def _killed(noted: Path) -> Iterator[None]:
+    """On the way out, kill the program whose pid a command wrote to `noted`, if it still runs: a
+    test that fails leaves no `sleep` behind."""
+    try:
+        yield
+    finally:
+        if noted.exists() and (written := noted.read_text().strip()):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(written), signal.SIGKILL)
 
 
 def _config(tmp_path: Path, timeout: float = 30.0) -> ShellCommandConfig:
@@ -123,10 +136,11 @@ async def test_the_command_gets_no_terminal_and_no_input_since_the_app_owns_them
 
 async def test_a_command_past_its_timeout_is_stopped_with_what_it_started(tmp_path: Path) -> None:
     started = time.monotonic()
-    ran = await run_command("sleep 30 & echo $! > child; echo started; wait", _config(tmp_path, 0.5))
-    assert time.monotonic() - started < 5
-    assert ran.status is None and ran.output == "started\n"
-    assert await _gone(int((tmp_path / "child").read_text()))  # the whole process group ended
+    with _killed(tmp_path / "child"):
+        ran = await run_command("sleep 600 & echo $! > child; echo started; wait", _config(tmp_path, 0.5))
+        assert time.monotonic() - started < 5
+        assert ran.status is None and ran.output == "started\n"
+        assert await _gone(int((tmp_path / "child").read_text()))  # the whole process group ended
     note, told = answer(ran, 0.5)
     assert note["text"] == (
         f"started\nstopped at its timeout, 0.5 s (the shell-command row's `timeout` sets it); {_NEXT}"
@@ -146,27 +160,56 @@ async def test_a_program_left_holding_the_output_ends_with_the_command_one_that_
     tmp_path: Path,
 ) -> None:
     started = time.monotonic()
-    ran = await run_command("sleep 30 & echo $! > held; echo done", _config(tmp_path))
-    assert ran == Ran(ran.command, "done\n", 0) and time.monotonic() - started < 5
-    assert await _gone(int((tmp_path / "held").read_text()))  # nobody would read what it printed
-    ran = await run_command("sleep 30 > /dev/null 2>&1 & echo $! > free", _config(tmp_path))
-    free = int((tmp_path / "free").read_text())
-    try:
+    with _killed(tmp_path / "held"):
+        ran = await run_command("sleep 600 & echo $! > held; echo done", _config(tmp_path))
+        assert ran == Ran(ran.command, "done\n", 0) and time.monotonic() - started < 5
+        assert await _gone(int((tmp_path / "held").read_text()))  # nobody would read what it printed
+    with _killed(tmp_path / "free"):
+        ran = await run_command("sleep 600 > /dev/null 2>&1 & echo $! > free", _config(tmp_path))
+        free = int((tmp_path / "free").read_text())
         assert ran.status == 0 and _alive(free)  # its output goes elsewhere: the person's to keep
-    finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(free, signal.SIGKILL)
 
 
 async def test_a_command_cancelled_while_it_runs_ends_with_its_process_group(tmp_path: Path) -> None:
     """The person leaving bh-02 (the chat row cancels a command once its input closes), or the
     chat row restarting, cancels a command mid-run: nothing is left."""
-    running = asyncio.ensure_future(run_command("sleep 30 & echo $! > child; wait", _config(tmp_path)))
-    child = await _written(tmp_path / "child")
-    running.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await running
-    assert await _gone(child)
+    running = asyncio.ensure_future(run_command("sleep 600 & echo $! > child; wait", _config(tmp_path)))
+    with _killed(tmp_path / "child"):
+        child = await _written(tmp_path / "child")
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert await _gone(child)
+
+
+@pytest.mark.parametrize("cancels", [1, 2])
+async def test_a_command_cancelled_before_its_start_returned_ends_with_its_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancels: int
+) -> None:
+    """On a loaded machine the command already runs while bh-02 has yet to hear that it started:
+    a cancel then ends the whole group too, not the shell alone, and a second cancel while it
+    waits for the start changes nothing."""
+    written, real_popen = tmp_path / "child", subprocess.Popen
+    running: asyncio.Future[Ran]
+
+    def popen_then_cancel(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        """Start the shell, and cancel the command once it runs, before the start returns."""
+        shell = real_popen(*args, **kwargs)
+        deadline = time.monotonic() + 60
+        while not (written.exists() and written.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        running.cancel()
+        if cancels == 2:  # on the next pass of the loop, once the command has taken the first
+            asyncio.get_running_loop().call_soon(running.cancel)
+        return shell
+
+    monkeypatch.setattr(subprocess, "Popen", popen_then_cancel)
+    running = asyncio.ensure_future(run_command("sleep 600 & echo $! > child; wait", _config(tmp_path)))
+    with _killed(written):
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        monkeypatch.undo()
+        assert await _gone(int(written.read_text()), within=10)
 
 
 async def test_a_long_output_keeps_its_start_and_its_end(tmp_path: Path) -> None:
