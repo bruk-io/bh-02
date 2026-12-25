@@ -7,14 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from cordis import Context, Inverse, Key, Runtime, component
+from cordis import Context, FiberState, Inverse, Key, Runtime, component
 from cordis_helpers import (
     Composition,
+    Job,
     LifecycleEvent,
     Row,
     Watched,
     lost,
     mounted,
+    perform,
     providing,
     unsatisfiable,
     while_up,
@@ -303,3 +305,90 @@ def test_unsatisfiable_follows_what_an_unsatisfiable_row_would_have_provided() -
         "a": ["net"],
         "b": ["db"],
     }
+
+
+@component(inject=(NET,), provide=(CACHE,))
+def wants_net_offers_cache(ctx: Context, config: None) -> None:
+    ctx.set(CACHE, "from the cycle")
+
+
+@component(inject=(CACHE,), provide=(NET,))
+def wants_cache_offers_net(ctx: Context, config: None) -> None:
+    ctx.set(NET, "from the cycle")
+
+
+async def test_unsatisfiable_names_the_rows_of_a_dependency_cycle() -> None:
+    """Two rows that each wait on the other never start (paper 6.5): each is named with what it
+    lacks, as a row is that nothing provides for. Something outside the cycle providing one of
+    its keys breaks it."""
+    rows = {"a": wants_net_offers_cache, "b": wants_cache_offers_net}
+    rt = Runtime()
+    up = [mounted(rt.root, made) for made in rows.values()]
+    await rt.settle()
+    assert [row.state for row in up] == [FiberState.INACTIVE, FiberState.INACTIVE]
+    assert unsatisfiable(rows) == {"a": ["net"], "b": ["cache"]}
+    assert unsatisfiable(rows, provided=(NET,)) == {}
+    await rt.shutdown()
+
+
+def test_a_row_that_waits_on_its_own_provision_is_unsatisfiable() -> None:
+    @component(inject=(DB,), provide=(DB,))
+    def selfish(ctx: Context, config: None) -> None:
+        pass
+
+    assert unsatisfiable({"a": selfish}) == {"a": ["db"]}
+
+
+JOBS: Key[asyncio.Queue[Job]] = Key("jobs")
+
+
+@component(inject=(SEEN, DB), provide=(JOBS,))
+def queueing(ctx: Context, config: object) -> Iterator[Inverse]:
+    """A row with a queue of its own work, as bh-02's `jobs` row has."""
+    jobs: asyncio.Queue[Job] = asyncio.Queue()
+    ctx[SEEN].append("queueing up")
+    yield while_up(perform(jobs, lambda why: None), lost(ctx))
+    ctx.set(JOBS, jobs)
+
+
+@pytest.mark.parametrize("row", ["jobs", "db"])
+async def test_a_restart_that_takes_down_the_work_that_asked_for_it_runs_to_its_end(
+    tmp_path: Path, row: str
+) -> None:
+    """A restart queued in a row's own work may name that row, or one it depends on: unloading
+    it cancels the work the restart was called from, and the rows still come back."""
+    layer = _layer(tmp_path / "a.toml", db=_use("store"), jobs=_use("queueing"))
+    rt = Runtime()
+    seen = _noting(rt)
+    composition = Composition(rt, [layer])
+    await _up(rt, composition)
+    seen.clear()
+    jobs = rt.root.get(JOBS)
+    assert jobs is not None
+    jobs.put_nowait(lambda: composition.restart(row))
+    async with asyncio.timeout(5):
+        await asyncio.sleep(0.05)
+        await composition.settle()
+    assert composition.status() == {"db": "active", "jobs": "active"}
+    assert "queueing up" in seen
+    assert rt.root.get(JOBS) is not jobs
+    await rt.shutdown()
+
+
+async def test_a_closed_composition_mounts_nothing_more_for_a_restart_in_flight(tmp_path: Path) -> None:
+    """A host that is leaving closes the composition before it shuts the runtime down: a restart
+    still taking rows down stops there, rather than put them back into a program that is over."""
+    layer = _layer(tmp_path / "a.toml", db=_use("quick"), cache=_use("slow"), both=_use("both"))
+    rt = Runtime()
+    seen = _noting(rt)
+    composition = Composition(rt, [layer])
+    await _up(rt, composition)
+    seen.clear()
+    restart = asyncio.create_task(composition.restart("db", "cache"))
+    await asyncio.sleep(0.02)  # under way: the slow row is still on its way down
+    await composition.close()
+    await rt.shutdown()
+    await asyncio.wait((restart,))
+    assert [said for said in seen if said.endswith(" up")] == [], seen
+    with pytest.raises(RuntimeError, match="closed"):
+        await composition.restart("db")

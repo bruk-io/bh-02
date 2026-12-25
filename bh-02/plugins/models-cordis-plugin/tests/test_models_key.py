@@ -5,13 +5,17 @@ its command to the Claude Code CLI, and a layer's `extra` that may not name a `k
 small shell line printing a stand-in: no real key is ever read.
 """
 
+import asyncio
 import json
-from collections.abc import Mapping, Sequence
+import os
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from cordis import Context, Inverse, Runtime, component
+from cordis_helpers import mounted, while_up
 from models_cordis_plugin import (
     Catalog,
     ModelConfig,
@@ -58,6 +62,58 @@ async def test_a_command_that_gives_no_key_names_itself_never_what_it_printed(
 async def test_a_command_that_runs_past_its_deadline_is_ended_and_said() -> None:
     with pytest.raises(ModelsError, match=r"printed no key within 0\.2 s"):
         await command_key("work", "sleep 5", deadline=0.2)
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def _gone(pid: int) -> None:
+    """Wait for process `pid` to end: killed, it is there until something reaps it."""
+    async with asyncio.timeout(5):
+        while _running(pid):
+            await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $$ > {pid}; exec sleep 30",  # the shell became the program that waits
+        "sleep 30 & echo $! > {pid}; wait",  # the shell waits on a program it started
+        "sh -c 'echo $$ > {pid}; exec sleep 30' | cat",  # a pipeline: two programs, neither the shell
+    ],
+)
+async def test_a_row_that_leaves_ends_the_key_command_it_was_waiting_on(tmp_path: Path, command: str) -> None:
+    """A stopped reply, and a row leaving, cancel the wait for a key: the command, and what it
+    started, end with it, since nothing else holds them."""
+    noted = tmp_path / "pid"
+
+    @component()
+    def asking(ctx: Context, config: None) -> Iterator[Inverse]:
+        yield while_up(command_key("work", command.format(pid=noted)), lambda error: None)
+
+    rt = Runtime()
+    row = mounted(rt.root, asking)
+    await rt.settle()
+    async with asyncio.timeout(10):
+        while not (noted.exists() and noted.read_text().strip()):
+            await asyncio.sleep(0.02)
+    pid = int(noted.read_text())
+    assert _running(pid)
+    row.retire()
+    await rt.settle()
+    await _gone(pid)
+    await rt.shutdown()
+
+
+async def test_a_deadline_is_kept_when_the_command_left_a_program_holding_its_output() -> None:
+    async with asyncio.timeout(4):
+        with pytest.raises(ModelsError, match=r"printed no key within 0\.5 s"):
+            await command_key("work", "sleep 5 & echo sk", deadline=0.5)
 
 
 def _named(base_url: str, command: str, ttl_ms: int | None = None) -> Named:

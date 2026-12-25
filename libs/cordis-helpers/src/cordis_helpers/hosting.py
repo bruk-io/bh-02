@@ -95,17 +95,18 @@ def explain(rid: str, fiber: FiberLike, work_error: BaseException | None = None)
 def unsatisfiable(
     rows: Mapping[str, Component[Any]], provided: Iterable[Key[Any, Any]] = ()
 ) -> dict[str, list[str]]:
-    """Each row that nothing here can provide for, with the names of the keys it lacks.
-    `provided` are the keys the host publishes itself."""
-    given = frozenset(provided)
-    out: set[str] = set()
-    while True:
-        offered = given | {k for rid, made in rows.items() if rid not in out for k in made.provide}
-        more = {rid for rid, made in rows.items() if rid not in out and not set(made.inject) <= offered}
-        if not more:
-            break
-        out |= more
-    return {rid: sorted(k.name for k in rows[rid].inject if k not in offered) for rid in sorted(out)}
+    """Each row that can never start for want of a key, with the names of the keys it lacks.
+    `provided` are the keys the host publishes itself.
+
+    Read off the declarations alone (paper 6.5), built up from `provided`: a row starts once
+    every key it injects is offered, and then offers what it provides. So the rows of a
+    dependency cycle are all named, each waiting on a key only another of them would provide."""
+    offered = set(provided)
+    waiting = dict(rows)
+    while ready := [rid for rid, made in waiting.items() if set(made.inject) <= offered]:
+        for rid in ready:
+            offered.update(waiting.pop(rid).provide)
+    return {rid: sorted(k.name for k in waiting[rid].inject if k not in offered) for rid in sorted(waiting)}
 
 
 def _modified(path: Path) -> int | None:
@@ -147,6 +148,8 @@ class Composition:
         self._applied: tuple[Entry, ...] = ()
         self._seen: tuple[int | None, ...] = ()
         self._changing = asyncio.Lock()
+        self._restarts: set[asyncio.Task[None]] = set()  # in flight, each its own task (`restart`)
+        self._closed = False
         if isinstance(runtime, Watched):
             runtime.name_by(self.row_of)
 
@@ -233,9 +236,38 @@ class Composition:
         and never sees one of them afresh beside another not yet gone. A disabled row stays as
         it is.
 
+        Cancelling the caller does not stop it: taking the rows down can end the caller (a row's
+        queue of its own work restarting that row, or one it depends on), and a restart stopped
+        there would leave them retired. `close` does.
+
         Raises:
             LookupError: a name is no row that is mounted.
+            RuntimeError: the composition is closed.
         """
+        if self._closed:
+            raise RuntimeError(
+                f"the composition is closed, as a program is that is leaving, so {', '.join(rids)} "
+                "was not restarted"
+            )
+        # eager, so the lock is taken (when it is free) before this returns control: `settle`
+        restarting = asyncio.get_running_loop().create_task(self._restart(rids), eager_start=True)
+        self._restarts.add(restarting)
+        restarting.add_done_callback(self._restarts.discard)
+        await asyncio.shield(restarting)
+
+    async def close(self) -> None:
+        """Stop the restarts still in flight and start no more: what a host does before it shuts
+        the runtime down, since a restart left running would mount its rows afresh into a program
+        that is leaving."""
+        self._closed = True
+        restarting = tuple(self._restarts)
+        for restart in restarting:
+            restart.cancel()
+        if restarting:
+            await asyncio.wait(restarting)
+
+    async def _restart(self, rids: tuple[str, ...]) -> None:
+        """`restart`, in its own task."""
         async with self._changing:
             entries, leaving = [], []
             disabled = {entry.id for entry in self._applied if entry.disabled}

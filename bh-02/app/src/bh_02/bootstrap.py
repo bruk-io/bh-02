@@ -505,7 +505,7 @@ async def booted(
             runtime.lifecycle.add(listener)
         try:
             for rid, missing in composition.unsatisfiable((LOADER, LIFECYCLE)).items():
-                say(f"{rid} needs {', '.join(missing)}; no row provides it")
+                say(f"{rid} needs {', '.join(missing)}; no row that can start provides it")
             await composition.reload()
         except (CordisError, OSError, ValueError) as error:
             raise NotStarted(f"could not start:\n{error}") from error
@@ -522,6 +522,7 @@ async def booted(
         # task began leaves its parent waiting on it for ever (TASK-0202).
         if watching is not None:
             await watching()
+        await composition.close()  # a restart still in flight mounts nothing into what is leaving
         await runtime.shutdown()
 
 

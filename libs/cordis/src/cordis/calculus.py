@@ -1027,15 +1027,26 @@ def precedence(components: Iterable[Component[Any]], /) -> frozendict[str, froze
     component has no uid before it is instantiated, so the graph is over names. `graph[n]` is
     `{m : n ≺ m}`, the components `n` may provide a key to.
 
+    Definition 72's names are unique and a component's is not (it defaults to its function's),
+    so each component of `components` is a vertex of its own: one whose name an earlier one has
+    is keyed `name#2`, `name#3`, and so on. Sharing a vertex would drop one's edges, or make a
+    cycle of two chains.
+
     Self-edges are kept: `n ≺ n` "hold[s] of a component that declares a key it provides itself"
     (paper lines 2532-2533), and it is a cycle like any other — which is the whole content of
     acyclicity being an assumption rather than a consequence.
     """
-    rows = tuple(components)
+    rows: dict[str, Component[Any]] = {}
+    for component in components:
+        label, seen = component.name, 1
+        while label in rows:
+            seen += 1
+            label = f"{component.name}#{seen}"
+        rows[label] = component
     return frozendict(
         {
-            one.name: frozenset(other.name for other in rows if one.provide & frozenset(other.inject))
-            for one in rows
+            label: frozenset(after for after, other in rows.items() if one.provide & frozenset(other.inject))
+            for label, one in rows.items()
         }
     )
 

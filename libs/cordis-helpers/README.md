@@ -49,8 +49,11 @@ nothing else; this package is patterns built on them, with no domain in them.
   reading it. `lost(ctx)` is what a row passes `while_up` as `failed`.
 - **`Composition(runtime, layers, overrides)`**: layer files reconciled through
   `cordis.loader`, with what a program that runs from them needs: `entries`, `rows`, `status`,
-  `explain`, `restart`, `reload`, `settle`, `watch` and `unsatisfiable`. Rows restarted together
-  are all down, with every row they used, before any comes back. `settle` waits for a
+  `explain`, `restart`, `reload`, `settle`, `watch`, `close` and `unsatisfiable`. Rows restarted together
+  are all down, with every row they used, before any comes back. A restart begun runs to its
+  end even if its caller is cancelled, since taking the rows down can end the caller (a
+  `perform` queue restarting its own row); `close` stops one in flight, and a host calls it
+  before `Runtime.shutdown`. `settle` waits for a
   change still being issued and then for the rows: `Runtime.settle` alone can return between a
   restart taking a row down and putting it back. It is the value a host publishes
   as its `loader`. A `use` that names no component is a row that fails (`unresolved: ...`), not

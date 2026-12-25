@@ -1811,6 +1811,116 @@ async def test_the_row_starts_the_worker_registers_python_and_leaving_stops_it()
     await rt.shutdown()
 
 
+class _Counted(Unjailed):
+    """The unjailed mechanism, keeping every worker it started; `held` keeps the next start from
+    returning until it is set."""
+
+    def __init__(self) -> None:
+        self.started: list[Any] = []
+        self.held: asyncio.Event | None = None
+        self.starting = asyncio.Event()
+
+    async def start(self, argv_for: Callable[[str], Sequence[str]], *, cwd: str) -> Any:
+        started = await super().start(argv_for, cwd=cwd)
+        self.started.append(started)
+        if (held := self.held) is not None:
+            self.starting.set()
+            await held.wait()
+        return started
+
+
+async def _row_up(runner: Runner) -> tuple[Runtime, Fiber, _Brokers]:
+    """The python row, up over `runner` and what else it needs."""
+    brokers, carrying = _Brokers(), _Carrying()
+
+    @component(provide=(RUNNER, APPROVAL, TOOLS, SYSTEM, ACCESS, CARRIED))
+    def around(ctx: Context, config: None) -> None:
+        ctx.set(CARRIED, carrying)
+        ctx.set(RUNNER, runner)
+        ctx.set(APPROVAL, Approval(runner))
+        ctx.set(TOOLS, brokers)
+        ctx.set(SYSTEM, brokers)
+        ctx.set(ACCESS, brokers)
+
+    rt = Runtime()
+    rt.root.use(around)
+    row = rt.root.use(tool)
+    assert isinstance(row, Fiber)
+    await rt.settle()
+    return rt, row, brokers
+
+
+async def _stopped(started: Sequence[Any]) -> None:
+    """Every worker in `started` has ended."""
+    async with asyncio.timeout(5):
+        for one in started:
+            await one.stopped()
+
+
+async def test_a_call_held_past_its_row_s_leaving_starts_no_worker() -> None:
+    """The loop takes the tool before the person is asked, so a call can reach a python row's
+    process after the row left (a restart, a layer edit): it runs nothing and starts nothing,
+    since no inverse is left that would stop what it started."""
+    mechanism = _Counted()
+    rt, row, brokers = await _row_up(Runner(mechanism))
+    run = brokers.tools["python"][1]  # held, as a pending approval holds it
+    row.retire()
+    await row
+    await rt.settle()
+    answered = await run({"code": "1 + 1"})
+    assert "this input did not run" in answered["content"], answered
+    assert len(mechanism.started) == 1
+    await _stopped(mechanism.started)
+    await rt.shutdown()
+
+
+async def test_a_row_that_leaves_while_a_worker_is_starting_stops_that_one_too() -> None:
+    mechanism = _Counted()
+    runner = Runner(mechanism)
+    rt, row, brokers = await _row_up(runner)
+    run = brokers.tools["python"][1]
+    await runner.release()  # so that the next input starts a worker
+    mechanism.held = asyncio.Event()
+    calling = asyncio.ensure_future(run({"code": "1 + 1"}))
+    await mechanism.starting.wait()
+    row.retire()
+    await asyncio.sleep(0.05)  # the row's leaving reaches its process's stop
+    mechanism.held.set()
+    async with asyncio.timeout(10):
+        await row
+        await rt.settle()
+        answered = await calling
+    assert "this input did not run" in answered["content"], answered
+    assert len(mechanism.started) == 2
+    await _stopped(mechanism.started)
+    await rt.shutdown()
+
+
+async def test_a_worker_the_row_could_not_connect_to_is_stopped() -> None:
+    """A setup that raises has yielded no inverse for the worker it started, so the process stops
+    it itself."""
+    mechanism = _Counted()
+
+    class Unconnected(_Counted):
+        async def start(self, argv_for: Callable[[str], Sequence[str]], *, cwd: str) -> Any:
+            started = await mechanism.start(argv_for, cwd=cwd)
+
+            class Broken:
+                @property
+                def connection(self) -> socket.socket:
+                    raise OSError("no way in")
+
+                async def stop(self) -> None:
+                    await started.stop()
+
+            return Broken()
+
+    rt, row, _ = await _row_up(Runner(Unconnected()))
+    assert "no way in" in str(row.outcome)
+    await _stopped(mechanism.started)
+    await rt.shutdown()
+
+
 async def test_a_worker_whose_host_goes_away_ends_even_mid_input() -> None:
     """If bh-02 dies while an input spins, the worker must not outlive it."""
     short = tempfile.mkdtemp(prefix="bh-t-", dir="/tmp")  # a socket path must fit in ~100 bytes

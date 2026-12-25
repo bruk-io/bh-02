@@ -445,6 +445,23 @@ def shown(tool: Tool, name: str, input: Json) -> dict[str, Any]:
     return title | {"lines": lines, "language": "json"}
 
 
+def _question(tool: Tool, name: str, input: Json) -> dict[str, Any]:
+    """A call as it is put to `approval`."""
+    return {"name": name, "input": input, "runs": tool.runs, **shown(tool, name, input)}
+
+
+def _asked_about(tool: Tool, now: Tool, name: str, input: Json) -> Tool | str:
+    """The tool to run a call through after the person's yes: `now`, what its name has now, since
+    the row that registered `tool`, the one they were asked about, may have left while they were.
+    One they would have been asked about otherwise is not run on that yes: what is said instead."""
+    if now is tool or _question(now, name, input) == _question(tool, name, input):
+        return now
+    return (
+        f"error: the {name} tool changed while this call was waiting for the person's yes, so it did "
+        "not run; make the call again, and it is put to them as the tool is now"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Ran:
     """One call run through its tool (`called`): `content`, what the model reads; `touched`, the
@@ -503,7 +520,10 @@ class LoopModel:
     removed. Each request offers the list the model's `tool_changes` asks for: the one the
     conversation began with (`fixed`, the default) or the one as it reads now (`listed`). A call
     runs through the tool its name has now, waiting `wait` seconds for one that is restarting; a
-    name it was not offered, or one removed since, answers with an error (`refusal`).
+    name it was not offered, or one removed since, answers with an error (`refusal`). The name is
+    looked up again after the person's yes, since a tool's row may leave while they are asked: one
+    registered since runs the call only if they would have been asked about it in the same words
+    (`_asked_about`).
 
     A reply the person stops (the reply closed, or its task cancelled) while a step streams
     still leaves the transcript whole: what the step said so far, then `STOPPED`, as the
@@ -695,6 +715,13 @@ class LoopModel:
             )
         return malformed(tool.spec, call["input"]) or tool
 
+    async def _after_yes(self, tool: Tool, call: Json, offered: Sequence[str]) -> Tool | str:
+        """`_callable` again, once `tool`'s call has its yes (`_asked_about`)."""
+        now = await self._callable(call, offered)
+        if isinstance(now, str):
+            return now
+        return _asked_about(tool, now, str(call["name"]), call["input"])
+
     async def nested(self, name: str, input: Json) -> Json:
         """A call a tool's own call makes (an input's `tools.NAME(...)`, CONTRACTS.md: tools,
         `serve`), run as the model's are: through the tool its name has now, if its input fits,
@@ -709,11 +736,20 @@ class LoopModel:
         if (why := malformed(tool.spec, input)) is not None:
             self._made(name, call, ())
             return {"content": why, "failed": True}
-        if not await call.ask(
-            self._approval, {"name": name, "input": input, "runs": tool.runs, **shown(tool, name, input)}
-        ):
+        if not await call.ask(self._approval, _question(tool, name, input)):
             self._made(name, call, ())
             return {"content": DECLINED, "failed": True}
+        # the tool its name has now: the row may have left while the person was asked
+        now = self._tools.get(name)
+        current: Tool | str = (
+            f"error: there is no {name} tool now"
+            if now is None
+            else malformed(now.spec, input) or _asked_about(tool, now, name, input)
+        )
+        if isinstance(current, str):
+            self._made(name, call, ())
+            return {"content": current, "failed": True}
+        tool = current
         with call.running():
             ran = await called(tool, name, input)
         call.child = ran.child
@@ -829,11 +865,10 @@ class LoopModel:
                         collected = _Call(self._clock)
                         if isinstance(tool, str):  # why it can't run
                             result = tool
-                        elif not await collected.ask(
-                            self._approval,
-                            {"name": name, "input": input, "runs": tool.runs, **shown(tool, name, input)},
-                        ):
+                        elif not await collected.ask(self._approval, _question(tool, name, input)):
                             result = DECLINED
+                        elif isinstance(tool := await self._after_yes(tool, call, offered), str):
+                            result = tool
                         else:
                             running, self._nested = True, []
                             with collected.running():

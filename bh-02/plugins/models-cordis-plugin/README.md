@@ -243,7 +243,9 @@ trimmed. The request's headers are kept for `ttl_ms` (300000 when unset, Claude 
 default for its `apiKeyHelper`) so the command doesn't run every step, and dropped when the server
 answers 401 or 403, so the next step runs it again. One that can't start, runs past 60 s, exits
 non-zero or prints nothing is an `authentication_failed` naming the command, never what it
-printed; so is a key a header can't carry. `/model NAME` doesn't run it to check. Only the models
+printed; so is a key a header can't carry. It runs in a process group of its own, and one whose
+key is not waited for any more (past the 60 s, a reply stopped, the row leaving) is killed with
+what it started. `/model NAME` doesn't run it to check. Only the models
 file may name a `key`: a layer's `extra` that does is that table's problem.
 Connecting times out after 10 s; reading does not (a local model can take minutes to its first
 token). Closing the step (Ctrl-C) closes the HTTP stream.

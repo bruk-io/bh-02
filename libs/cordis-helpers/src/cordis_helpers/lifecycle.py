@@ -64,6 +64,13 @@ class Watched(Runtime):
         the runtime calls (`Composition` does)."""
         self._naming = naming
 
+    def remove(self, fiber: FiberLike, /) -> None:
+        """O-Remove, and what was kept to say of the row goes with it: an error held would keep
+        the row alive through its traceback."""
+        super().remove(fiber)
+        for kept in (self._names, self._lost, self._told):
+            kept.pop(fiber.uid, None)
+
     def work_failed(self, fiber: FiberLike, error: BaseException) -> None:
         """Note that work `fiber` runs beside its setup died (`lost` calls this)."""
         self._lost[fiber.uid] = error
@@ -133,8 +140,13 @@ class Watched(Runtime):
     def _say(
         self, kind: str, fiber: FiberLike, *, key: str | None = None, error: BaseException | None = None
     ) -> None:
-        if (name := self._naming(fiber)) is not None:
-            self._names[fiber.uid] = name
+        # said from inside a transition: nothing here may raise, or the row's recovery is skipped
+        try:
+            if (name := self._naming(fiber)) is not None:
+                self._names[fiber.uid] = name
+        except Exception as raised:
+            if kind != "observe-failed":
+                self._say("observe-failed", fiber, error=raised)
         event = LifecycleEvent(
             kind,
             self._names.get(fiber.uid, fiber.name),
@@ -151,10 +163,14 @@ class Watched(Runtime):
 
 
 def _told_as(error: BaseException) -> str:
-    """The error's `repr`; for a recovery that several inverses raised out of, each of theirs."""
+    """The error's `repr`; for a recovery that several inverses raised out of, each of theirs.
+    One whose `repr` raises is named by its type, with what that raised."""
     if isinstance(error, BaseExceptionGroup):
         return ", ".join(_told_as(raised) for raised in error.exceptions)
-    return repr(error)
+    try:
+        return repr(error)
+    except Exception as unsayable:
+        return f"<{type(error).__name__}: its repr raised {type(unsayable).__name__}: {unsayable}>"
 
 
 def _failed_setup(fiber: FiberLike) -> bool:

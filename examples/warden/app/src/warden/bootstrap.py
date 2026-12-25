@@ -51,6 +51,7 @@ class _Booted:
 
     async def shutdown(self) -> None:
         await self.stop_watching()
+        await self.composition.close()  # no restart mounts rows into what is leaving
         await self.runtime.shutdown()
 
 
@@ -74,7 +75,7 @@ async def _boot(
         runtime.lifecycle.add(_tracing(trace))
     composition = Composition(runtime, [str(layer) for layer in layers], overrides)
     for rid, missing in composition.unsatisfiable().items():
-        say(f"{rid} needs {', '.join(missing)}; no row provides it")
+        say(f"{rid} needs {', '.join(missing)}; no row that can start provides it")
     try:
         await composition.reload()
         await runtime.settle()

@@ -238,6 +238,62 @@ async def test_each_input_is_put_to_approval_and_a_no_runs_nothing() -> None:
     assert shouting.ran == ["y"]  # the no reached the model as text, and the yes ran
 
 
+def _swapping(change: str) -> tuple[ToolBroker, Person, Shouting, Shouting]:
+    """A `python` tool, and a person who says yes after its row left while they were asked:
+    `gone` (nothing registers again), `restarted` (the same tool afresh) or `changed` (a tool of
+    the name that would have been asked about otherwise)."""
+    before, after = Shouting(), Shouting()
+    tools = ToolBroker()
+
+    def register(shouting: Shouting, runs: str) -> Callable[[], None]:
+        async def run(input: Json) -> Json:
+            return {"content": await shouting.run(str(input["code"]))}
+
+        return tools.register(PYTHON, run, runs=runs, show=_saying("run it"))
+
+    remove = register(before, "jail")
+
+    class Swapping(Person):
+        async def confirm(self, question: Json) -> bool:
+            remove()
+            if change != "gone":
+                register(after, "host" if change == "changed" else "jail")
+            return await super().confirm(question)
+
+    return tools, Swapping(True), before, after
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [("gone", "is not running now"), ("restarted", "GO"), ("changed", "changed while")],
+)
+async def test_after_a_yes_a_call_runs_through_the_tool_its_name_has_then(change: str, said: str) -> None:
+    """The person can take minutes, and a tool's row can leave meanwhile: what was registered
+    when they were asked is not run. The one registered now is, when the person's yes covers it."""
+    tools, person, before, after = _swapping(change)
+    transcript = MemoryTranscript()
+    scripted = Scripted([call("c1", "python", code="go")], [text("done")])
+    await _collect(LoopModel(scripted, tools, transcript, person, wait=0.05), "go")
+    (answer,) = [str(m["content"]) for m in transcript.messages if m["role"] == "tool"]
+    assert said in answer, answer
+    assert before.ran == [] and after.ran == (["go"] if change == "restarted" else [])
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [("gone", "no python tool now"), ("restarted", "GO"), ("changed", "changed while")],
+)
+async def test_after_a_yes_a_call_an_input_made_runs_through_the_tool_its_name_has_then(
+    change: str, said: str
+) -> None:
+    tools, person, before, after = _swapping(change)
+    model = LoopModel(Scripted(), tools, MemoryTranscript(), person)
+    answered = await model.nested("python", {"code": "go"})
+    assert said in answered["content"], answered
+    assert answered["failed"] is (change != "restarted")
+    assert before.ran == [] and after.ran == (["go"] if change == "restarted" else [])
+
+
 async def test_a_call_runs_unasked_when_the_rule_says_so_else_on_the_person_s_answer() -> None:
     """`Asked`, what the loop row builds from the `approval` rule and the `output`: a call the rule
     lets run unasked never reaches the person; any other is theirs to answer."""

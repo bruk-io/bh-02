@@ -17,7 +17,10 @@ from typing import Any
 import pytest
 
 from agent_cordis_plugin import ToolBroker
+from bh_02_keys import APPROVAL, COMMANDS, FRAME, OUTPUT, RUNNER, SYSTEM, TOOLS
+from cordis import Context, FiberState, Runtime, component
 from cordis.testing import drive
+from cordis_helpers import mounted
 from extensions_cordis_plugin import Extensions, ExtensionsConfig, process, worker_argv
 from extensions_cordis_plugin.testing import PlainJail
 from runner_cordis_plugin import Runner
@@ -800,3 +803,59 @@ async def test_an_extension_whose_setup_never_ends_is_said_to_be_loading_and_sti
         assert h.extensions.statuses["todo"].ok, h.status()
         assert h.system.texts() == ["The person keeps a to-do list with /todo."]
         assert len(h.jail.started) == 1
+
+
+@pytest.mark.parametrize("ending", ["raises", "is cancelled"])
+async def test_a_setup_that_does_not_finish_leaves_no_registration_and_no_worker(
+    tmp_path: Path, ending: str
+) -> None:
+    """The row loads what is there before it is up. When that stops part-way, a later load
+    raising or the program leaving while the person is still being asked, what the earlier ones
+    added is taken back and the worker stopped: the row has yielded no inverse for them yet."""
+    asked = asyncio.Event()
+
+    class _SecondTime:
+        def __init__(self) -> None:
+            self.times = 0
+
+        async def confirm(self, question: Mapping[str, Any]) -> bool:
+            self.times += 1
+            if self.times == 1:
+                return True
+            asked.set()
+            if ending == "raises":
+                raise RuntimeError("the screen went away")
+            await asyncio.Event().wait()
+            return False
+
+    plugins = tmp_path / ".bh-02" / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "a.py").write_text(_TODO)
+    (plugins / "b.py").write_text(_TODO.replace('"todo", "help"', '"other", "help"'))
+    jail, commands, frame, system = PlainJail(), _Commands(), _Frame(), _System()
+    runner = Runner(jail)
+
+    @component(provide=(RUNNER, COMMANDS, FRAME, SYSTEM, TOOLS, APPROVAL, OUTPUT))
+    def around(ctx: Context, config: None) -> None:
+        ctx.set(RUNNER, runner)
+        ctx.set(COMMANDS, commands)
+        ctx.set(FRAME, frame)
+        ctx.set(SYSTEM, system)
+        ctx.set(TOOLS, ToolBroker())
+        ctx.set(APPROVAL, _Approval(confined=False))
+        ctx.set(OUTPUT, _SecondTime())
+
+    rt = Runtime()
+    rt.root.use(around)
+    row = mounted(rt.root, process, ExtensionsConfig(root=str(tmp_path), watch=3600))
+    async with asyncio.timeout(20):
+        await asked.wait()
+        if ending == "raises":
+            await rt.settle()
+            assert row.state is FiberState.INACTIVE and "screen went away" in str(row.outcome)
+        else:
+            await rt.shutdown(grace=0.1)
+    assert commands.runs == {} and frame.fields() == {} and system.texts() == []
+    (worker,) = jail.started
+    assert worker.process.returncode is not None
+    await rt.shutdown()

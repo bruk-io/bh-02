@@ -28,7 +28,10 @@ type Job = Callable[[], Awaitable[None]]
 
 async def held[T](manager: AbstractAsyncContextManager[T]) -> tuple[T, Callable[[], Awaitable[None]]]:
     """Enter `manager` for a row that holds it for as long as it is up: what entering gave, and
-    the inverse that leaves it, which the row yields at once. The leave is told of no error."""
+    the inverse that leaves it, which the row yields at once. The leave is told of no error.
+
+    There is no inverse until entering has returned, so a manager whose entry raises or is
+    cancelled part-way undoes what it had done itself, as Python asks of any `__aenter__`."""
     entered = await manager.__aenter__()
 
     async def leave() -> None:

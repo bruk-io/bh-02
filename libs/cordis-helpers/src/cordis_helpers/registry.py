@@ -23,16 +23,22 @@ class Registry[T]:
         self._entries: dict[str, T] = {}
 
     def register(self, name: str, entry: T) -> Callable[[], None]:
-        """Add an entry; returns the remover, which takes only this entry and is idempotent."""
+        """Add an entry; returns the remover, which takes only this registration and is
+        idempotent."""
         if name in self._entries:
             raise ValueError(
                 f"a {self._what} named {name!r} is already registered; a name is one entry, so "
                 f"retire the row that registered it first"
             )
         self._entries[name] = entry
+        held = True
 
         def remove() -> None:
-            if self._entries.get(name) is entry:
+            # the name is this registration's until this first runs, and never again, whatever
+            # is registered under it afterwards: the same object included
+            nonlocal held
+            if held:
+                held = False
                 del self._entries[name]
 
         return remove

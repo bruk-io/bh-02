@@ -47,7 +47,10 @@ and only once it may (`Asked`): at once when the `approval` rule says it runs un
 tool, `runs="memory"`, which is never asked), else on the
 person's yes, which the loop asks itself (`output.confirm`, the approval modal). What approval
 makes of a call is an `Answer` (`Asked.approve`): `unasked`, `yes` or `no`, which the loop
-matches and never tests for truth (a `no` is a non-empty string). A no is its
+matches and never tests for truth (a `no` is a non-empty string). The name is looked up again after
+the yes, since a tool's row may leave while the person is asked: a tool registered since runs the
+call only if it would have been put to them in the same words, and otherwise the call is answered
+with why it did not run. A no is its
 answer (`DECLINED`: `denied: ...`), so approval is one rule for any model provider and any tool,
 and the loop
 keeps no copy of it. A call to a name it did not offer (`refusal`), or one whose input doesn't

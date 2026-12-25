@@ -43,7 +43,9 @@ def jobs(ctx: Context, config: object) -> Iterator[Inverse]:
     """Fills a `jobs` row: `use = "commands:jobs"`. The restarts commands queue (`put`), run one
     at a time in this row's own work, a failure told to the person (`output.notice`); and
     whether any is pending (`settled`), which the chat row waits on before it reads a line. It
-    depends on `output` alone, which never reloads, so no restart it runs reloads it."""
+    depends on `output` alone, which never reloads, so only a restart that names it or `output`
+    reloads it, and that one still runs to its end: the loader's `restart` is not stopped by its
+    caller being cancelled."""
     output = require(ctx[OUTPUT], _Notices, "jobs: output")
     value = Jobs(output.notice)
     # a job's own failure is told by `perform`; `lost` records the loop's own, should it die

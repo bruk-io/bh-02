@@ -1,6 +1,8 @@
 """A `Watched` runtime says what each row does, in order, and survives whoever listens."""
 
 import asyncio
+import gc
+import weakref
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -167,3 +169,88 @@ async def test_a_row_is_named_as_the_host_names_it_after_the_host_has_forgotten_
     row.retire()
     await rt.settle()
     assert said[-1] == "inactive db"
+
+
+class _Unsayable(Exception):
+    """An error whose `repr` raises."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("no repr")
+
+
+async def test_an_error_whose_repr_raises_skips_no_recovery() -> None:
+    """Saying what happened must not stop it happening: the row still unloads, its inverses run
+    and what depends on it goes down, with the error told as what it is."""
+    gate, undone = asyncio.Event(), list[str]()
+
+    @component(provide=(DB,))
+    def provider(ctx: Context, config: None) -> Iterator[Inverse]:
+        async def later() -> AsyncIterator[Inverse]:
+            await gate.wait()
+            raise _Unsayable
+            yield
+
+        ctx.set(DB, "x")
+        yield lambda: undone.append("provider")
+        ctx.effect(later)
+
+    @component(inject=(DB,))
+    def dependent(ctx: Context, config: None) -> Iterator[Inverse]:
+        yield lambda: undone.append("dependent")
+
+    rt, events = Watched(), list[LifecycleEvent]()
+    rt.lifecycle.add(events.append)
+    row = mounted(rt.root, provider)
+    other = mounted(rt.root, dependent)
+    await rt.settle()
+    gate.set()
+    await asyncio.sleep(0.01)
+    async with asyncio.timeout(2):
+        await rt.settle()
+    assert undone == ["dependent", "provider"]
+    assert row.state is FiberState.INACTIVE and other.state is FiberState.INACTIVE
+    (failed,) = [e for e in events if e.kind == "failed"]
+    assert failed.error is not None and "_Unsayable" in failed.error and "no repr" in failed.error
+
+
+async def test_a_naming_that_raises_is_heard_about_and_breaks_nothing() -> None:
+    def naming(fiber: object) -> str:
+        raise ValueError("no names today")
+
+    rt = Watched(naming)
+    events = list[LifecycleEvent]()
+    rt.lifecycle.add(events.append)
+    row = mounted(rt.root, store)
+    async with asyncio.timeout(2):
+        await rt.settle()
+    assert row.state is FiberState.ACTIVE
+    assert "observe-failed" in [e.kind for e in events] and "active" in [e.kind for e in events]
+    row.retire()
+    async with asyncio.timeout(2):
+        await rt.settle()
+    assert row.state is FiberState.INACTIVE and rt.root.get(DB) is None
+
+
+async def test_a_removed_row_is_not_kept() -> None:
+    """O-Remove takes the row out: a `Watched` runtime keeps neither it nor what it raised."""
+
+    @component()
+    def broken(ctx: Context, config: None) -> None:
+        raise RuntimeError("boom")
+
+    @component()
+    def loses(ctx: Context, config: None) -> None:
+        lost(ctx)(LookupError("gone"))
+
+    rt, gone = Watched(lambda fiber: "row"), list[weakref.ref[Fiber]]()
+    rt.lifecycle.add(lambda e: None)
+    for made in (broken, loses):
+        row = mounted(rt.root, made)
+        await rt.settle()
+        gone.append(weakref.ref(row))
+        await dismiss(row)
+        del row
+    await rt.settle()
+    gc.collect()
+    assert [ref() for ref in gone] == [None, None]
+    await rt.shutdown()

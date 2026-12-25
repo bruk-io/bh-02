@@ -1,11 +1,11 @@
 """The two helpers on their own, and once as rows on a runtime."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 
 from cordis import Component, Context, Fiber, FiberState, Inverse, Key, Runtime, component
-from cordis_helpers import Hooks, Registry
+from cordis_helpers import Hooks, Registry, mounted
 
 THINGS: Key[Registry[str]] = Key("things", commutative=True)
 
@@ -37,6 +37,40 @@ def test_a_remover_does_not_take_a_later_entry_under_the_same_name() -> None:
     registry.register("x", 2)
     remove_first()  # the name is taken by another entry now; leave it
     assert registry.get("x") == 2
+
+
+async def test_a_spent_remover_does_not_take_the_same_entry_registered_again() -> None:
+    """A remover takes its own registration, not the object: a row that withdrew early, and
+    leaves later, must not take what another row registered since, even the very same entry."""
+    shared = "the one entry"
+    removers: list[Callable[[], None]] = []
+
+    @component(provide=(THINGS,))
+    def broker(ctx: Context, config: None) -> None:
+        ctx.set(THINGS, Registry[str]("thing"))
+
+    @component(inject=(THINGS,))
+    def first(ctx: Context, config: None) -> Iterator[Inverse]:
+        remove = ctx[THINGS].register("x", shared)
+        removers.append(remove)
+        yield remove
+
+    @component(inject=(THINGS,))
+    def second(ctx: Context, config: None) -> Iterator[Inverse]:
+        yield ctx[THINGS].register("x", shared)
+
+    rt = Runtime()
+    rt.root.use(broker)
+    a = mounted(rt.root, first)
+    await rt.settle()
+    removers[0]()  # early
+    rt.root.use(second)
+    await rt.settle()
+    a.retire()  # runs the same remover again, as the row's inverse
+    await a
+    registry = rt.root.get(THINGS)
+    assert registry is not None and registry.names == ["x"]
+    await rt.shutdown()
 
 
 def test_hooks_are_a_set_with_per_hook_removal_and_a_snapshot_on_iteration() -> None:

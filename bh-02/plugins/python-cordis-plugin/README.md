@@ -76,7 +76,8 @@ calls it at most twice, at any depth: the import system's frames are told by the
 
 `client.py`'s `PythonProcess` is the host end: entering starts the Python process through the runner
 (on the socket the runner chooses for it: `start` takes `worker_argv`, which puts the endpoint in the command), leaving
-stops it. Cancelling `run` interrupts the input and waits `grace` seconds for it to end; a
+stops it for good: a call still held from before (the loop takes the tool before the person is
+asked) runs nothing and starts no process, and one being started as the row leaves is stopped. Cancelling `run` interrupts the input and waits `grace` seconds for it to end; a
 process that won't, or that died, is started again on the next input, which is told its variables are gone,
 and why when its jail ended it (`started.ended()`: a Linux `runner:confined` jail ends itself
 when the host undoes one of its mounts). A process that died between inputs is noticed before the next input

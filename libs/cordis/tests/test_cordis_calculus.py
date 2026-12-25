@@ -1132,6 +1132,36 @@ def test_precedence_acyclicity(
     assert acyclic(precedence((selfish,))) == frozenset({"selfish"})
 
 
+def test_precedence_keeps_components_of_one_name_apart() -> None:
+    """Def 72 is over fiber names, which are unique, and a component's name is not (it defaults
+    to its function's). A later component of the same name must not erase an earlier one's
+    edges, nor lend it a cycle that is not there."""
+
+    def made(name: str, inject: tuple[Key[Any], ...], provide: tuple[Key[Any], ...]) -> Component[None]:
+        return Component(
+            apply=lambda ctx, config: None,
+            inject=frozendict(dict.fromkeys(inject)),
+            provide=frozenset(provide),
+            name=name,
+        )
+
+    looped = (made("setup", (CACHE,), (DB,)), made("other", (DB,), (CACHE,)))
+    found = acyclic(precedence(looped))
+    assert found == frozenset({"setup", "other"})
+
+    hidden = precedence((*looped, made("setup", (), (PORT,))))
+    assert acyclic(hidden) is not None, "the second `setup` hid the first one's edge"
+    assert len(hidden) == 3
+
+    # `setup` -> `middle` -> `setup` is a chain, not a cycle, for two different `setup`s
+    chain = (
+        made("setup", (), (DB,)),
+        made("middle", (DB,), (CACHE,)),
+        made("setup", (CACHE,), ()),
+    )
+    assert acyclic(precedence(chain)) is None
+
+
 def test_support_set() -> None:
     """Def 74 / Lemma 75: `A` is the one solution, read off `(τ, π, d, p)` alone."""
     provider = _impl(DB, "pg", 1)
