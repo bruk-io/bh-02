@@ -37,7 +37,7 @@ issues were disposed of, including the two places the design chose between two o
 | R-E | **The paper's four §5.1 subsections are not four modules, but the shell is not one module either.** Algorithm 3 → Algorithm 5 → Algorithm 1 → component code → Algorithm 2 → Algorithm 3 is a genuine cycle (`notify` calls `refresh`; `reload` runs `apply`; `apply` calls `ctx.set`/`ctx.use`, which call `notify`/`refresh`). **The cycle is through behaviour, not through types**, so it is broken by three `Protocol`s in a pure bottom module (`protocols.py`: `ContextLike`, `FiberLike`, `HostLike`) and the shell is three files with no edge between two of them: `fiber.py` (Definition 49's record), `context.py` (Algorithms 2, 4, 6) and `registry.py` (Algorithms 3 and 5, the uid allocator, the store, the quiescence barrier). Concrete edges run one way only — `registry → {context, fiber}`, `context → protocols`, `fiber → protocols` — because the two back-edges a naive split would need are protocol calls: a `Fiber` reaches its runtime as a `HostLike`, and `Context.use` constructs nothing, delegating to `HostLike.instantiate`. No `TYPE_CHECKING` import is used anywhere (the gate counts one as an edge). The paper-shaped decomposition still lives in the pure/shell split: every *decision* any of the three takes is a pure function in `decisions`/`coeffects`/`effects`. |
 | R-F | **No backwards compatibility.** No name, shim, translation or test from the present package survives. The present `Effect`/`bind`/`acquire`/`enter`/`background`/`observe`/`Row`/`State`/`Performer`/`drive` vocabulary is gone. Migration of `bh-02`, `cordis-helpers`, `examples/warden` is out of scope and the workspace is expected not to import cleanly meanwhile — **which is also why no unit's acceptance may be "`scripts/check libs/cordis` green"**: that command runs every gate over the whole workspace ("the gates always see everything"), and the 42 call sites outside cordis that import `cordis.composition`/`cordis.loader`/`cordis.testing` stop resolving the moment this package is replaced. Green in this phase means `uv run pytest libs/cordis`, `uv run mypy` over `libs/cordis/src` and `libs/cordis/tests` only, and `pypeeker check --strict` against `libs/cordis/pyproject.toml` alone (§5.0). |
 | R-G | **A failed fiber's `θ` is `Inactive`.** The error is a separate `outcome` field; `FAILED` is a *derived* view for display and diagnostics, not a member of the lifecycle enum. | Definition 49 eq. 43 has exactly four constructors, and §4.4 Failure (line 2908) is explicit: the fiber "arrives at 𝖨𝗇𝖺𝖼𝗍𝗂𝗏𝖾 having installed nothing (Corollary 69), and **the exit writes the error as an outcome on the fiber**". Table 2 (lines 3014–3015) licenses a FAILED *name* in the implementation, but O-Remove's premise `θ_n = 𝖨𝗇𝖺𝖼𝗍𝗂𝗏𝖾`, Lemma 62's vestigial test and `quiet`'s first clause are all evaluated against that same field — and §4.4 Configuration (lines 2947–2950) makes the revision composite failure's *only* exit. A fifth enum member parallel to INACTIVE would make a failed fiber unremovable, so the design's own stated exit could never run. Every predicate that withholds re-entry (`decide_refresh`, L-Begin's "error-free fiber" reading, `quiet`'s extra clause) therefore keys on `outcome is not None`, never on a state tag. |
-| R-H | **A failed fiber's target is still recomputed; `target_view` has no `failed` parameter.** Failure is recorded in `outcome` and withholds *re-entry*, not *recording*. | **A named deviation from Table 2's last row** (line 3031: "failure (Section 4.4) → the error recorded on the fiber, **with its target set to ⊥**"), taken deliberately and cited here rather than left unmentioned. The deviation is justified by §4.4's own sentence two lines earlier (line 2910): "`quiet` admits a failed fiber **whatever its target view**" — a clause with no content unless a failed fiber's target view is still something other than ⊥. Table 2's row describes the *moment of the exit*, where the target genuinely is ⊥ (a raise during `reload` is followed by `unload`, and `decide_unload_exit` lands INACTIVE); it does not say the field is pinned at ⊥ against every later `notify`. Pinning it would also break R-G's mechanism: `decide_refresh`'s whole content is that a failed fiber **records** and never re-enters (Algorithm 5 Line 4 being unconditional once Line 3's guard passes), and `inspection.explain()` renders what a failed fiber *would* be running against, which is the operator-visible value of the ruling. So `decisions.target_view` takes `retired`, `inject`, `realms`, `store` and `active` and **no `failed` flag**, and §4.1's Definition 53 row and `..._decisions.py::test_target_view` are stated to match. |
+| R-H | **A failed fiber's target is still recomputed; `target_view` has no `failed` parameter.** Failure is recorded in `outcome` and withholds *re-entry*, not *recording*. | **A named deviation from Table 2's last row** (line 3031: "failure (Section 4.4) → the error recorded on the fiber, **with its target set to ⊥**"), taken deliberately and cited here rather than left unmentioned. The deviation is justified by §4.4's own sentence two lines earlier (line 2910): "`quiet` admits a failed fiber **whatever its target view**" — a clause with no content unless a failed fiber's target view is still something other than ⊥. The port writes no ⊥ at that exit either: a raise during `reload` is followed by `unload`, `decide_unload_exit` lands INACTIVE on the origin of the outcome, and `fiber.target` keeps what Line 4 last recorded. So the deviation covers the moment of the exit too, not only every later `notify`. Pinning it would also break R-G's mechanism: `decide_refresh`'s whole content is that a failed fiber **records** and never re-enters (Algorithm 5 Line 4 being unconditional once Line 3's guard passes), and `inspection.explain()` renders what a failed fiber *would* be running against, which is the operator-visible value of the ruling. So `decisions.target_view` takes `retired`, `inject`, `realms`, `store` and `active` and **no `failed` flag**, and §4.1's Definition 53 row and `..._decisions.py::test_target_view` are stated to match. |
 
 ---
 
@@ -189,7 +189,7 @@ wording got wrong, and it is what Algorithm 7 rests on.
 | `read` | `def read(store: Store, realms: Realms, key: Key[V, Any], /) -> Impl[V] \| None` | `get(k)` of Definition 25 as the **never-failing** lookup (line 3329–3330). Algorithm 2 Lines 1–3. |
 | `plan_set` | `def plan_set(store: Store, realms: Realms, key: Key[V, Any], provide: AbstractSet[Key[Any, Any]], /) -> Realm \| AlreadyProvided \| UndeclaredProvision` | Definition 25's `set` precondition **and** Definition 48's `dom(σ_n) ⊆ p_n`, as one pure decision returning the resolved realm or the error that refuses it. Algorithm 2 Lines 5–7. The shell calls it **synchronously inside `ctx.set`, before any effect is registered** (§2.2), so Definition 19's "a violated precondition is signalled as an error producing no transition" actually reaches the caller. |
 | `plan_unset` | `def plan_unset(store: Store, realm: Realm, provider: Uid, /) -> Store` | `σ ∖ ρ(k)`, Algorithm 2 Line 10, at the realm it is given. A no-op if the slot now holds another provider's `Impl`. **The realm it is given is `installed_at`'s answer, not the captured local** (§11): OD-4(a) is still the ruling, and `installed_at` refines it to follow an install Algorithm 7 Lines 13-14 moved, which is what keeps Corollary 69 true for a spliced binding. |
-| `installed_at` | `def installed_at(store: Store, installed: Impl[Any], /) -> Realm \| None` | the slot one install occupies now, by the `Impl`'s own identity, or `None` for one the store no longer holds. OD-4(a) read at the install rather than at a realm symbol (§11); **not** a `(provider, key)` search, which cannot tell apart two installs of one key by one fiber at two realms. |
+| `installed_at` | `def installed_at(store: Store, installed: Impl[Any], /) -> Realm \| None` | the slot one install occupies now, by the `Impl`'s `install` token (§12.4), which a lifted operation's copy keeps, or `None` for one the store no longer holds. OD-4(a) read at the install rather than at a realm symbol (§11); **not** a `(provider, key)` search, which cannot tell apart two installs of one key by one fiber at two realms. |
 | `derive_realm` | `def derive_realm(realms: Realms, key: Key[Any, Any], realm: Realm, /) -> Realms` | `isolate(k, r) = (ρ[k ↦ r], σ)`, Definition 25. **No precondition** — "a key already isolated is reassigned rather than refused" (line 972). |
 | `derive_metadata` | `def derive_metadata(intercepts: Intercepts, key: Key[Any, M], metadata: M, /) -> Intercepts` | `intercept(k, ν) = (ι[k ↦ ι(k) ⊕_k ν], σ)`, Definition 27 — a **merge**, right-biased: `ν` takes priority (line 3175–3176) |
 | `effective_metadata` | `def effective_metadata(intercepts: Intercepts, declared: Any \| None, key: Key[Any, M], /) -> M` | `d(k) ⊕_k ι(k)` of Definition 27, defaulting the absent side to `ε_k` |
@@ -254,7 +254,9 @@ values and returns a decision.
 | `Refresh` | `type Refresh = Literal["none", "record", "load", "unload"]` | — |
 | `decide_refresh` | `def decide_refresh(*, target: Target \| NoTarget, recorded: Target \| NoTarget, in_flight: bool, failed: bool) -> Refresh` | **Algorithm 5 Lines 2–11.** **`failed` is `origin == "iteration"`, not `outcome is not None`:** line 2910 withholds re-entry from "an effect function that raised", and a `RecoveryFailed` from an inverse is not that (see `Origin`). `"none"` = Line 3 alone (idempotence: `target == recorded`); `"record"` = Line 4 then Line 5 (target updated, no task — the inertial no-op); `"load"` = Lines 6–8; `"unload"` = Lines 9–11. **A failed fiber returns `"record"`, never `"none"`:** Line 4 is unconditional once Line 3's guard passes, so a failed fiber keeps recording what it would be running against — which is what `inspection.explain()` and the loader's revision path want, and what gives §4.4's "`quiet` admits a failed fiber whatever its target view" (line 2911) any content. What the outcome withholds is **re-entry** (line 2910: "an effect function that raised is not retried against an unchanged environment"), which is Line 5's business: `failed=True` collapses **both** the `"load"` and the `"unload"` branches to `"record"`. Collapsing `"unload"` too is not an extra rule but the honest consequence of R-G: a failed fiber is already INACTIVE holding nothing (Corollary 69), so there is no deactivation left to perform and spawning one would be an L-Leave out of `𝖨𝗇𝖺𝖼𝗍𝗂𝗏𝖾`, which no rule permits. Its only exit is the loader's revision composite, and because its `θ` is `𝖨𝗇𝖺𝖼𝗍𝗂𝗏𝖾` that composite's O-Remove premise is satisfiable — the whole point of R-G. |
 | `ReloadExit` | `type ReloadExit = Literal["active", "chain_unload"]` | — |
-| `decide_reload_exit` | `def decide_reload_exit(*, target: Target \| NoTarget, started_against: Target \| NoTarget, raised: bool) -> ReloadExit` | **Algorithm 5 Lines 17–23.** `"active"` only when equal and nothing raised; `"chain_unload"` otherwise, "regardless of whether the new target is ⊥ or a different set of providers" (line 3221). A raise forces `"chain_unload"` (§4.4 Failure, line 2905: "a raise exits `Reloading` by the route of an aborting L-Divert whose premise on the target view is dropped"). |
+| `BindingTest`, `binding_test` | `def binding_test(held: Mapping[Key[Any, Any], AbstractSet[Realm]]) -> BindingTest` | Line 5's realm test from the slots a change was at (Algorithm 5 Lines 19 and 25, §10.1), as a value that names those slots so `notify` can widen it (§12.5). |
+| `readers` | `def readers(realms: AbstractSet[Realm], rows: Iterable[Candidate]) -> frozenset[Uid]` | The rows that declare any key resolving to one of `realms` (§12.5). |
+| `decide_reload_exit` | `def decide_reload_exit(*, target: Target \| NoTarget, started_against: Target \| NoTarget, raised: bool, stale: bool = False) -> ReloadExit` | **Algorithm 5 Lines 17–23.** `"active"` only when equal and nothing raised; `"chain_unload"` otherwise, "regardless of whether the new target is ⊥ or a different set of providers" (line 3221). A raise forces `"chain_unload"` (§4.4 Failure, line 2905: "a raise exits `Reloading` by the route of an aborting L-Divert whose premise on the target view is dropped"). |
 | `UnloadExit` | `type UnloadExit = Literal["inactive", "chain_reload"]` | — |
 | `Origin` | `type Origin = Literal["none", "iteration", "recovery"]` | **where a carried outcome came from.** §4.4's withholding clause is specific: "an **effect function** that raised is not retried against an unchanged environment" (lines 2909–2910). A `RecoveryFailed` from an *inverse* is a case the paper is silent on, and conflating the two would let one bad inverse permanently withhold re-entry from a fiber whose environment is fine — a rule with nothing behind it. The fiber keeps both the error (`outcome`) and its origin, and `inspection` reports them separately. **Declared in `model` and re-exported here** (corrected at wave 1): `model.FiberLike.origin` is typed with it and `model`'s §3.1 row is `["effects", "errors", "keys"]`, so `model` may not import `decisions`. §1.8b's row table is the single source for every row, and `cordis.decisions.Origin` still resolves. |
 | `decide_unload_exit` | `def decide_unload_exit(*, target: Target \| NoTarget, outcome: BaseException \| None, origin: Origin) -> UnloadExit` | **Algorithm 5 Lines 29–34.** `"inactive"` when `target is NoTarget`, or when an outcome of origin `"iteration"` is carried; `"chain_reload"` otherwise — **including when the only outcome is a `"recovery"` failure and the target has meanwhile returned**, which is the one case the two-argument form got wrong. There is still no third branch: under **R-G** a failure is INACTIVE plus an outcome, and it is an *iteration's* raise that withholds the chain back into reload (line 2909). `decide_refresh`'s `failed` parameter keys on the same distinction, so a recovery failure records and re-enters where an iteration failure records and does not. |
@@ -3161,6 +3163,9 @@ fiber (`detector_plugin.py`) reported **zero** findings across all 679 tests bef
 which tear the old fiber down and await it (Algorithm 7's Line 9, §2.8) — so the shared-realm
 sequence above is the only route found, and after the fix the probe reports none.
 
+**Closed since by §12.5**, which notifies every reader of the realm; step 3 above can no longer
+arise from a withdrawal or an install. What follows is the record as it stood.
+
 **One thing this does not fix, recorded rather than closed.** Step 3 leaves an ACTIVE fiber
 whose declared key is no longer provided, until some later notification *for a key it declares*
 arrives. That is Algorithm 3 Line 5 exactly as printed, and `decisions.candidates` owns the
@@ -3176,7 +3181,8 @@ what happens when one does: L-Leave, the old episode's inverses, then the next L
 second episode installed on top of the first.
 
 **Proof.** `..._lifecycle.py::test_a_swapped_provider_leaves_service_before_the_next_episode`
-drives the four steps above against the real `Runtime` and asserts the sequence, not the
+drives an installed fiber from one non-⊥ target to another against the real `Runtime` (since
+§12.5 by rewriting its realm table, the withdrawal route of steps 3 and 4 being gone) and asserts the sequence, not the
 endpoint: the tag record `[ACTIVE, UNLOADING, LOADING, ACTIVE]`, the reader's own events
 `[apply, release:begin, release:end, apply]`, one inverse left on the chain and
 `dispose.epoch == 1`. `..._decisions.py::test_decide_refresh_branch_table` pins the decision's
@@ -3592,6 +3598,8 @@ flight, `quiet()` True, and one `runtime.refresh(dependent)` bringing it ACTIVE 
 `target={DB: 3}` reading `the-cache`. Same divergence as §11.2's residual, with the fiber
 starting INACTIVE rather than degrading from a working state.
 
+**Superseded by §12.5**, which makes notification follow the realm. As it stood:
+
 The behaviour is §11.2's standing ruling and is **not** re-opened here: making notification
 follow the realm changes Algorithm 3's printed premise and is the owner's, beside OD-8. What is
 corrected is the claim in shipped source. The docstring now says the two readings part company
@@ -3894,3 +3902,100 @@ executed again, so it keeps the object it imported before.
 
 **Departure from the paper.** That import is a step Algorithm 10 does not have. A failure in it
 restores the caches with nothing swapped.
+
+## 12. Effects, disposal, runtime, access and keys against the paper
+
+A review of the port against the paper listed the places where the two part. This section covers
+those in effects, disposal, the runtime, access and keys: what was closed, and what is kept, with
+the reason. The tests for 12.1 to 12.7 are `tests/test_cordis_divergences.py`.
+
+### 12.1 A teardown disarms every armed effect at once
+
+Line 3296 halts every iteration of a fiber before any inverse runs. `unwind` alone reached each
+effect only when the LIFO chain did, so an older iterator kept applying while a newer inverse was
+slow. `Accumulator.disarm` counts teardowns, an armed effect's guard reads the count, and `unload`
+and `shutdown` call it before they unwind.
+
+An effect's own `dispose` disarms it when that coroutine first runs, not at the call (12.8).
+
+### 12.2 A raise from a disarmed step belongs to the disposal
+
+Algorithm 1 Line 15 awaits the task, so a step that fails under a disposal fails that disposal.
+The port also reported it to the fiber, which recorded an iteration failure against a fiber whose
+effect had already been switched off, and withheld its re-entry for good. Now only an armed
+effect's raise reaches the fiber. Otherwise `dispose` raises it after the inverses have run, and
+under a teardown that is a failed recovery: recorded, reported by `idle()`, and no bar to
+re-entry (line 2909 withholds only an iteration's raise).
+
+### 12.3 No iteration once the provider has left, and no ACTIVE on a replaced binding
+
+Lines 17-23 compare target views, which name providers. Two cases get past that. A provider in
+UNLOADING is still named by a dependent that has not been refreshed yet, and one that withdraws a
+binding and installs another while the dependent is LOADING keeps the same view. **Departure:**
+a load stops at its next iteration boundary once any provider it committed is out of ACTIVE, and
+at its exit unloads when a committed install is no longer in the store (`stale`).
+
+### 12.4 An install keeps its identity through a lifted operation
+
+eq. 31's lift replaces the value in a slot, and the port does that with a new `Impl`. `set`'s
+inverse looked for the old object, found none, and left the binding in the store for ever.
+`Impl.install` is a token the copy carries, and `installed_at` matches on it.
+
+### 12.5 A notification follows the realm, as resolution does
+
+Algorithm 3 Line 5 refreshes a fiber for a key it declares, while its declaration resolves by
+realm (Definition 24). With two keys at one realm, a withdrawal under one left a dependent of the
+other ACTIVE against an empty slot, and an install left it INACTIVE. **Departure:** `notify` also
+refreshes every row that declares any key resolving to a changed realm (`decisions.readers`). This
+closes the residual §11.2 and §11.11 recorded.
+
+A `NotifyTest` of the caller's own selects alone, Algorithm 7's `affected` among them; a provider
+it reassigns reloads, and Lines 19 and 25 then reach the readers. `Runtime.rewrite_context` still
+notifies nobody.
+
+### 12.6 `set` keeps to the claims O-Insert recorded
+
+O-Insert admits one claimant per `(k, r)` and reads the realm of the row's own context. A `set`
+through a derived context could install at a pair another row claimed, which then failed on
+providing. It is now `ProvisionConflict` at the `set`. A row that also declares the key is not
+counted: it loads only after another fiber has bound the pair, so it never installs there.
+
+### 12.7 An inherited read survives a move of the ancestor
+
+The realm test on Algorithm 6's frames (§2.6) compared the ancestor's realm now with the reader's.
+A revision that moved the ancestor alone made a descendant's undeclared read raise
+`UndeclaredAccess` in its own teardown. An ancestor also answers when its committed binding sits
+at the realm the reader resolves, which by Definition 24 is what the key means to the reader.
+
+### 12.8 Kept as they are
+
+**The dispose grace can lose an inverse** (§9.2). A step still running after `DISPOSE_GRACE` (1 s)
+is cancelled, and what it had not yet yielded is lost. For a one-step coroutine effect that is its
+whole inverse, against Line 15. An unbounded wait would break Theorem 73(2). Open for the owner: a
+`grace=` argument to `ctx.effect` would let a component with a slow acquisition say so.
+
+**Separately built `Key` objects of one name are different keys** (§1.2). Each has its own realm,
+so disjointness does not see them and a consumer of one is never linked to a provider of the
+other. One `Key` object per name, shared, is the author's obligation; the Loader refuses a second
+object. Open for the owner: make a name its own realm, or refuse the second object at O-Insert.
+
+**A shared realm label is one realm for every key that uses it.** The loader keys shared realms by
+label, so `isolate: {db: x, cache: x}` puts both keys in one slot. Lines 3425-3431 can be read
+either way, and line 1082 allows two keys to share a realm, while §4.4 reads the store's keys as
+`(k, r)` pairs. Open for the owner: key shared realms by `(key, label)`.
+
+**A raise in a `ctx.effect` on an ACTIVE fiber fails the fiber.** No rule of Table 1 has this
+transition. It is kept: the alternative is a fiber that stays ACTIVE with part of its effects
+missing.
+
+**A LOADING fiber may have no committed view yet.** `reload` writes it after waiting for the last
+episode's claims, so such a fiber that is diverted goes to INACTIVE with nothing to revert. The
+wait comes before any effect, so it is L-Begin not yet taken.
+
+**`cordis_helpers` `dismiss(grace=)` cancels inside a setup step**, as `shutdown` cancels a load
+past its grace. Inverses already yielded run; what the cancelled step did and had not yet yielded
+is lost.
+
+**`dispose` disarms when its coroutine first runs**, where Lines 12-14 disarm at the call, so an
+iterator can take another step before a disposal that was only scheduled. Closing it means a
+synchronous half for `dispose` and one more name in the gate's purity budget. Open for the owner.

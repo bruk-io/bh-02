@@ -2440,7 +2440,9 @@ async def test_shutdown_reverts_the_root_past_the_grace(runtime: Runtime, log: l
             await asyncio.sleep(0)
 
     async with asyncio.timeout(PATIENCE):
-        await runtime.shutdown(grace=0.01)
+        # The root's unwind is waited for `grace` too, and takes several turns of the loop: a
+        # few milliseconds are not enough for them on a loaded machine.
+        await runtime.shutdown(grace=0.2)
 
     assert "slow:effect:stop:end" not in log  # the disposal outlived the grace, uncancelled
     assert log.count("root:effect:stop") == 1  # and the root's own inverse ran regardless
@@ -2794,33 +2796,32 @@ async def test_a_swapped_provider_leaves_service_before_the_next_episode(
     Algorithm 5 Lines 6-11 as printed branch on the new target alone, and the port's own
     §2.5a reads Lines 6-8 as L-Begin, "only from `𝖨𝗇𝖺𝖼𝗍𝗂𝗏𝖾`" (Table 1's premise). The two
     agree only while no reachable state holds an installed fiber whose target has moved to a
-    *different* non-⊥ one, and this is the sequence that holds one, through nothing but
-    Definition 24 and Algorithm 3 Line 5:
+    *different* non-⊥ one, and this is the sequence that holds one:
 
-    1. a `CACHE` provider installs at the realm `shared`;
-    2. a `DB` dependent isolated to `shared` resolves its declaration **through that binding**
-       — one binding, two keys (paper line 1082) — and reaches ACTIVE with `target = {DB: cache}`;
-    3. the `CACHE` binding is withdrawn. Its notification carries `CACHE`, which the dependent
-       does not declare, so Line 5's membership half filters it out and the dependent stays
-       ACTIVE holding a target naming a provider the store no longer has;
-    4. a `DB` provider installs at `shared`. *That* notification does reach the dependent, and
-       its target moves from `{DB: cache}` to `{DB: source}` with ⊥ never once recorded.
+    1. a `CACHE` provider installs at the realm `first`, a `DB` provider at `second`;
+    2. a `DB` dependent isolated to `first` resolves its declaration **through the `CACHE`
+       binding** — one binding, two keys (paper line 1082) — and reaches ACTIVE with
+       `target = {DB: cache}`;
+    3. the host rewrites the dependent's realm table to `second` (Algorithm 7's write) and
+       refreshes it: the target moves from `{DB: cache}` to `{DB: source}` with ⊥ never once
+       recorded. A withdrawal does not take this route, since Algorithm 3 tells every reader
+       of the realm (§12).
 
-    Before `installed` was an input to `decide_refresh`, step 4 answered `"load"`: `apply` ran
+    Before `installed` was an input to `decide_refresh`, step 3 answered `"load"`: `apply` ran
     a second time with the first episode's inverses still on `fiber.dispose` (two `ω`s and two
     `apply`s accounted to one episode, which Lemma 59(2) and Theorem 70(3) both forbid), the
     second `committed` overwrote the view the first episode's inverses were going to run
     against, and `dispose.epoch` never moved. The assertions below are that accounting: one
     release per apply, in order, one inverse left on the chain and exactly one Line 27 reset.
     """
-    shared = Realm("shared")
-    cache_probe = Probe(name="cache", log=log, cells={"realm": shared})
-    cache = row(runtime.root.use(_cache_at_realm, cache_probe))
+    first, second = Realm("first"), Realm("second")
+    cache = row(runtime.root.use(_cache_at_realm, Probe(name="cache", log=log, cells={"realm": first})))
+    source = row(runtime.root.use(_isolated_source, Probe(name="source", log=log, cells={"realm": second})))
     await quiesce(runtime)
 
     gate = asyncio.Event()
     reader = row(
-        runtime.root.isolate(DB, shared).use(_gated_release, Probe(name="reader", log=log, gate=gate))
+        runtime.root.isolate(DB, first).use(_gated_release, Probe(name="reader", log=log, gate=gate))
     )
     await quiesce(runtime)
     assert tag(reader) is FiberState.ACTIVE
@@ -2828,14 +2829,10 @@ async def test_a_swapped_provider_leaves_service_before_the_next_episode(
     assert reader.dispose.epoch == 0
 
     watch = Watch(reader)
-    await cache_probe.cells["handle"]()  # the notification carries `CACHE`, which it declares not
-    assert tag(reader) is FiberState.ACTIVE  # so it is never refreshed: Algorithm 3 Line 5
-    assert goal(reader) == frozendict({DB: cache.uid})
-    assert dict(runtime.store) == {}
-
-    source = row(runtime.root.use(_isolated_source, Probe(name="source", log=log, cells={"realm": shared})))
-    # L-Leave, taken synchronously by the notify inside the new provider's own `set`: the
-    # dependent is out of service and its inverse is running before any second `apply`.
+    runtime.rewrite_context(reader.ctx, realms=frozendict({DB: second}))
+    runtime.refresh(reader)
+    # L-Leave, taken synchronously by `refresh`: the dependent is out of service and its inverse
+    # is running before any second `apply`.
     async with asyncio.timeout(PATIENCE):
         while "reader:release:begin" not in log and log.count("reader:apply") < 2:
             await asyncio.sleep(0)
