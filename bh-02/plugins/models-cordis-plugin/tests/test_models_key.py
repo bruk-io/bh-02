@@ -70,6 +70,18 @@ async def test_a_command_that_runs_past_its_deadline_is_ended_and_said() -> None
         await command_key("work", "sleep 5", deadline=0.2)
 
 
+@contextlib.contextmanager
+def _killed(noted: Path) -> Iterator[None]:
+    """On the way out, kill the program whose pid a command wrote to `noted`, if it still runs: a
+    test that fails leaves no `sleep` behind."""
+    try:
+        yield
+    finally:
+        if noted.exists() and (written := noted.read_text().strip()):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(written), signal.SIGKILL)
+
+
 def _running(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -88,9 +100,9 @@ async def _gone(pid: int, within: float = 60.0) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "echo $$ > {pid}; exec sleep 30",  # the shell became the program that waits
-        "sleep 30 & echo $! > {pid}; wait",  # the shell waits on a program it started
-        "sh -c 'echo $$ > {pid}; exec sleep 30' | cat",  # a pipeline: two programs, neither the shell
+        "echo $$ > {pid}; exec sleep 600",  # the shell became the program that waits
+        "sleep 600 & echo $! > {pid}; wait",  # the shell waits on a program it started
+        "sh -c 'echo $$ > {pid}; exec sleep 600' | cat",  # a pipeline: two programs, neither the shell
     ],
 )
 async def test_a_row_that_leaves_ends_the_key_command_it_was_waiting_on(tmp_path: Path, command: str) -> None:
@@ -102,25 +114,28 @@ async def test_a_row_that_leaves_ends_the_key_command_it_was_waiting_on(tmp_path
     def asking(ctx: Context, config: None) -> Iterator[Inverse]:
         yield while_up(command_key("work", command.format(pid=noted)), lambda error: None)
 
-    rt = Runtime()
-    row = mounted(rt.root, asking)
-    await rt.settle()
-    async with asyncio.timeout(60):
-        while not (noted.exists() and noted.read_text().strip()):
-            await asyncio.sleep(0.02)
-    pid = int(noted.read_text())
-    assert _running(pid)
-    row.retire()
-    await rt.settle()
-    await _gone(pid)
+    with _killed(noted):
+        rt = Runtime()
+        row = mounted(rt.root, asking)
+        await rt.settle()
+        async with asyncio.timeout(60):
+            while not (noted.exists() and noted.read_text().strip()):
+                await asyncio.sleep(0.02)
+        pid = int(noted.read_text())
+        assert _running(pid)
+        row.retire()
+        await rt.settle()
+        await _gone(pid)
     await rt.shutdown()
 
 
+@pytest.mark.parametrize("cancels", [1, 2])
 async def test_a_key_command_cancelled_before_its_start_returned_ends_with_what_it_started(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancels: int
 ) -> None:
     """On a loaded machine the command already runs while bh-02 has yet to hear that it started:
-    a cancel then ends what it started too, not the shell alone."""
+    a cancel then ends what it started too, not the shell alone, and a second cancel while it
+    waits for the start changes nothing."""
     noted, real_popen = tmp_path / "pid", subprocess.Popen
     asking: asyncio.Future[str]
 
@@ -131,19 +146,17 @@ async def test_a_key_command_cancelled_before_its_start_returned_ends_with_what_
         while not (noted.exists() and noted.read_text().strip()) and time.monotonic() < deadline:
             time.sleep(0.01)
         asking.cancel()
+        if cancels == 2:  # on the next pass of the loop, once the wait has taken the first
+            asyncio.get_running_loop().call_soon(asking.cancel)
         return shell
 
     monkeypatch.setattr(subprocess, "Popen", popen_then_cancel)
-    asking = asyncio.ensure_future(command_key("work", f"sleep 30 & echo $! > {noted}; wait"))
-    with pytest.raises(asyncio.CancelledError):
-        await asking
-    monkeypatch.undo()
-    pid = int(noted.read_text())
-    try:
-        await _gone(pid, within=10)
-    finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+    asking = asyncio.ensure_future(command_key("work", f"sleep 600 & echo $! > {noted}; wait"))
+    with _killed(noted):
+        with pytest.raises(asyncio.CancelledError):
+            await asking
+        monkeypatch.undo()
+        await _gone(int(noted.read_text()), within=10)
 
 
 async def test_a_deadline_is_kept_when_the_command_left_a_program_holding_its_output() -> None:
@@ -200,15 +213,12 @@ def test_a_command_that_reaches_for_the_terminal_neither_stops_nor_changes_it(co
 async def test_a_command_with_a_stopped_program_is_killed_at_its_deadline(tmp_path: Path) -> None:
     """A stopped program runs no handler, so the whole group is killed."""
     noted = tmp_path / "pid"
-    command = f"sleep 30 & kill -STOP $!; echo $! > {noted}; wait"
-    try:
+    command = f"sleep 600 & kill -STOP $!; echo $! > {noted}; wait"
+    with _killed(noted):
         async with asyncio.timeout(4):
             with pytest.raises(ModelsError, match=r"printed no key within 0\.5 s"):
                 await command_key("work", command, deadline=0.5)
         await _gone(int(noted.read_text()))
-    finally:
-        if noted.exists() and _running(pid := int(noted.read_text())):
-            os.kill(pid, signal.SIGKILL)
 
 
 def _named(base_url: str, command: str, ttl_ms: int | None = None) -> Named:

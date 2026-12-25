@@ -326,15 +326,29 @@ async def test_the_list_of_commands_opens_under_it_and_the_palette_and_a_questio
 async def test_at_the_real_clock_and_interval_it_appears_after_a_second_and_counts() -> None:
     """The defaults, undriven: about once a second, so nothing for the first moments, then
     the seconds, counting up. Textual's interval skips the ticks it is late for, so a loaded
-    machine can show 1s then 3s: the count is waited past the first, not through each second."""
+    machine can show 1s then 3s: the count is waited past the first, not through each second.
+    The first count is 1s or 2s, and more only by as long as the event loop was seen to stall."""
     app = BhApp()
+    stalled, beat = 0.0, 0.05
+
+    async def heartbeat() -> None:
+        """Add up how much later than asked the loop woke a sleeper."""
+        nonlocal stalled
+        while True:
+            asleep = time.monotonic()
+            await asyncio.sleep(beat)
+            stalled += max(0.0, time.monotonic() - asleep - beat)
+
     async with app.run_test(size=_SIZE) as pilot:
+        beating = asyncio.ensure_future(heartbeat())
         posted = time.monotonic()
         app.post_message(ReplyStarted())
         await until(pilot, lambda: _line(app) is not None)
         assert time.monotonic() - posted >= 0.9  # nothing before the first tick, a second in
-        first = re.fullmatch(r"Working · ([12])s", _line(app) or "")
-        assert first is not None, _line(app)
-        await until(pilot, lambda: _seconds(app) > int(first[1]))
+        first = _seconds(app)
+        await asyncio.sleep(2 * beat)  # a stall that held the line up is added up by now
+        beating.cancel()
+        assert 1 <= first <= 2 + round(stalled), (first, stalled)
+        await until(pilot, lambda: _seconds(app) > first)
         app.post_message(ReplyEnded())
         await until(pilot, lambda: _line(app) is None)

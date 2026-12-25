@@ -180,8 +180,11 @@ async def run_command(command: str, config: ShellCommandConfig, withheld: Collec
     except asyncio.CancelledError:
         # cancelled before the start returned, when the command may already run: cancelling the
         # start itself would kill the shell alone and leave what it has started
-        with contextlib.suppress(OSError):
-            await _end(await starting)
+        ending = asyncio.ensure_future(_end_once_started(starting))
+        while not ending.done():  # cancelled again: the start and the ending still run to their end
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({ending})
+        ending.result()
         raise
     output = _Output()
     reading = asyncio.ensure_future(output.read(process.stdout))
@@ -202,6 +205,12 @@ async def run_command(command: str, config: ShellCommandConfig, withheld: Collec
         reading.cancel()
         await asyncio.gather(reading, return_exceptions=True)
     return Ran(command, output.text(), None if stopped else process.returncode)
+
+
+async def _end_once_started(starting: asyncio.Future[asyncio.subprocess.Process]) -> None:
+    """End the command `starting` starts, once it has; one that can't start needs no ending."""
+    with contextlib.suppress(OSError):
+        await _end(await starting)
 
 
 async def _exited(process: asyncio.subprocess.Process) -> None:
