@@ -42,8 +42,8 @@ which it was, after what the opening had to tell by then (that the worker was st
 and why).
 
 The model is told what each file made for it, function by function: the input that runs a file
-prints, last, one line of JSON naming each function the file tells and the signature text
-`inspect.signature` gave (or None), and which are told is decided there, in the Python process (the
+prints, last, one line of JSON naming each function the file tells and its signature text, a
+default as `=...` and no annotation (or None), and which are told is decided there, in the Python process (the
 public functions and classes the file defines, or exactly the callables its `__all__` names;
 `_startup_input`). That line is the Python process's, so the host reads it as data and says it in
 pure functions (`startup_ran`, `signed`): control and format characters stripped, each signature
@@ -69,7 +69,7 @@ import os
 import socket
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from sys import executable
 from types import TracebackType
@@ -79,7 +79,17 @@ from host_paths import config_home, walked
 from python_cordis_plugin.python import PYTHON, instructions_for
 from python_cordis_plugin.startup_check import CODES, ELSEWHERE
 
-__all__ = ["Access", "Jailed", "PythonProcess", "PythonProcessConfig", "Rule", "Runner", "worker_argv"]
+__all__ = [
+    "Access",
+    "HeldNames",
+    "Jailed",
+    "Keeper",
+    "PythonProcess",
+    "PythonProcessConfig",
+    "Rule",
+    "Runner",
+    "worker_argv",
+]
 
 _WORKER = Path(__file__).with_name("worker.py")
 # the docstring and type check: a program of its own, run by path in the jail like the worker
@@ -172,6 +182,34 @@ class Rule(Protocol):
     def confined(self) -> bool: ...
 
 
+@runtime_checkable
+class Keeper(Protocol):
+    """What the Python process needs of the `held-names` value: the names a python row held,
+    kept as it leaves, and taken once by the one after it."""
+
+    def keep(self, names: Sequence[str]) -> None: ...
+    def take(self) -> tuple[str, ...]: ...
+
+
+class HeldNames:
+    """The `held-names` value (`Keeper`). Keeping none leaves what is held: a row that ran no
+    input since it took over has nothing of its own, and the names before it are still untold."""
+
+    def __init__(self) -> None:
+        self._names: tuple[str, ...] = ()
+
+    def keep(self, names: Sequence[str]) -> None:
+        self._names = tuple(names) or self._names
+
+    def take(self) -> tuple[str, ...]:
+        names, self._names = self._names, ()
+        return names
+
+
+def _no_keeper() -> Keeper | None:
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class PythonProcessConfig:
     """`root` is the working directory inputs run in; `grace` how long an interrupted input gets
@@ -245,22 +283,37 @@ class _StartupEnded(ConnectionError):
 
 @dataclass(frozen=True, slots=True)
 class _Output:
-    """What running one input produced: what it printed, the error it ended with, if any, the
-    files it opened (absolute paths, each once), and what it was refused (`access`)."""
+    """What running one input produced: what it printed to stdout (`output`) and to stderr, the
+    error it ended with, if any, the files it opened (absolute paths, each once), what it was
+    refused (`access`), and what bh-02 tells before what it printed (`told`)."""
 
     output: str
     error: str | None = None
     touched: tuple[str, ...] = ()
     refused: tuple[str, ...] = ()
+    stderr: str = ""
+    told: str = ""
 
     def text(self) -> str:
         """The input as the model reads it: a refusal last, each in brackets, so it is told
         whether or not the input's code caught the error it raised."""
-        parts = [self.output.rstrip("\n")] if self.output.strip() else []
+        printed = self.told + _streams(self.output, self.stderr)
+        parts = [printed.rstrip("\n")] if printed.strip() else []
         if self.error:
             parts.append(self.error)
         parts += [f"({refused})" for refused in self.refused]
         return "\n".join(parts) or "(no output)"
+
+
+def _streams(output: str, stderr: str) -> str:
+    """What an input printed, as the model reads it: the one stream that has text as it is, and
+    both under their names when both have."""
+    if not stderr.strip():
+        return output
+    if not output.strip():
+        return stderr
+    newline = "\n"
+    return f"stdout:\n{output.rstrip(newline)}\nstderr:\n{stderr}"
 
 
 def _listing(message: Mapping[str, Any]) -> tuple[dict[str, str], int]:
@@ -361,7 +414,7 @@ def _told(asides: Sequence[str]) -> str:
 
 def _bound(line: str) -> tuple[tuple[str, str | None], ...] | None:
     """What the startup input's last line says: the functions the file told, each as its name and
-    the text of its signature (None: `inspect.signature` could not read it), or None when the line is
+    the text of its signature (None: it could not be read), or None when the line is
     not the shape `_startup_input` prints: `{"told": [[name, signature or null], ...]}`. The line is
     the Python process's, so nothing about it is taken on trust: a file can bind any string as a
     name (`globals()[...]`), and one Python could not have written is left out, so it can't word the
@@ -385,9 +438,10 @@ def _bound(line: str) -> tuple[tuple[str, str | None], ...] | None:
 
 
 def signed(name: str, signature: str | None) -> str:
-    """A function as the model is told it: `name` and its `signature` text (`inspect.signature`'s,
-    parentheses included), `name(...)` when there is none. Control and format characters
-    (`_STRIPPED`) are stripped, the file being model-written and a default's repr anything, and
+    """A function as the model is told it: `name` and its `signature` text (parentheses
+    included), `name(...)` when there is none. Control and format characters
+    (`_STRIPPED`) are stripped, the file being model-written and the line that carries the
+    signature the model's to print, and
     the signature, once stripped, is cut at `_CUT` characters and ends in `…` when it was cut."""
     shown = _plain(name)
     if signature is None:
@@ -488,7 +542,8 @@ def _last(output: str) -> str:
 def _startup_input(path: str, source: str | None = None) -> str:
     """The input that runs a startup file in the namespace and prints, last and on a line of its
     own, one line of JSON (`_bound` reads it): the functions the file tells, each the name of a
-    callable and the text of its `inspect.signature`, at most `_READ` characters, or null when that
+    callable and the text of its signature as the namespace listing gives one (`worker._told_signature`:
+    a default is `=...`, no value is formatted), at most `_READ` characters, or null when that
     could not be made. Which are told is point 1 of decision-0006, decided here, where the objects
     are. When the file binds `__all__` (a list or a tuple that is a new or changed object after it
     ran, not one an earlier file left in the namespace), exactly the callables it names, in its
@@ -522,7 +577,7 @@ def _startup_input(path: str, source: str | None = None) -> str:
             *read,
             f"    _bh_code = compile(_bh_source, {path!r}, 'exec')",
             "    exec(_bh_code, globals())",
-            "    import inspect as _bh_inspect, json as _bh_json",
+            "    import inspect as _bh_inspect, json as _bh_json, sys as _bh_sys",
             "    _bh_held = {id(v) for v in _bh_before.values()}",
             "    def _bh_made(v):",  # an object may raise on any attribute: not told then
             "        try:",
@@ -530,9 +585,10 @@ def _startup_input(path: str, source: str | None = None) -> str:
             " and id(v) not in _bh_held and v.__module__ == __name__)",
             "        except Exception:",
             "            return False",
-            "    def _bh_signature(v):",  # a default's repr can be anything, and raise
+            "    def _bh_signature(v):",  # the worker's own, which formats no value
             "        try:",
-            f"            return str(_bh_inspect.signature(v))[:{_READ}]",
+            "            _bh_text = _bh_sys.modules['__main__']._told_signature(v)",
+            f"            return None if _bh_text is None else _bh_text[:{_READ}]",
             "        except Exception:",
             "            return None",
             "    _bh_all = globals().get('__all__')",
@@ -546,8 +602,8 @@ def _startup_input(path: str, source: str | None = None) -> str:
             "{'told': [[n, _bh_signature(globals()[n])] for n in _bh_told]}))",
             "finally:",
             "    for _bh_name in ('_bh_before', '_bh_source', '_bh_code', '_bh_path', '_bh_lines',"
-            " '_bh_inspect', '_bh_json', '_bh_held', '_bh_made', '_bh_signature', '_bh_all', '_bh_told',"
-            " '_bh_name'):",
+            " '_bh_inspect', '_bh_json', '_bh_sys', '_bh_held', '_bh_made', '_bh_signature', '_bh_all',"
+            " '_bh_told', '_bh_name'):",
             "        globals().pop(_bh_name, None)",
         ]
     )
@@ -636,7 +692,9 @@ class PythonProcess:
         *,
         rule: Rule,
         tools: Calls | None = None,
+        keeper: Callable[[], Keeper | None] = _no_keeper,
     ) -> None:
+        self._keeper = keeper  # where the names go as the row leaves, read each time it is asked
         self._runner = runner
         self._rule = rule
         self._tools = tools  # bh-02's other tools, offered to an input as functions
@@ -727,6 +785,13 @@ class PythonProcess:
         self._left = True
         async with self._starting:
             await self._stop()
+        if (keeper := self._keeper()) is not None:
+            keeper.keep(self._held_names())
+
+    def _held_names(self) -> tuple[str, ...]:
+        """The names the namespace held, without the functions the startup files told (a new REPL
+        makes those again), or the ones an earlier worker held that no input has been told of."""
+        return tuple(name for name in self._names if name not in self._startup_told) or self._gone
 
     async def call(self, input: Mapping[str, Any]) -> dict[str, Any]:
         """One call of the `python` tool (CONTRACTS.md: tools): its `code` run as an input,
@@ -828,7 +893,7 @@ class PythonProcess:
                     f"error: the REPL's answer to this input could not be read ({error}); a new "
                     "REPL starts with the next input, without the earlier variables",
                 )
-            return _Output(prefix + ran.output, ran.error, ran.touched, ran.refused) if prefix else ran
+            return replace(ran, told=prefix)
 
     async def _opening(self) -> str:
         """What a new Python process's first input is told before its own output, when there is anything
@@ -839,12 +904,14 @@ class PythonProcess:
         tell by then goes with that (`_StartupEnded.told`, `_pending`): the reason taken from
         `_why` is told nowhere else."""
         why, self._why = (f", because {self._why}" if self._why else ""), ""
+        keeper = self._keeper()
+        kept = keeper.take() if keeper is not None else ()  # an earlier python row's names
         asides = (
             [f"the REPL was started again{why}; what earlier inputs defined is gone"]
-            if self._restarted
+            if self._restarted or kept
             else []
         )
-        earlier, self._gone = gone(self._gone), ()
+        earlier, self._gone = gone(self._gone or kept), ()
         if asides and earlier:
             asides.append(earlier)
         confined = self.confined
@@ -998,6 +1065,7 @@ class PythonProcess:
                     message.get("error"),
                     tuple(str(p) for p in touched) if isinstance(touched, list) else (),
                     tuple(str(r) for r in refused) if isinstance(refused, list) else (),
+                    str(message.get("stderr", "")),
                 )
 
     async def _called(self, question: Mapping[str, Any]) -> dict[str, Any]:
