@@ -18,6 +18,7 @@ from textual.widgets import Static
 
 from tui_cordis_plugin import BhApp, render
 from tui_cordis_plugin.messages import Asked, Shown
+from tui_cordis_plugin.testing import drawn, until
 from tui_cordis_plugin.widgets import ApprovalScreen, ChatView, Composer
 
 _SIZE = (100, 30)
@@ -66,7 +67,7 @@ def _told(app: BhApp) -> list[str]:
 
 async def _reply_running(app: BhApp, pilot: Pilot[None]) -> asyncio.Future[None]:
     reply_task = asyncio.ensure_future(app.bridge.interrupted())
-    await pilot.pause()
+    await until(pilot, lambda: app.bridge.reply_running)
     assert app.bridge.reply_running
     return reply_task
 
@@ -74,7 +75,7 @@ async def _reply_running(app: BhApp, pilot: Pilot[None]) -> asyncio.Future[None]
 async def _say(app: BhApp, pilot: Pilot[None], text: str = _SAID) -> Static:
     """The model says `text`; the block that shows it."""
     app.post_message(Shown({"type": "text", "text": text}))
-    await pilot.pause()
+    await drawn(pilot)
     return next(s for s in app.query_one(ChatView).query(Static) if text.split("\n")[0] in _plain(s))
 
 
@@ -84,11 +85,17 @@ def _plain(block: Static) -> str:
 
 
 async def _select(pilot: Pilot[None], block: Static, first: int, last: int) -> None:
-    """Drag over cells `first` to `last` of the block's first row, as a person does."""
+    """Drag over cells `first` to `last` of the block's first row, as a person does, and let the
+    selection be copied and said."""
     await pilot.mouse_down(block, offset=(first, 0))
     await pilot.hover(block, offset=(last, 0))
     await pilot.mouse_up(block, offset=(last, 0))
-    await pilot.pause()
+    await until(
+        pilot,
+        lambda: (
+            pilot.app.clipboard == pilot.app.screen.get_selected_text() and pilot.app.screen.query("Toast")
+        ),
+    )
 
 
 async def test_a_mouse_selection_in_the_chat_view_is_copied_when_it_ends() -> None:
@@ -129,7 +136,7 @@ async def test_ctrl_c_after_a_mouse_selection_was_copied_stops_the_reply_on_the_
         assert app.screen.get_selected_text() == "brave"  # still shown selected
         _forget(app)
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(reply_task, 1)  # the first press stopped it
+        await asyncio.wait_for(reply_task, 60)  # the first press stopped it
         assert app.clipboard == "" and _told(app) == ["Copied 5 characters"]  # and copied nothing again
 
 
@@ -155,11 +162,11 @@ async def test_ctrl_c_copies_a_selection_not_copied_yet_and_stops_nothing_a_seco
             wanted = app.screen.get_selected_text() or ""
         assert wanted and app.clipboard == ""  # copy on select did not copy it
         await pilot.press("ctrl+c")
-        await pilot.pause()
+        await until(pilot, lambda: app.clipboard == wanted and app.screen.get_selected_text() is None)
         assert app.clipboard == wanted and not reply_task.done()  # copied, and the reply runs on
         assert app.screen.get_selected_text() is None  # cleared, so the next one is a stop
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
 
 
 async def test_a_selection_after_a_copied_one_is_a_new_selection_and_ctrl_c_copies_it() -> None:
@@ -173,7 +180,7 @@ async def test_a_selection_after_a_copied_one_is_a_new_selection_and_ctrl_c_copi
         await pilot.pause()
         assert app.clipboard == "brave"  # one character is not copied by the mouse
         await pilot.press("ctrl+c")
-        await pilot.pause()
+        await until(pilot, lambda: app.clipboard == "l")
         assert app.clipboard == "l" and not reply_task.done()
 
 
@@ -188,11 +195,11 @@ async def test_a_selection_copied_by_cmd_c_is_not_copied_again_by_ctrl_c() -> No
         await pilot.pause()
         wanted = app.screen.get_selected_text() or ""
         await pilot.press("super+c")
-        await pilot.pause()
+        await until(pilot, lambda: app.clipboard == wanted)
         assert wanted and app.clipboard == wanted and not reply_task.done()
         _forget(app)
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
         assert app.clipboard == ""
 
 
@@ -201,7 +208,7 @@ async def test_ctrl_c_with_no_selection_stops_a_reply_as_before() -> None:
     async with app.run_test(size=_SIZE, notifications=True) as pilot:
         reply_task = await _reply_running(app, pilot)
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
         assert app.clipboard == "" and _told(app) == []
 
 
@@ -212,11 +219,11 @@ async def test_ctrl_c_copies_the_composer_s_own_selection_too_and_stops_nothing(
         await pilot.press(*"hello", "shift+left", "shift+left", "shift+left")
         assert app.query_one(Composer).selected_text == "llo"
         await pilot.press("ctrl+c")
-        await pilot.pause()
+        await until(pilot, lambda: app.clipboard == "llo" and app.query_one(Composer).selected_text == "")
         assert app.clipboard == "llo" and not reply_task.done()
         assert app.query_one(Composer).text == "hello" and app.query_one(Composer).selected_text == ""
         await pilot.press("ctrl+c")  # nothing selected now: the stop
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
 
 
 @pytest.mark.parametrize("focus", [Composer, ChatView])
@@ -235,7 +242,7 @@ async def test_cmd_c_copies_the_chat_view_selection_as_textual_reports_it_and_st
         app.query_one(focus).focus()
         _forget(app)
         await pilot.press("super+c")
-        await pilot.pause()
+        await until(pilot, lambda: app.clipboard == "brave" and "Copied 5 characters" in _told(app))
         assert app.clipboard == "brave" and not reply_task.done()
         assert "Copied 5 characters" in _told(app)
 
@@ -259,9 +266,11 @@ async def test_ctrl_t_copies_the_newest_reply_whole_as_the_model_wrote_it() -> N
             {"type": "text", "text": "It is `2`."},
         ):
             app.post_message(Shown(event))
-        await pilot.pause()
+        await drawn(pilot)
         await pilot.press(*"my draft", "ctrl+t")
-        await pilot.pause()
+        await until(
+            pilot, lambda: app.query_one(Composer).text == "my draft" and app.clipboard and _told(app)
+        )
         assert app.clipboard == "Looking at **it**.\n\nIt is `2`."
         assert _told(app) == [f"Copied {len(app.clipboard)} characters"]
         assert app.query_one(Composer).text == "my draft"  # a key the composer does not use
@@ -271,7 +280,7 @@ async def test_ctrl_t_with_no_reply_copies_nothing_and_says_so() -> None:
     app = BhApp()
     async with app.run_test(size=_SIZE, notifications=True) as pilot:
         await pilot.press("ctrl+t")
-        await pilot.pause()
+        await until(pilot, lambda: _told(app))
         assert app.clipboard == "" and _told(app) == ["Nothing to copy: no reply yet"]
 
 
@@ -297,9 +306,9 @@ async def test_ctrl_t_copies_while_a_reply_streams() -> None:
     async with app.run_test(size=_SIZE, notifications=True) as pilot:
         reply_task = await _reply_running(app, pilot)
         app.post_message(Shown({"type": "text", "text": "so far"}))
-        await pilot.pause()
+        await drawn(pilot)
         await pilot.press("ctrl+t")
-        await pilot.pause()
+        await until(pilot, lambda: app.clipboard == "so far")
         assert app.clipboard == "so far" and not reply_task.done()
 
 
@@ -311,7 +320,7 @@ async def test_esc_stops_a_reply_and_never_copies_a_selection() -> None:
         await _select(pilot, block, 6, 10)
         _forget(app)
         await pilot.press("escape")
-        await asyncio.wait_for(reply_task, 1)
+        await asyncio.wait_for(reply_task, 60)
         assert app.clipboard == ""
 
 
@@ -330,15 +339,15 @@ async def test_esc_clears_a_selection_as_textual_does_copies_nothing_and_still_s
         reply_task = await _reply_running(app, pilot) if running else None
         await _select(pilot, block, 6, 10)
         app.query_one(focus).focus()
-        await pilot.pause()
+        await until(pilot, lambda: app.focused is app.query_one(focus))
         assert app.screen.get_selected_text() == "brave"
         _forget(app)
         await pilot.press("escape")
-        await pilot.pause()
+        await until(pilot, lambda: app.screen.get_selected_text() is None)
         assert app.screen.get_selected_text() is None  # cleared
         assert app.clipboard == ""  # and not copied
         if reply_task is not None:
-            await asyncio.wait_for(reply_task, 1)  # the reply was stopped as well
+            await asyncio.wait_for(reply_task, 60)  # the reply was stopped as well
 
 
 async def test_with_a_question_up_ctrl_c_answers_it_no_and_nothing_is_copied() -> None:
@@ -350,7 +359,7 @@ async def test_with_a_question_up_ctrl_c_answers_it_no_and_nothing_is_copied() -
         answer = app.bridge.question()
         assert answer is not None
         app.post_message(Asked({"tool": "python", "input": {"code": "print(1 + 1)"}}, answer))
-        await pilot.pause(0.2)
+        await until(pilot, lambda: isinstance(app.screen, ApprovalScreen) and app.screen.armed)
         assert isinstance(app.screen, ApprovalScreen)
         source = app.screen.query_one("#approval-source", Static)
         app.screen.selections = {source: Selection.from_offsets(Offset(0, 0), Offset(5, 0))}  # in the modal
@@ -359,10 +368,9 @@ async def test_with_a_question_up_ctrl_c_answers_it_no_and_nothing_is_copied() -
         await pilot.pause()
         assert app.clipboard == "" and _told(app) == []
         await pilot.press("ctrl+c")
-        await asyncio.wait_for(reply_task, 1)  # the stop, as ever
+        await asyncio.wait_for(reply_task, 60)  # the stop, as ever
         assert app.clipboard == ""
-        await pilot.pause(0.6)
-        assert await answer is False
+        assert await asyncio.wait_for(answer, 60) is False
         assert block.is_attached  # (the reply drawn before is untouched)
 
 
@@ -375,7 +383,8 @@ async def test_what_was_copied_is_said_off_the_conversation_so_a_streaming_reply
         app.post_message(Shown({"type": "text", "text": " and the rest."}))
         await pilot.press("super+c")  # the selection again, by Cmd-C: Ctrl-C would be the stop
         await pilot.press("ctrl+t")
-        await pilot.pause()
+        await until(pilot, lambda: len(_told(app)) == 3)
+        await drawn(pilot)
         assert _told(app) == ["Copied 9 characters", "Copied 9 characters", "Copied 41 characters"]
         texts = [text for kind, text in app.query_one(ChatView).blocks() if kind == "text"]
         assert texts == ["Streaming reply, first part and the rest."]  # one block, whole

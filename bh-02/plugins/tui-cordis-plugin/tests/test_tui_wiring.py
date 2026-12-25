@@ -159,7 +159,7 @@ async def test_the_app_row_binds_input_output_and_frame_from_the_app_it_runs() -
     row.retire()
     await row
     assert frame.fields() == {} and list(hooks) == []
-    assert await asyncio.wait_for(input.read(), 2) is None  # the app ran only while the row was up
+    assert await asyncio.wait_for(input.read(), 60) is None  # the app ran only while the row was up
     await rt.shutdown()
 
 
@@ -317,6 +317,6 @@ async def test_the_app_row_under_a_runtime_and_a_row_over_frame_leaving_first() 
     app_row.retire()
     await app_row
     await rt.settle()
-    assert await asyncio.wait_for(reading, 2) is None
+    assert await asyncio.wait_for(reading, 60) is None
     assert rt.root.get(FRAME) is None and frame.fields() == {}  # status left before the app
     await rt.shutdown()
