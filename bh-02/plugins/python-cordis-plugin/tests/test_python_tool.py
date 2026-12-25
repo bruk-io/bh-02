@@ -1896,6 +1896,49 @@ async def test_a_row_that_leaves_while_a_worker_is_starting_stops_that_one_too()
     await rt.shutdown()
 
 
+async def test_a_row_that_leaves_while_an_ended_worker_is_being_stopped_starts_no_other() -> None:
+    """A call whose worker ended between inputs stops it before it starts another; a row that
+    leaves during that stop has nothing left to stop a new worker, so none is started."""
+    mechanism = _Counted()
+    stopping, released = asyncio.Event(), asyncio.Event()
+
+    class Ending(_Counted):
+        async def start(self, argv_for: Callable[[str], Sequence[str]], *, cwd: str) -> Any:
+            started = await mechanism.start(argv_for, cwd=cwd)
+
+            class Ended:
+                """A worker its jail has ended, whose first stop waits."""
+
+                def __getattr__(self, name: str) -> Any:
+                    return getattr(started, name)
+
+                def ended(self) -> str:
+                    return "its jail ended it"
+
+                async def stop(self) -> None:
+                    if not stopping.is_set():
+                        stopping.set()
+                        await released.wait()
+                    await started.stop()
+
+            return Ended()
+
+    rt, row, brokers = await _row_up(Runner(Ending()))
+    run = brokers.tools["python"][1]
+    async with asyncio.timeout(10):
+        calling = asyncio.ensure_future(run({"code": "1 + 1"}))
+        await stopping.wait()
+        row.retire()
+        await row
+        await rt.settle()
+        released.set()
+        answered = await calling
+    assert "this input did not run" in answered["content"], answered
+    assert len(mechanism.started) == 1
+    await _stopped(mechanism.started)
+    await rt.shutdown()
+
+
 async def test_a_worker_the_row_could_not_connect_to_is_stopped() -> None:
     """A setup that raises has yielded no inverse for the worker it started, so the process stops
     it itself."""

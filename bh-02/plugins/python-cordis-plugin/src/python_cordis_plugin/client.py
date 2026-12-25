@@ -790,7 +790,7 @@ class PythonProcess:
                         "not run; the next input tries again, and if it keeps failing, tell the "
                         "person (`/restart python` starts the row afresh)",
                     )
-                if self._left:  # as it started: `__aexit__` waits to stop it
+                if self._left:  # none was started, or one `__aexit__` is waiting to stop
                     return _Output("", _LEFT)
                 self._restarted = True
             prefix, self._pending = (f"({self._pending})\n" if self._pending else ""), ""
@@ -1080,8 +1080,13 @@ class PythonProcess:
         return message
 
     async def _start(self) -> None:
+        """Start a worker, unless the row has left: nothing would stop one started then."""
         root = str(Path(self._config.root).resolve())
         async with self._starting:
+            # asked here, where leaving cannot come between: a caller may have awaited since it
+            # last asked, and `__aexit__` run to its end meanwhile
+            if self._left:
+                return
             try:
                 self._process = self._worker = await self._runner.start(worker_argv, cwd=root)
                 self._reader, self._writer = await asyncio.open_unix_connection(
