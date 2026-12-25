@@ -35,9 +35,10 @@ DESIGN.md §4.2's seven steps, as this file realizes them:
 5. the same input sequence under a different interleaving, compared with `store_equiv` and, up
    to a `calculus.rename` bijection, with `state_equiv` (Theorem 80);
 6. the same run captured as a `trace.Trace` and replayed through `calculus.apply_step` as the
-   oracle: Theorem 68's counterfactual is `trace.replay(skip={n})`, Corollary 69's is the same
-   replay at a closed episode, Lemma 78 is `trace.transpose` and Lemma 79 is
-   `trace.delete_episode`. **This asyncio-versus-calculus pass is an extrapolation, not an
+   oracle: Theorem 68's counterfactual is the other fibers' `calculus.state_map`s composed
+   (`_counterfactual`; `trace.replay(skip={n})` checks premises a state map does not have),
+   Corollary 69's is the same composition at a closed episode, Lemma 78 is `trace.transpose` and
+   Lemma 79 is `trace.delete_episode`. **This asyncio-versus-calculus pass is an extrapolation, not an
    instance of the theorems**: the theorems quantify over sequences of *rules*, and the shell's
    trace is one such sequence only insofar as `test_shell_conforms_to_the_calculus` establishes
    that it is;
@@ -90,8 +91,9 @@ vacuously.
 """
 
 import asyncio
+import dataclasses
 import random
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -110,12 +112,14 @@ from cordis import (
     Key,
     KeyEq,
     Runtime,
+    Store,
     Uid,
     calculus,
     component,
     trace,
 )
 from cordis.calculus import EqLookup, Root, Row, Spec, Stage, State, Step
+from cordis.decisions import digest
 from cordis.trace import Episode, Trace, Violation
 
 PATIENCE = 10.0
@@ -349,10 +353,34 @@ def _releasing(config: Script, /) -> Inverse:
 
 
 def _entered(ctx: Any, config: Script, /) -> None:
-    """What every recording component does first: acquire, and report the fiber it is running
-    as - which is how the journal's names carry the uids the runtime drew."""
+    """What every recording component does first: acquire, report the fiber it is running as -
+    which is how the journal's names carry the uids the runtime drew - and arm the effect whose
+    inverse reads the live store once the rest of the accumulator has run.
+
+    Armed before anything else, it is the oldest entry on the accumulator and so the last to
+    revert (Definition 18): what it reads is `g_n^u(γ^u)` as the runtime left it, and a
+    recovery that skips, reorders or truncates the accumulator either reads something else or
+    never reaches it.
+    """
     config.ledger.acquire(config.name)
     config.journal.add("enter", config.name, ctx.fiber.uid)
+    host = ctx.host
+
+    def arming() -> Inverse:
+        def unwound() -> None:
+            config.journal.add("unwound", config.name, host.store)
+
+        return unwound
+
+    ctx.effect(arming)
+    _resolution(ctx, config)
+
+
+def _resolution(ctx: Any, config: Script, /) -> None:
+    """Report whether this iteration runs against the resolution its episode committed to
+    (Theorem 71's eq. 58), read off the **live** fiber at the start of the iteration."""
+    fiber = ctx.fiber
+    config.journal.add("resolution", config.name, fiber.target == digest(fiber.committed))
 
 
 async def _provide_db(ctx: Any, config: Script) -> AsyncIterator[Inverse | None]:
@@ -484,9 +512,11 @@ async def _two_stage(ctx: Any, config: Script) -> AsyncIterator[Inverse | None]:
     config.journal.add("stage", config.name, ("provide", LEFT, "left"))
     ctx.set(LEFT, "left")
     yield _releasing(config)
+    _resolution(ctx, config)
     await asyncio.sleep(0)
     config.journal.add("stage", config.name, ("read",))
     yield None
+    _resolution(ctx, config)
     config.journal.add("finish", config.name)
 
 
@@ -497,6 +527,7 @@ async def _raises_on_second_iteration(ctx: Any, config: Script) -> AsyncIterator
     _entered(ctx, config)
     config.journal.add("stage", config.name, ("read",))
     yield _releasing(config)
+    _resolution(ctx, config)
     config.journal.add("raise", config.name)
     raise RuntimeError(f"{config.name} failed on its second iteration")
 
@@ -535,6 +566,22 @@ that shape is asserted."""
 
 
 @dataclass(frozen=True, slots=True)
+class Unwound:
+    """One recovery as the runtime performed it, read when its last inverse ran."""
+
+    uid: Uid
+    taken: int
+    """How many steps of the history had been taken."""
+
+    store: Store
+    """What the **live** store held."""
+
+    midway: frozenset[Uid]
+    """The other fibers whose recovery had begun and not ended, whose bindings the history's
+    atomic L-Unload has withdrawn and the runtime may still hold."""
+
+
+@dataclass(frozen=True, slots=True)
 class Capture:
     """One live run as a `calculus` history, plus what the projector supplied itself."""
 
@@ -551,6 +598,9 @@ class Capture:
 
     names: Mapping[str, Uid]
     """Each recording component's ledger name against the uid the runtime drew for it."""
+
+    unwound: tuple[Unwound, ...]
+    """Each recovery the runtime performed."""
 
 
 @dataclass(slots=True)
@@ -719,6 +769,8 @@ def _capture(journal: Journal, live: Mapping[Uid, FiberState], /) -> Capture:
 
     taken: dict[str, int] = {}
     entered: dict[str, int] = {}
+    unwound: list[Unwound] = []
+    midway: set[Uid] = set()
 
     def forward(name: str, /) -> None:
         """The step the next reported stage of `name` is.
@@ -769,6 +821,11 @@ def _capture(journal: Journal, live: Mapping[Uid, FiberState], /) -> Capture:
                     f"teach the projector which episode a repeated one closes"
                 )
                 take(Step("L-Unload", uids[name]))
+                midway.add(uids[name])
+            case ("unwound", str() as name, held):
+                uid = uids[name]
+                midway.discard(uid)
+                unwound.append(Unwound(uid, len(steps), held, frozenset(midway)))
             case ("remove", str() as name):
                 take(Step("O-Remove", uids[name]))
             case _:
@@ -801,6 +858,7 @@ def _capture(journal: Journal, live: Mapping[Uid, FiberState], /) -> Capture:
         trace=Trace(initial=State(fibers=frozendict(), next_uid=1), steps=tuple(steps)),
         inserted=tuple(inserted),
         names=dict(uids),
+        unwound=tuple(unwound),
     )
 
 
@@ -964,36 +1022,61 @@ def _closed(capture: Capture, uid: Uid, /) -> tuple[Episode, ...]:
     return tuple(episode for episode in trace.episodes(capture.trace, uid) if episode.end is not None)
 
 
-LEAVES = ("consume_db", "diamond_sink", "provide_counter")
-"""The recording components **no other** component declares a key of.
+def _instantiating(state: State, /) -> frozenset[Uid]:
+    """The fibers whose program instantiates, the ones Theorem 68's hypothesis excludes."""
+    return frozenset(
+        uid
+        for uid, row in state.fibers.items()
+        if isinstance(row.apply, tuple)
+        and any(isinstance(token, Stage) and token.kind == "instantiate" for token in row.apply)
+    )
 
-Omitting one of these from a replay leaves every retained step's premises satisfied, which is
-what makes Theorem 68's counterfactual a *history* at them and not merely a composition of state
-maps. `_recoverable` says why that distinction decides which episodes eq. 55 can be read at
-here, and `test_recovery_exactness` requires these to be among the episodes it checks."""
 
+def _counterfactual(
+    capture: Capture, reached: tuple[State, ...], uid: Uid, episode: Episode, upto: int, /
+) -> State:
+    """Eq. 55's right side: the state maps `Ψ^t` of the other fibers' steps in `[b, upto)`,
+    composed and applied to `γ^b`.
 
-def _recoverable(capture: Capture, uid: Uid, episode: Episode, upto: int, /) -> State | None:
-    """Theorem 68's counterfactual at `[b, upto)`, or `None` where it is not a history.
+    A state map has no premises, so this is defined at every window, where a `trace.replay`
+    that omits `n` is not: omit a provider and a retained L-Begin of its dependent loses the
+    premise it was taken under, although the theorem still reads the map. `Ψ^t` is the map of
+    the step **as it was taken**, so the acting fiber's program and accumulator are read off
+    `γ^t` and its table off the counterfactual; a lift whose key is gone writes nothing (paper
+    section 3.2.1).
 
-    Eq. 55's right side is a composition of **state maps** `Ψ^t`, which have no premises;
-    `trace.replay` is the stronger object, re-applying whole *steps* and holding each retained
-    one to its own premises - "which is itself the content of Lemma 60" (§1.8b). The two part
-    company at exactly one kind of fiber: omit a **provider** and a retained L-Begin that
-    resolved a key to it loses its premise, so the counterfactual is not a history of the rules
-    and `replay` refuses it.
-
-    That refusal is the theorem's own reading, not a failure of it - the paper reads the right
-    side "as the state reached had `n` never begun" and says so only under a hypothesis of the
-    same shape (paper lines 2361-2362, on the fibers `n` instantiates). So a window `replay`
-    refuses is reported as unavailable here rather than asserted over, and the callers assert
-    that the windows they *did* read cover the fibers nothing depends on (`LEAVES`), where no
-    such hypothesis is needed at all.
+    Theorem 68 assumes no fiber `n` instantiates takes a step in the window (paper lines
+    2361-2362), so callers leave the instantiating fibers out.
     """
-    try:
-        return trace.replay(capture.trace, skip={uid}, window=(episode.begin + 1, upto))
-    except Violation:
-        return None
+    state = reached[episode.begin + 1]
+    for t in range(episode.begin + 1, upto):
+        step = capture.trace.steps[t]
+        acting = reached[t].fibers.get(step.uid)
+        if step.uid == uid or acting is None:
+            continue
+        held = state.fibers.get(step.uid)
+        grafted = replace(acting, table=frozendict() if held is None else held.table)
+        state = calculus.state_map(
+            State(fibers=frozendict({**state.fibers, step.uid: grafted}), next_uid=state.next_uid), step
+        )
+    return state
+
+
+def _holding(store: Store, /) -> State:
+    """A live store as a state `store_equiv` can read: every binding in one row's table."""
+    row = Row(
+        inject=frozendict(),
+        provide=frozenset(),
+        apply=None,
+        parent=Root,
+        table=store,
+        retired=False,
+        state=FiberState.ACTIVE,
+        remaining=(),
+        accumulator=(),
+        committed=frozendict(),
+    )
+    return State(fibers=frozendict({0: row}), next_uid=1)
 
 
 # --- Definition 58, Lemma 59, Theorem 64: the per-step results --------------------------------
@@ -1376,13 +1459,21 @@ async def test_resolution_coherence_over_histories(seed: int) -> None:
     leaves LOADING by the diverting exit like any other abort, so the theorem holds of it and
     needs no special case - which is the same point R-G makes about `well_formed`.
 
+    Eq. 58 itself - every iteration runs with `target = ω` - is read off the **runtime**, at the
+    start of each iteration (`_resolution`): the history alone cannot say it, its projector
+    taking only steps the rules admit. `two_stage` is retired while still `LOADING`, so the run
+    holds a transition whose target moves between two of its iterations.
+
     One thing an integrator should not have to rederive: an exit of `"L-Divert"` can be a step
-    the projector **supplied** rather than one the journal showed, so the two exits this test
-    *requires* to have been read are `L-Finish` and `L-Divert-Fail` - both of which only ever
-    come from an observed event (`_capture.forward` and the `"raise"` case). The per-episode
-    check still admits a supplied L-Divert, correctly: a repair is a real step of the rules.
+    the projector **supplied** rather than one the journal showed. The two_stage diversion is
+    observed (`_capture.forward`, a load that reported no end); the per-episode check admits a
+    supplied one, correctly: a repair is a real step of the rules.
     """
-    recorded = await _recorded(seed, components=RECORDING_FAILING, retire=_some)
+    recorded = await _recorded(seed, components=RECORDING_FAILING, retire=_some, during=("two_stage",))
+    iterations = [event for event in recorded.journal.events if event[0] == "resolution"]
+    assert all(event[2] for event in iterations), (
+        f"an iteration ran against a resolution its episode had not committed to: {iterations}"
+    )
     reached = trace.states(recorded.capture.trace)
     rank = {FiberState.LOADING: 0, FiberState.ACTIVE: 1, FiberState.UNLOADING: 2}
     exits = {"L-Finish", "L-Divert", "L-Divert-Fail"}
@@ -1406,8 +1497,8 @@ async def test_resolution_coherence_over_histories(seed: int) -> None:
                 f"gives exactly two exits: an L-Finish or a diverting one"
             )
             seen_exits.add(leaving.rule)
-    assert {"L-Finish", "L-Divert-Fail"} <= seen_exits, (
-        f"the captured history does not read both of Theorem 71's exits: {sorted(seen_exits)}"
+    assert {"L-Finish", "L-Divert", "L-Divert-Fail"} <= seen_exits, (
+        f"the captured history does not read every one of Theorem 71's exits: {sorted(seen_exits)}"
     )
 
 
@@ -1588,9 +1679,13 @@ def _operation_keys(row: Row, /) -> frozenset[Key[Any, Any]]:
 
 
 def _pairwise_independent(one: Row, other: Row, /) -> bool:
-    """Definition 65's disjunction: not entangled, or every shared operation key commutes."""
-    if not _entangled(one, other):
-        return True
+    """Definition 65's disjunction, which comes to one test for these programs.
+
+    Entangled, the pair needs every key both operate at to be commutative. Not entangled, it has
+    to be independent in Definition 42's sense, and Theorem 47 gives that from disjoint
+    provisions and declarations **and** the same commutativity at the shared operation keys
+    (two consumers of one provider's key are not entangled, and do not commute by being so).
+    """
     return all(key.commutative for key in _operation_keys(one) & _operation_keys(other))
 
 
@@ -1639,10 +1734,18 @@ async def test_independence_is_free(seed: int) -> None:
             committed=None,
         )
 
+    def consuming(key: Key[Any, Any], /) -> Row:
+        return dataclasses.replace(operating(key), provide=frozenset())
+
     assert not DB.commutative
     assert IDS.commutative
     assert not _pairwise_independent(operating(DB), operating(DB))
     assert _pairwise_independent(operating(IDS), operating(IDS))
+    # Two consumers of a key a third fiber provides are not entangled, and Theorem 47 still
+    # needs the key commutative for them to be independent.
+    assert not _entangled(consuming(DB), consuming(DB))
+    assert not _pairwise_independent(consuming(DB), consuming(DB))
+    assert _pairwise_independent(consuming(IDS), consuming(IDS))
 
 
 # --- Theorem 68, Corollary 69: recovery ------------------------------------------------------
@@ -1653,54 +1756,71 @@ async def test_recovery_exactness(seed: int) -> None:
     """**Theorem 68**: applying `n`'s accumulator at `γ^u` leaves every fiber's table where the
     intervening steps of the other fibers would have left it from `γ^b` (eq. 55).
 
-    The counterfactual is `trace.replay(window=(b, u), skip={n})`, and the left side is `n`'s
-    accumulator applied at `γ^u` - `apply_step` with an L-Unload, which is total in `(state,
-    step)` precisely so that a step can be evaluated away from the state it was taken at (paper
-    lines 2023-2024). The comparison is `≃_K`: the theorem puts the control fields outside it.
+    The counterfactual is `_counterfactual`, and the left side is `n`'s accumulator applied at
+    `γ^u` - `apply_step` with an L-Unload, which is total in `(state, step)` precisely so that a
+    step can be evaluated away from the state it was taken at (paper lines 2023-2024). The
+    comparison is `≃_K`: the theorem puts the control fields outside it. Every window of every
+    closed episode is read, providers' included, apart from a fiber that instantiates, which is
+    the theorem's own hypothesis (paper lines 2361-2362).
 
-    The parent is excluded, as the theorem's own reading requires: "no fiber `n` instantiates
-    takes a step in `[b, u)`, since a fiber `n` instantiates is one that would not be there to
-    take it" (paper lines 2361-2362). A window whose counterfactual is not a *history* is
-    excluded for the reason `_recoverable` gives, and the fibers nothing depends on - where no
-    such exclusion can apply - are required to be among the ones read.
+    That reads the calculus alone, so it is read a second time against the runtime: at each
+    recovery the runtime performed, the **live** store is the counterfactual too. A runtime that
+    dropped, truncated or reordered an accumulator fails there.
     """
     recorded = await _recorded(seed, retire=_all)
-    reached = trace.states(recorded.capture.trace)
-    instantiating = {
-        uid
-        for uid, row in reached[-1].fibers.items()
-        if isinstance(row.apply, tuple)
-        and any(isinstance(token, Stage) and token.kind == "instantiate" for token in row.apply)
-    }
+    capture = recorded.capture
+    reached = trace.states(capture.trace)
+    instantiating = _instantiating(reached[-1])
     checked: set[str] = set()
-    windows = 0
+    live: set[str] = set()
     intervening = 0
-    for name, uid in sorted(recorded.capture.names.items()):
+    entangled = 0
+    for name, uid in sorted(capture.names.items()):
         if uid in instantiating:
             continue
-        for episode in _closed(recorded.capture, uid):
+        provides = reached[-1].fibers[uid].provide
+        dependents = {other for other, row in reached[-1].fibers.items() if provides & frozenset(row.inject)}
+        reads = tuple(read for read in capture.unwound if read.uid == uid)
+        closed = _closed(capture, uid)
+        assert len(reads) == len(closed), (
+            f"fiber {uid} closed {len(closed)} episodes and the runtime ran its last inverse "
+            f"{len(reads)} times, so a recovery did not apply the whole accumulator"
+        )
+        for episode, read in zip(closed, reads, strict=True):
             assert episode.end is not None
             for moment in range(episode.begin + 1, episode.end + 1):
-                counterfactual = _recoverable(recorded.capture, uid, episode, moment)
-                if counterfactual is None:
-                    continue
+                counterfactual = _counterfactual(capture, reached, uid, episode, moment)
                 recovered = calculus.apply_step(reached[moment], Step("L-Unload", uid))
                 assert calculus.store_equiv(recovered, counterfactual, EQ), (
                     f"fiber {uid}'s accumulator at step {moment} does not recover the "
                     f"counterfactual: {_values(recovered)} against {_values(counterfactual)}"
                 )
                 checked.add(name)
-                windows += 1
-                intervening += sum(
-                    1 for step in recorded.capture.trace.steps[episode.begin + 1 : moment] if step.uid != uid
-                )
-    assert set(LEAVES) <= checked, f"eq. 55 was not read at {sorted(set(LEAVES) - checked)}"
-    assert windows > len(LEAVES), "every window read was a fiber's own `γ^b ≃ γ^b`"
+                between = capture.trace.steps[episode.begin + 1 : moment]
+                intervening += sum(1 for step in between if step.uid != uid)
+                entangled += any(step.rule == "L-Begin" and step.uid in dependents for step in between)
+            expected = _counterfactual(capture, reached, uid, episode, read.taken)
+            settled = frozenset(
+                key
+                for other, row in reached[-1].fibers.items()
+                if other not in read.midway
+                for key in row.provide
+            )
+            assert calculus.store_equiv_at(_holding(read.store), expected, settled, EQ), (
+                f"the live store after fiber {uid}'s recovery is not the counterfactual: "
+                f"{_values(_holding(read.store))} against {_values(expected)}"
+            )
+            live.add(name)
+    closing = {name for name, uid in capture.names.items() if uid not in instantiating}
+    assert checked == closing, f"eq. 55 was not read at {sorted(closing - checked)}"
+    assert live == closing, f"the runtime's recovery was not read at {sorted(closing - live)}"
     # eq. 55's content is that the *other* fibers' intervening steps land where the accumulator
     # leaves them, so a run of windows that held no step of another fiber would be the identity
-    # read many times. `windows > len(LEAVES)` alone does not exclude that: `moment =
-    # episode.begin + 1` is an empty window, and so is one whose every step is the fiber's own.
+    # read many times.
     assert intervening, "no window read held a step of another fiber, so eq. 55 reduced to `γ^b ≃ γ^b`"
+    # Lemma 67(1) and (3)'s case: a dependent began inside its provider's episode, where the
+    # history without the provider is not a history of the rules and only the state maps speak.
+    assert entangled, "eq. 55 was never read across a dependent's L-Begin"
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -1716,6 +1836,7 @@ async def test_terminal_recovery_empties_the_table(seed: int) -> None:
     """
     recorded = await _recorded(seed, retire=_all)
     reached = trace.states(recorded.capture.trace)
+    instantiating = _instantiating(reached[-1])
     closed = 0
     compared: set[str] = set()
     for name, uid in sorted(recorded.capture.names.items()):
@@ -1724,16 +1845,17 @@ async def test_terminal_recovery_empties_the_table(seed: int) -> None:
             end = reached[episode.end + 1]
             assert not end.fibers[uid].table, f"fiber {uid}'s table is not empty after its L-Unload"
             closed += 1
-            counterfactual = _recoverable(recorded.capture, uid, episode, episode.end)
-            if counterfactual is None:
+            if uid in instantiating:
                 continue
+            counterfactual = _counterfactual(recorded.capture, reached, uid, episode, episode.end)
             assert calculus.store_equiv(end, counterfactual, EQ), (
                 f"fiber {uid}'s final state is not the counterfactual: {_values(end)} against "
                 f"{_values(counterfactual)}"
             )
             compared.add(name)
     assert closed == len(recorded.capture.names), "a fiber's episode did not close"
-    assert set(LEAVES) <= compared, f"eq. 56 was not read at {sorted(set(LEAVES) - compared)}"
+    closing = {name for name, uid in recorded.capture.names.items() if uid not in instantiating}
+    assert compared == closing, f"eq. 56 was not read at {sorted(closing - compared)}"
     assert all(fiber.state is FiberState.INACTIVE for fiber in recorded.runtime.rows())
     assert recorded.ledger.balanced(), (
         f"the ledger is not balanced after everything retired: "
@@ -2135,6 +2257,107 @@ async def test_quiescent_equals_static_load(confluent: tuple[Component[Any], ...
         f"{_values(_projected(runtime))} against {_values(_projected(fresh))}"
     )
     assert {fiber.name for fiber in fresh.rows() if fiber.state is FiberState.ACTIVE} == survived
+
+
+def _stepping(
+    value: str, /, *, inject: tuple[Key[Any, Any], ...] = (), provide: Key[Any, Any] | None = None, name: str
+) -> Component[Ledger]:
+    """A component of two iterations with a suspension between them, so that a retirement can
+    reach it, or its provider, while it is `LOADING`. It acquires once, reads what it declares,
+    and installs what it read into what it provides, so a load against the wrong resolution
+    reads differently at the endpoint."""
+
+    async def apply(ctx: Any, ledger: Ledger) -> AsyncIterator[Inverse | None]:
+        ledger.acquire(name)
+        yield lambda: ledger.release(name)
+        read = tuple(ctx[key] for key in inject)
+        await asyncio.sleep(0)
+        if provide is not None:
+            ctx.set(provide, "/".join((value, *read)))
+        yield None
+
+    return _written(apply, inject=inject, provide=() if provide is None else (provide,), name=name)
+
+
+_FIRST_DB = _stepping("db1", provide=DB, name="first_db")
+_SECOND_DB = _stepping("db2", provide=DB, name="second_db")
+_ORCHESTRATED: tuple[Component[Ledger], ...] = (
+    _FIRST_DB,
+    _stepping("cache", inject=(DB,), provide=CACHE, name="cache"),
+    _stepping("sink", inject=(CACHE,), name="sink"),
+    _stepping("port", provide=PORT, name="port"),
+    _stepping("leaf", inject=(DB,), name="leaf"),
+)
+
+
+async def _orchestrated(turns: Callable[[], Awaitable[None]], /) -> tuple[State, dict[str, Any], Ledger]:
+    """One schedule of **one** orchestration: the load, the provider's retirement and removal,
+    a replacement provider, and the retirement of a consumer. `turns` is what happens between
+    two orchestration steps, which is all a schedule may choose; the removal waits for its
+    premises, as O-Remove must."""
+    runtime = Runtime()
+    ledger = Ledger()
+    issued: dict[str, Fiber] = {}
+    async with asyncio.timeout(PATIENCE):
+        for entry in _ORCHESTRATED:
+            issued[entry.name] = _row(runtime.root.use(entry, ledger))
+            await turns()
+        issued["first_db"].retire()
+        await turns()
+        await issued["first_db"]
+        runtime.remove(issued["first_db"])
+        await turns()
+        issued["second_db"] = _row(runtime.root.use(_SECOND_DB, ledger))
+        await turns()
+        issued["leaf"].retire()
+        await turns()
+    await _quiesce(runtime)
+    state = _projected(runtime)
+    named = {fiber.uid: fiber.name for fiber in runtime.rows()}
+    reading: dict[str, object] = {
+        fiber.name: (
+            fiber.state,
+            fiber.retired,
+            sorted(named[impl.fiber.uid] for impl in (_row(fiber).committed or {}).values()),
+        )
+        for fiber in runtime.rows()
+    }
+    reading["store"] = _values(state)
+    return state, reading, ledger
+
+
+async def test_confluence_over_retirement_and_replacement() -> None:
+    """**Theorem 80** (confluence) where scheduling can matter: the same orchestration steps,
+    with a provider retired and replaced and a consumer retired, under schedules that put each
+    of them while fibers are mid-load, mid-unload or settled, reach one state (Lemma 79's closed
+    episodes leave no trace)."""
+
+    def turning(rng: random.Random, /) -> Callable[[], Awaitable[None]]:
+        async def turns() -> None:
+            for _ in range(rng.choice((0, 0, 1, 2, 3, 5))):
+                await asyncio.sleep(0)
+
+        return turns
+
+    async def settled() -> None:
+        for _ in range(40):
+            await asyncio.sleep(0)
+
+    state, expected, ledger = await _orchestrated(settled)
+    assert calculus.quiet(state)
+    assert expected["store"] == {"db": "db2", "cache": "cache/db2", "port": "port"}
+    assert expected["sink"][0] is FiberState.ACTIVE and expected["leaf"][0] is FiberState.INACTIVE
+
+    for seed in range(60):
+        state, reading, ledger = await _orchestrated(turning(random.Random(seed)))
+        assert calculus.quiet(state)
+        assert reading == expected, f"schedule {seed} reached a different state"
+        held = {
+            name: ledger.live(name) for name in ("first_db", "leaf", "second_db", "cache", "sink", "port")
+        }
+        assert held == {"first_db": 0, "leaf": 0, "second_db": 1, "cache": 1, "sink": 1, "port": 1}, (
+            f"schedule {seed} left something acquired that no surviving fiber holds"
+        )
 
 
 # --- conformance ------------------------------------------------------------------------------
