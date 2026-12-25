@@ -36,9 +36,9 @@ from bh_02.bootstrap import (
 )
 from cordis_helpers import Row
 from extensions_cordis_plugin import Extensions, ExtensionsConfig
+from host_paths import CREDENTIALS
 from python_cordis_plugin import PythonProcess, PythonProcessConfig, worker_argv
 from runner_cordis_plugin import (
-    CREDENTIALS,
     Approval,
     BrigConfig,
     BrigJail,

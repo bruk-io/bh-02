@@ -16,8 +16,9 @@ install), whose modules bh-02 imports in its own process, the self-modification 
 under a writable root (it may not replace what it can't read), and bh-02's configuration
 directories under one (`trusted`: the person's `$XDG_CONFIG_HOME/bh-02` and `~/.config/bh-02`,
 when bh-02 runs from the home directory), whose models file and startup file a later session
-reads on the host and trusts. What it may not read: the credential paths under the home directory
-(`CREDENTIALS`), `hide` under the project (nothing by default), and what the `host` value names as
+reads on the host and trusts, and the project's `.venv`, with the Python installation of one the
+worker may run on. What it may not read: the credential paths under the home directory
+(`host_paths.CREDENTIALS`), `hide` under the project (nothing by default), and what the `host` value names as
 `secrets` (the sessions' state, where Claude Code keeps its tokens). No network: the program's
 own socket (a channel brig reserves) is the one way in or out. The worker's environment is exactly a
 short allowlist: brig is handed bh-02's environment as the candidate and lets through the names
@@ -32,9 +33,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
+from host_paths import CREDENTIALS
+
 __all__ = [
     "BASELINE_ENV",
-    "CREDENTIALS",
     "SELF_MODIFYING",
     "BrigConfig",
     "Policy",
@@ -46,6 +48,7 @@ __all__ = [
     "socket_refusal",
     "spec_for",
     "told_reads",
+    "venv_reads",
 ]
 
 
@@ -107,24 +110,6 @@ SELF_MODIFYING: tuple[str, ...] = (
 )
 
 
-#: What under the home directory an input may not read: the person's credentials (keys, tokens,
-#: cloud and registry logins, Claude Code's own). Relative to the home directory.
-CREDENTIALS: tuple[str, ...] = (
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".netrc",
-    ".config/gh",
-    ".docker",
-    ".kube",
-    ".npmrc",
-    ".git-credentials",
-    ".config/gcloud",
-    ".claude",
-    ".claude.json",
-)
-
-
 #: The variables the jail always lets through: what a program needs to run at all.
 BASELINE_ENV: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "TERM")
 
@@ -161,6 +146,8 @@ def spec_for(
     interpreters: Sequence[str] = (),
     links: Sequence[str] = (),
     memory: str = "",
+    venv: str = "",
+    installations: Sequence[str] = (),
 ) -> Policy:
     """The jail's `Policy`. `host` is every path the host process loads code from; any under a
     writable root is denied, as are the layer files and the self-modification list.
@@ -172,8 +159,14 @@ def spec_for(
     directory of each of `links` (absolute: the links on the way to them, `facts.links_on_the_way`;
     `link_directories`). `memory` (absolute: the project's auto memory directory, '' for none) may be
     written, as a root of its own outside the project: no self-modification list applies there,
-    since nothing reads it but the memory row, through no link."""
+    since nothing reads it but the memory row, through no link.
+
+    `venv` (absolute, resolved: the project's `.venv` when it is a directory, else '') may not be
+    written, whatever `write` and `allow` say: a root of `write` beneath it would mount over the
+    deny, so it is dropped. `installations` (absolute, resolved: the Python installation of a
+    `.venv` the worker may run on) may not be written where they are under a writable root."""
     roots = [str(Path(root, w).resolve()) for w in config.write]
+    roots = [r for r in roots if not (venv and r.startswith(venv + "/"))]
     writable = [*roots, scratch, *([str(Path(memory).resolve())] if memory else [])]
     # A host import path *inside* a writable root is denied. One that *is* a root (the project
     # itself on sys.path, as under `python -m bh_02`) is not: denying it would make the project
@@ -206,6 +199,9 @@ def spec_for(
     # on what it leads to, so the file is what holds. Strictly under a root, as `host`.
     allows = tuple(writable)
     interpreter = [i for i in interpreters if i not in allows and any(i.startswith(r + "/") for r in allows)]
+    # A `.venv`'s own installation, the standard library with its interpreter: an input that wrote
+    # it would choose what every later start runs. Strictly under a root, as `interpreter`.
+    installed = [i for i in installations if i not in allows and any(i.startswith(r + "/") for r in allows)]
     # And the links on the way to it, which a mount on the file does not hold (the entry of a link
     # can be renamed, and an input plant its own interpreter at the name): their directories.
     holders = link_directories(links, allows)
@@ -218,7 +214,9 @@ def spec_for(
         *configured,
         *running,
         *interpreter,
+        *installed,
         *holders,
+        *([venv] if venv else []),
     ]
     return Policy(
         # The program's socket is a channel brig reserves and binds into the jail (`jail`), so no
@@ -287,6 +285,18 @@ def readable_roots(
     nothing a worker needs."""
     named = [str(Path(arg).parent) for arg in argv if arg.startswith("/")]
     return tuple(dict.fromkeys([*system, *interpreter, *named, *code]))
+
+
+def venv_reads(venv: str, trees: Sequence[str], writable: Sequence[str]) -> tuple[str, ...]:
+    """What a jail that runs a `.venv`'s interpreter must be told to read for it: the `.venv`
+    (`venv`) and `trees` (the Python installation, by each name the way from the interpreter reaches
+    it: `host_paths.UsableVenv.trees`), less what is at or under a root in `writable`. The jail
+    shows that already, and brig refuses a readable tree named through a link there."""
+    return tuple(
+        tree
+        for tree in (venv, *trees)
+        if not any(tree == r or tree.startswith(r.rstrip("/") + "/") for r in writable)
+    )
 
 
 def told_reads(trees: Sequence[str], own: Sequence[str]) -> tuple[str, ...]:

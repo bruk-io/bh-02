@@ -19,6 +19,10 @@ says what each name is; this file is where things go and what the gate holds.
   and raised, the first failure kept with its time (`failure`, a `Failure`), a file replaced under it
   refused (`Replaced`), found at a write or when a caller asks the thread to look (`check`). Its
   docstring says why each flag.
+- `src/host_paths/venv.py`: `project_venv`, which interpreter a project's `.venv` gives (`NoVenv`,
+  `UnusableVenv`, `UsableVenv`): a shell that reads (`_read`: links, stats, `pyvenv.cfg` through
+  `read_beneath`) and a pure decision over what it read (`_decided`); and `CREDENTIALS`, the paths
+  under the home directory no jail reads. It runs nothing of the `.venv`.
 - `tests/test_host_paths.py`: the XDG directories (an empty or relative value is unset), the walk
   against a table of links in a temporary directory (absolute, relative, the file itself, `..`
   after a link, dangling, missing, a loop that ends at `MOST_LINKS`), and `passes` over roots as
@@ -38,6 +42,9 @@ says what each name is; this file is where things go and what the gate holds.
 - `tests/test_host_paths_writing.py`: the writer and the remover against the same table, with a
   link to a file outside the root, a dangling one and a hard link among the cases: nothing outside
   the root is written or removed, and a link planted after the check is replaced, not followed.
+- `tests/test_host_paths_venv.py`: `project_venv` against `.venv`s made in a temporary directory:
+  one as uv writes it and one as `venv` does, none at all, every reason one is refused, and
+  `VIRTUAL_ENV` and a parent's `.venv` changing nothing.
 
 ## What belongs here
 
@@ -45,7 +52,7 @@ A function every package that decides whether to trust a file by where it is, an
 reached, must compute alike: the models plugin (the models file), the python plugin (the person's
 startup file), memory (memory files outside the project, and in it through no link; the auto
 memory directory, written through no link), the app
-and brig (the XDG directories), agent (the project's `.git/HEAD`) and the extensions host (the
+and brig (the XDG directories), the python and runner plugins (the project's `.venv`), agent (the project's `.git/HEAD`) and the extensions host (the
 model's extensions). The appender is the same kind of function for the files bh-02 writes as a
 session goes on (the agent plugin's transcript, the sub-agents' event log, the shell's row log):
 written off the event loop, at 0600, through no link. bh-02's plugins may import nothing of each other's, so a copy in
