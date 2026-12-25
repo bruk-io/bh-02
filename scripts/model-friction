@@ -349,12 +349,14 @@ _READ_ONLY = {
 _WRITING_FLAGS = {
     "find": re.compile(r"-(?:delete|exec|ok|fprint|fls)"),
     "git": re.compile(r"--ou|--op|-O"),
+    "rg": re.compile(r"--pre(?:=|$)|--hostname-bin"),
     "sort": re.compile(r"--o|--co|-[^-]*o"),
     "tree": re.compile(r"--o|-[^-]*o"),
 }
 # Shell text that runs or writes what `_segments` doesn't see: a substitution, a redirection or a
-# pipe spelled another way than `>`, `>>` and `|`.
-_UNREAD_SHELL = re.compile(r"`|\$\(|&>|>&(?!\d)|>\||\|&")
+# pipe spelled another way than `>`, `>>` and `|`, or a parenthesis joined to another operator
+# (`);`, `;(`, `)>`, `<(`), which `_segments` reads as one word.
+_UNREAD_SHELL = re.compile(r"`|\$\(|&>|>&(?!\d)|>\||\|&|[;&|<>]\(|\)[;&|<>]")
 # The calls that change no file: builtins and types by their bare name, and methods by their name
 # (of a string, a list, a dict, a set, a path, a match). Any other call may change one.
 _SAFE_FUNCTIONS = {
@@ -370,9 +372,10 @@ _SAFE_METHODS = {
     "is_relative_to", "isdigit", "items", "iterdir", "join", "joinpath", "keys", "listdir", "loads",
     "dumps", "lower", "lstrip", "match", "most_common", "partition", "pop", "read", "read_bytes",
     "read_text", "readline", "readlines", "relative_to", "removeprefix", "removesuffix", "resolve",
-    "reverse", "rfind", "rglob", "rpartition", "rsplit", "rstrip", "scandir", "search", "setdefault",
-    "sort", "split", "splitlines", "startswith", "stat", "strip", "sub", "title", "update", "upper",
-    "values", "walk", "with_name", "with_suffix",
+    "reverse", "rfind", "rglob", "rpartition", "rsplit", "rstrip", "scandir", "search",
+    "setdefault", "sort", "split", "splitlines", "startswith", "stat", "strip", "sub", "title",
+    "update", "upper", "values", "walk", "with_name", "with_suffix", "basename", "casefold",
+    "dirname", "getsize", "is_symlink", "isdir", "isfile", "load", "splitext",
 }  # fmt: skip
 _GIT_READS = {"status", "diff", "log", "show", "ls-files", "grep", "blame", "rev-parse"}
 _NOT_RUN = ("denied:", "interrupted:", "not run:", "error:")  # a result whose input never ran
@@ -529,7 +532,8 @@ def _command_reads(segment: Sequence[str]) -> bool:
             return False
     elif name not in _READ_ONLY:
         return False
-    if name == "uniq" and len([a for a in args if not a.startswith("-")]) > 1:  # the second is written
+    operands = [a for a in args if a == "-" or not a.startswith("-")]  # `-` is standard input
+    if name == "uniq" and len(operands) > 1:  # the second is written
         return False
     flags = _WRITING_FLAGS.get(name)
     return flags is None or not any(flags.match(a) for a in args)

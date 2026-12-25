@@ -257,3 +257,32 @@ def test_reading_opens_and_programs_between_do_not_hide_a_reuse_miss(tmp_path: P
     between = [f"subprocess.run({line!r}, shell=True, capture_output=True)" for line in lines]
     between += ["p.open().read()", "p.open('rb').read()", "open('b.py', 'r').read()"]
     assert _counted_across(tmp_path, between) == between
+
+
+def test_a_write_behind_joined_punctuation_or_a_quiet_argument_forgets(tmp_path: Path) -> None:
+    """A parenthesis written against another operator is one word to the splitter, hiding the next
+    command or the redirect; `rg --pre` runs a program; `uniq -` writes its second operand."""
+    shell = [
+        "(cat b);rm a.py",
+        "cat b;(rm a.py)",
+        "cat b &&(rm a.py)",
+        "(cat b)>a.py",
+        "cat <(rm a.py)",
+        "cat b >(tee a.py)",
+        "rg --pre ./fix x",
+        "cat b | uniq - a.py",
+    ]
+    between = [f"subprocess.run({line!r}, shell=True, capture_output=True)" for line in shell]
+    assert _counted_across(tmp_path, between) == []
+
+
+def test_loading_and_asking_about_paths_between_do_not_hide_a_reuse_miss(tmp_path: Path) -> None:
+    between = [
+        "data = json.load(open('b.json'))",
+        "found = os.path.isfile('b'), os.path.isdir('b'), os.path.getsize('b'), Path('b').is_symlink()",
+        "parts = os.path.basename('b/c'), os.path.dirname('b/c'), os.path.splitext('b.py')",
+        "low = text.casefold()",
+        "subprocess.run('(cat b) | wc -l', shell=True, capture_output=True)",
+        "subprocess.run(['rg', '--pretty', 'x'], capture_output=True)",
+    ]
+    assert _counted_across(tmp_path, between) == between
