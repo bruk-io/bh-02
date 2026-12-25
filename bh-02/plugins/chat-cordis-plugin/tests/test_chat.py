@@ -130,6 +130,26 @@ async def test_a_line_the_commands_claim_goes_to_them_and_never_to_the_model() -
     assert {"type": "note", "text": "ran /model haiku"} in screen.events
 
 
+async def test_verbatim_every_line_is_the_model_s_and_none_is_a_command() -> None:
+    """A task piped in (a headless run) may start `!` or `/`: it goes to the model as written and
+    is never asked about, let alone run. What a command already holds is told as before."""
+
+    class Watched(Noted):
+        def __init__(self) -> None:
+            super().__init__()
+            self.asked: list[str] = []
+
+        def claims(self, line: str) -> bool:
+            self.asked.append(line)
+            return super().claims(line)
+
+    echo, commands = Echo(), Watched()
+    commands.held = ["(the person ran ls)"]
+    await converse(echo, Typed("!touch x", "/clear", None), Screen(), commands, verbatim=True)
+    assert echo.seen == ["(the person ran ls)\n\n!touch x", "/clear"]
+    assert commands.asked == [] and commands.ran == []
+
+
 async def test_what_the_commands_hold_for_the_model_goes_with_the_next_message() -> None:
     """`!`'s output, which `commands` holds (`take_for_model`), waits for the person's next
     message, in front of it: commands in between keep it, and the message after that has
