@@ -66,7 +66,7 @@ why `replay`'s answer is compared with `calculus.store_equiv` and not with `==`.
 
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from cordis.calculus import (
     Row,
@@ -81,7 +81,7 @@ from cordis.calculus import (
     well_formed,
 )
 from cordis.decisions import target_view
-from cordis.keys import NoTarget, Uid
+from cordis.keys import Key, NoTarget, Uid
 from cordis.model import FiberState, Realms, Target
 
 __all__ = [
@@ -244,9 +244,8 @@ a row carries one only where its own second and third columns move it. An L-Iter
 move there — a refinement of the printed column, and the direction that makes the check bite.
 
 An inverse form in a `Row.remaining` ("restrict" or "retire") is outside Definition 56's
-grammar, which every effect function is required to satisfy, so no row covers the `τ` such an
-iteration would write; a trace holding one is a trace of a program the calculus models no fiber
-as running."""
+grammar, and `calculus` writes nothing for one run forward, so no row needs the `τ` such an
+iteration would have written."""
 
 
 def _run(initial: State, steps: tuple[Step, ...], /) -> tuple[State, ...]:
@@ -432,6 +431,24 @@ def replay(
     return state
 
 
+def _operations(row: Row, /) -> dict[Key[Any, Any], bool]:
+    """Each key this fiber's program operates at, and whether all it does there is by an `op`."""
+    found: dict[Key[Any, Any], bool] = {}
+    for token in row.apply if isinstance(row.apply, tuple) else ():
+        if isinstance(token, Stage) and token.kind == "operate" and token.key is not None:
+            found[token.key] = found.get(token.key, True) and token.op is not None
+    return found
+
+
+def _dependent_key(one: Row, other: Row, /) -> Key[Any, Any] | None:
+    """A key at which operations of both programs occur and are not known to commute."""
+    theirs = _operations(other)
+    for key, invertible in _operations(one).items():
+        if key in theirs and not (key.commutative and invertible and theirs[key]):
+            return key
+    return None
+
+
 def transpose(trace: Trace, index: int, /) -> Trace | Violation:
     """Lemma 78: swap `step^t` and `step^{t+1}` when they act on different fibers and are
     independent, refusing with the clause that blocks it otherwise.
@@ -447,12 +464,12 @@ def transpose(trace: Trace, index: int, /) -> Trace | Violation:
     `γ^t`, and both are checked here, together with the hypothesis Definition 58 carries into
     the lemma without restating it: `step^t` is a step *of a history*, applicable at `γ^t`.
     Without that one there is no second order to compare the first with, and a swap would be a
-    rearrangement of a sequence the rules never offered. The independence hypothesis of clause
-    (1) is **not**
-    rechecked: Lemma 66 proves every sequence of steps pairwise independent, every key carrying
-    the commutativity witness of Definition 46 — a witness this port takes from the author and
-    cannot verify (one of the three standing author obligations in `README.md`). A refusal
-    therefore always names a clause the caller can read off the two steps.
+    rearrangement of a sequence the rules never offered. Clause (1)'s independence is checked at
+    the one place it can fail, a key at which both fibers' programs operate (Definition 65):
+    the key must carry the commutativity witness of Definition 46 and every such stage an `op`,
+    a constant write commuting with no other. Lemma 66 takes every key as witnessed; the port's
+    keys are not unless their author says so, and the witness is taken as given, since nothing
+    can verify it (one of the three standing author obligations in `README.md`).
     """
     if not 0 <= index < len(trace.steps) - 1:
         return Violation(
@@ -530,6 +547,19 @@ def transpose(trace: Trace, index: int, /) -> Trace | Violation:
                 f"`γ^{index}`, which both clauses require of the step that moves earlier"
             ),
         )
+    if clause == "Lemma 78(1)":
+        shared = _dependent_key(state.fibers[first.uid], state.fibers[second.uid])
+        if shared is not None:
+            return Violation(
+                claim=clause,
+                citation="paper.txt:2260",
+                detail=(
+                    f"fibers {first.uid} and {second.uid} both operate at the key {shared.name!r} and "
+                    "the two are not independent (Definition 65): that takes a key declaring "
+                    "`commutative` (Definition 46) and, on both sides, operations with an "
+                    "`op`, a constant write commuting with no other"
+                ),
+            )
     swapped = (*trace.steps[:index], second, first, *trace.steps[index + 2 :])
     return Trace(initial=trace.initial, steps=swapped)
 

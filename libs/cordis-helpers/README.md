@@ -6,10 +6,12 @@ nothing else; this package is patterns built on them, with no domain in them.
 - **`Registry[T]`**: entries by name, each registration returning its own remover. The
   paper's service broker (section 6.2) minus any notion of what the entries are: one row
   provides a registry, many rows `yield registry.register(name, entry)` into it, consumers
-  depend on the registry and never on a contributor. Registrations are commutative
-  (Definition 44): every subset can be withdrawn in any order.
+  depend on the registry and never on a contributor. Every subset can be withdrawn in any
+  order, and entries are read by name, so registrations under different names commute
+  (Definition 44). Two rows registering one name do not: the second is refused, whichever it is.
 - **`Hooks[F]`**: a set of callables with the same discipline, for guards, listeners and
-  policies where order must not matter.
+  policies where order must not matter. It iterates in the order added, so a reader that makes
+  anything of what the hooks say sorts it.
 - **`while_up(work, failed)`**: run a coroutine (or a task the row made) for as long as a row is up. It starts the task
   and returns the inverse that cancels it and waits for it, which the row yields. cordis does
   not own the task, so an error that ends the work goes to `failed` and nowhere else.
