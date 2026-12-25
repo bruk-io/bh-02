@@ -148,3 +148,41 @@ def test_work_not_kept_or_kept_by_an_input_that_failed_is_not_a_reuse_miss(tmp_p
 def test_a_read_only_program_between_does_not_hide_a_reuse_miss(tmp_path: Path) -> None:
     status = "print(subprocess.run(['git', 'status'], capture_output=True, text=True).stdout)"
     assert len(_reuse_findings(tmp_path, [(_READ, ""), (status, ""), (_READ, "")])) == 1
+
+
+def test_a_file_read_again_after_any_kind_of_change_is_not_a_reuse_miss(tmp_path: Path) -> None:
+    """A file changes by more than `write_text`, and by code the input doesn't show: a function
+    defined earlier, a runner imported earlier. Whatever is not known only to read forgets."""
+    between = [
+        "Path('a.py').write_bytes(b'x = 1')",
+        "Path('a.py').unlink()",
+        "Path('b.py').rename('a.py')",
+        "Path('b.py').replace('a.py')",
+        "shutil.copy('b.py', 'a.py')",
+        "os.replace('b.py', 'a.py')",
+        "fix()",
+        "search()",
+        "run(['sed', '-i', '', 's/x/y/', 'a.py'])",
+        "subprocess.run(command, capture_output=True)",
+        "subprocess.run(f'cat {names}', shell=True, capture_output=True)",
+        "subprocess.run(['find', '.', '-name', 'a.py', '-delete'], capture_output=True)",
+        "list(map(os.unlink, ['a.py']))",
+        "out.write('x')",
+        "tools.search(pattern='x')",
+        "Path('a.py').open('r+')",
+    ]
+    for n, middle in enumerate(between):
+        assert _reuse_findings(tmp_path / str(n), [(_READ, ""), (middle, ""), (_READ, "")]) == [], middle
+
+
+def test_work_that_only_reads_between_does_not_hide_a_reuse_miss(tmp_path: Path) -> None:
+    between = [
+        "print(len(text.splitlines()), sorted(set(text.split()))[:5])",
+        "print(text.replace('x', 'y').count('y'))",
+        "lines = [l.strip() for l in text.splitlines() if l.startswith('def ')]\nlines.sort()",
+        "with open('b.py') as f:\n    other = f.read()",
+        "print(Path('b.py').open(encoding='utf-8').read())",
+        "found = re.findall(r'x', text)\ncopied = found.copy()",
+    ]
+    for n, middle in enumerate(between):
+        assert len(_reuse_findings(tmp_path / str(n), [(_READ, ""), (middle, ""), (_READ, "")])) == 1, middle

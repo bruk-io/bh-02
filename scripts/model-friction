@@ -333,6 +333,26 @@ _READ_ONLY = {
     "pwd",
     "diff",
 }
+_WRITING_FLAGS = ("-delete", "-exec", "-execdir", "-ok", "-fprint", "-o", "--output")  # of those
+# The calls that change no file: builtins and types by their bare name, and methods by their name
+# (of a string, a list, a dict, a set, a path, a match). Any other call may change one.
+_SAFE_FUNCTIONS = {
+    "Counter", "Path", "abs", "all", "any", "bool", "bytes", "defaultdict", "dict", "enumerate",
+    "float", "format", "frozenset", "getattr", "hasattr", "int", "isinstance", "iter", "len", "list",
+    "max", "min", "next", "print", "range", "repr", "reversed", "round", "set", "sorted", "str",
+    "sum", "tuple", "type", "zip",
+}  # fmt: skip
+_SAFE_METHODS = {
+    "Counter", "Path", "absolute", "add", "append", "as_posix", "count", "decode", "defaultdict",
+    "encode", "endswith", "exists", "expanduser", "extend", "find", "findall", "finditer", "format",
+    "fullmatch", "get", "glob", "group", "groups", "index", "insert", "is_dir", "is_file",
+    "is_relative_to", "isdigit", "items", "iterdir", "join", "joinpath", "keys", "listdir", "loads",
+    "dumps", "lower", "lstrip", "match", "most_common", "partition", "pop", "read", "read_bytes",
+    "read_text", "readline", "readlines", "relative_to", "removeprefix", "removesuffix", "resolve",
+    "reverse", "rfind", "rglob", "rpartition", "rsplit", "rstrip", "scandir", "search", "setdefault",
+    "sort", "split", "splitlines", "startswith", "stat", "strip", "sub", "title", "update", "upper",
+    "values", "walk", "with_name", "with_suffix",
+}  # fmt: skip
 _GIT_READS = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?(?:status|diff|log|show|ls-files|grep|blame|rev-parse)\b")
 _NOT_RUN = ("denied:", "interrupted:", "not run:", "error:")  # a result whose input never ran
 _RESTARTED = "(the REPL was started again"  # the opening's first aside, in a new worker's first input
@@ -403,16 +423,62 @@ def _bound(statement: ast.stmt) -> set[str]:
 
 
 def _changes_files(statement: ast.stmt) -> bool:
-    """Whether a statement could change what an expression kept before it would give: it writes a
-    file, calls a tool, or runs a program that is not read-only (or sends one's output to a file)."""
-    text = ast.unparse(statement)
-    if _WRITES.search(text) or re.search(r"\btools\.\w+\(", text):
+    """Whether a statement could change what an expression kept before it would give: it holds a
+    call that is not known only to read. A def's body counts too, though it has not run yet."""
+    return any(isinstance(node, ast.Call) and not _only_reads(node) for node in ast.walk(statement))
+
+
+def _only_reads(call: ast.Call) -> bool:
+    """Whether a call is known to change no file: a safe builtin or method, an `open` to read, or a
+    read-only program. A function the model defined, or a name imported from elsewhere, is not."""
+    func = call.func
+    if isinstance(func, ast.Name):
+        if func.id == "open":
+            return _opens_to_read(call, position=1)
+        return func.id in _SAFE_FUNCTIONS
+    if not isinstance(func, ast.Attribute):
+        return False
+    owner = func.value.id if isinstance(func.value, ast.Name) else ""
+    if owner == "tools":
+        return False
+    if func.attr in _RUNNERS.get(owner, ()):
+        return _runs_only_reads(call)
+    if func.attr == "open":
+        return owner != "os" and _opens_to_read(call, position=0)
+    if func.attr == "replace":  # a string's takes two or more; a path's (and os's) moves a file
+        return owner != "os" and len(call.args) >= 2
+    if func.attr == "copy":  # a list's takes nothing; shutil's writes a file
+        return not call.args and not call.keywords
+    return func.attr in _SAFE_METHODS
+
+
+def _opens_to_read(call: ast.Call, *, position: int) -> bool:
+    """Whether an `open` call's mode, its argument at `position` or `mode=`, is absent or one that
+    only reads."""
+    mode = next((k.value for k in call.keywords if k.arg == "mode"), None)
+    if mode is None and len(call.args) > position:
+        mode = call.args[position]
+    if mode is None:
         return True
-    for line in _command_lines(statement):
-        for name, redirected in _split(line):
-            if redirected or not (name in _READ_ONLY or (name == "git" and _GIT_READS.search(line))):
-                return True
-    return False
+    return (
+        isinstance(mode, ast.Constant) and isinstance(mode.value, str) and not set("wax+") & set(mode.value)
+    )
+
+
+def _runs_only_reads(call: ast.Call) -> bool:
+    """Whether a call that runs a program runs only read-only ones, none sending output to a file.
+    A command the input does not spell out (a variable, an f-string) is not known to."""
+    given = call.args[0] if call.args else None
+    if not isinstance(given, ast.Constant | ast.List | ast.Tuple):
+        return False
+    lines = list(_command_lines(ast.Expr(call)))
+    return bool(lines) and all(
+        not redirected
+        and (name in _READ_ONLY or (name == "git" and _GIT_READS.search(line) is not None))
+        and not (name in ("find", "sort", "tree") and set(_WRITING_FLAGS) & set(line.split()))
+        for line in lines
+        for name, redirected in _split(line)
+    )
 
 
 def _new_repl(previous: str, now: Input, runs: Sequence[str]) -> bool:
@@ -429,8 +495,9 @@ def reuse_misses(session: str, inputs: Sequence[Input], runs: Sequence[str] = ()
     not counted as forgetting the old one's. An expression is kept when a top-level assignment of an
     input that ran without an error binds it to a name, and it works (`_works`); it is computed again
     when a later top-level statement holds the same expression, as `ast.unparse` writes it. Anything
-    that might change its answer forgets it: a statement that changes files, another tool's call,
-    binding again the name that holds it or a name it reads, a new REPL."""
+    that might change its answer forgets it: a statement with a call not known only to read
+    (`_only_reads`), another tool's call, binding again the name that holds it or a name it reads, a
+    new REPL."""
     kept: dict[str, _Kept] = {}
     previous = ""
     for number, one in enumerate(inputs, 1):
