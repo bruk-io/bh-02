@@ -35,6 +35,7 @@ __all__ = [
     "MODELS",
     "OUTPUT",
     "PREFACES",
+    "RECALL_CHOOSER",
     "ROSTER",
     "RUNNER",
     "SESSION",
@@ -59,6 +60,7 @@ OUTPUT: Key[Any] = Key("output")
 DONE: Key[Any] = Key("done")
 JOBS: Key[Any] = Key("jobs")
 MEMORY: Key[Any] = Key("memory")
+RECALL_CHOOSER: Key[Any] = Key("recall-chooser")
 ASKER: Key[Any] = Key("asker")
 ROSTER: Key[Any] = Key("roster")
 

@@ -67,6 +67,7 @@ doesn't have gets).
 | `executor` | `agent:executor` | |
 | `memory` | `memory:files` | |
 | `on-touch` | `memory:on_touch` | |
+| `recall-chooser` | `memory:chooser` | |
 | `memory-auto` | `memory:auto` | |
 | `extensions` | `extensions:process` | |
 | `agents` | `subagents:parent` (`rows`: the parent's rows a child is made of; `tools`: those a type may grant, `["python"]`; `start`: 30; `max_running`: 4; `session_agents`: 16) | |
@@ -134,7 +135,8 @@ agent:loop              binds Loop                         depends on Model, Too
 agent:conversation      registers /clear, /compact         depends on Model, Tools, Carried, Loader, Commands, Output, Jobs (the transcript row's file, not Transcript)
 memory:files            binds Memory, registers /memory    depends on System, Commands, Host
 memory:on_touch         adds memory loaded on demand       depends on Memory, Asides, Transcript, Access
-memory:auto             adds auto memory to System, registers the memory tool  depends on System, Host, Transcript, Tools
+memory:chooser          binds RecallChooser                depends on nothing
+memory:auto             adds auto memory to System, registers the memory tool and recall  depends on System, Host, Transcript, Tools, Memory, Asides, Prefaces, RecallChooser
 runner:confined         binds Runner                       depends on Host
 runner:unconfined       binds Runner                       depends on nothing
 runner:approval         binds Approval                     depends on Runner

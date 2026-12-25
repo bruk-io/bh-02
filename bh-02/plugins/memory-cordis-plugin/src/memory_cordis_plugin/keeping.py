@@ -107,6 +107,12 @@ class Delete:
 type Action = Save | Read | Delete
 
 
+def is_name(name: str) -> bool:
+    """Whether `name` is one a memory can have: a slug of 64 characters at most, and not the
+    index's own name."""
+    return bool(_SLUG.fullmatch(name)) and len(name) <= _LONGEST and name != _TAKEN
+
+
 def understood(input: Json) -> Action | str:
     """What a call asks, or why it is refused: the text the model reads, `error: ` and what to
     fix. Nothing is looked up or written here."""
