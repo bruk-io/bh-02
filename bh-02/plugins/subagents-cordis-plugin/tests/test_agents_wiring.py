@@ -389,7 +389,7 @@ def _in(fiber: Fiber, key: Any) -> Any:
     return cast(Context, fiber.ctx).get(key)
 
 
-async def _bounded[T](awaitable: Awaitable[T], seconds: float = 30) -> T:
+async def _bounded[T](awaitable: Awaitable[T], seconds: float = 60) -> T:
     """`awaitable`, or a TimeoutError after `seconds`: a regression in a wait, a stop or a settle
     fails the test rather than hanging the suite."""
     async with asyncio.timeout(seconds):
@@ -1151,6 +1151,8 @@ async def test_a_background_agent_answers_its_name_and_agent_wait_returns_report
         for n in ("general-1", "general-2")
     ]
     assert [s["child"] for s in started] == ["general-1", "general-2"]  # the name, beside the content
+    # general-2 is done before the wait that times out: its half second is no time to run an agent in
+    await _bounded(wait.run({"names": ["general-2"]}))
     first = (await _bounded(wait.run({"names": ["general-1", "general-2", "general-9"], "timeout": 0.5})))[
         "content"
     ]

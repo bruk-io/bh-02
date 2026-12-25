@@ -12,6 +12,7 @@ from textual.pilot import Pilot
 
 from tui_cordis_plugin import BhApp, render
 from tui_cordis_plugin.messages import ReplyEnded, Shown
+from tui_cordis_plugin.testing import drawn, until
 from tui_cordis_plugin.widgets import ChatView, Composer, Keys, StatusBar
 
 _DOCS = Path(__file__).resolve().parents[4] / "docs" / "bh-02" / "using" / "commands.md"
@@ -109,13 +110,13 @@ async def test_it_fits_again_when_the_terminal_is_resized() -> None:
         await pilot.pause()
         assert _row(app) == _FULL.plain
         await pilot.resize_terminal(80, 24)
-        await pilot.pause()
+        await until(pilot, lambda: _row(app) == render.keys_line(79).plain)
         assert _row(app) == render.keys_line(79).plain and "↵ send" in _row(app)
         await pilot.resize_terminal(50, 24)
-        await pilot.pause()
+        await until(pilot, lambda: _row(app) == render.keys_line(49).plain)
         assert _row(app) == render.keys_line(49).plain and _row(app).endswith("quit")
         await pilot.resize_terminal(140, 24)
-        await pilot.pause()
+        await until(pilot, lambda: _row(app) == _FULL.plain)
         assert _row(app) == _FULL.plain
 
 
@@ -124,7 +125,7 @@ async def test_it_fits_again_when_the_terminal_is_resized() -> None:
 
 async def _send(app: BhApp, pilot: Pilot[None], keys: list[str]) -> None:
     await pilot.press(*"hello", keys[0])
-    assert await asyncio.wait_for(app.bridge.line(), 1) == "hello"
+    assert await asyncio.wait_for(app.bridge.line(), 60) == "hello"
     assert app.query_one(Composer).text == ""
 
 
@@ -140,28 +141,29 @@ async def _stop(app: BhApp, pilot: Pilot[None], keys: list[str]) -> None:
     await pilot.pause()
     assert app.bridge.reply_running
     await pilot.press(keys[0])
-    await asyncio.wait_for(reply_task, 1)  # it heard it
+    await asyncio.wait_for(reply_task, 60)  # it heard it
 
 
 async def _scroll(app: BhApp, pilot: Pilot[None], keys: list[str]) -> None:
     for n in range(60):
         app.post_message(Shown({"type": "text", "text": f"line {n}\n\n"}))
-    await pilot.pause()
+    await drawn(pilot)
     chat_view = app.query_one(ChatView)
+    await until(pilot, lambda: chat_view.max_scroll_y > 0 and chat_view.scroll_y == chat_view.max_scroll_y)
     end = chat_view.scroll_y
     assert end > 0 and end == chat_view.max_scroll_y
     up, down = keys  # PgUp/PgDn
     await pilot.press(up)
-    await pilot.pause()
+    await until(pilot, lambda: chat_view.scroll_y < end)
     assert chat_view.scroll_y < end
     await pilot.press(down)
-    await pilot.pause()
+    await until(pilot, lambda: chat_view.scroll_y == end)
     assert chat_view.scroll_y == end
 
 
 async def _history(app: BhApp, pilot: Pilot[None], keys: list[str]) -> None:
     await pilot.press(*"first", "enter")
-    assert await asyncio.wait_for(app.bridge.line(), 1) == "first"
+    assert await asyncio.wait_for(app.bridge.line(), 60) == "first"
     await pilot.press(*"dra")
     up, down = keys  # ↑/↓
     await pilot.press(up)

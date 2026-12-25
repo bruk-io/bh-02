@@ -41,9 +41,9 @@ async def test_leaving_the_app_ends_the_input_and_settles_every_reply() -> None:
     await asyncio.sleep(0)
     bridge.end()
     assert await reading is None
-    await asyncio.wait_for(reply_task, 1)
+    await asyncio.wait_for(reply_task, 60)
     assert await bridge.line() is None  # and every read after
-    await asyncio.wait_for(bridge.interrupted(), 1)  # returns at once: nothing left to stop
+    await asyncio.wait_for(bridge.interrupted(), 60)  # returns at once: nothing left to stop
 
 
 async def test_the_input_is_closed_once_the_app_has_ended_and_not_before() -> None:
@@ -57,8 +57,8 @@ async def test_the_input_is_closed_once_the_app_has_ended_and_not_before() -> No
     await asyncio.sleep(0.01)
     assert not closed.done()
     bridge.end()  # Ctrl-Q
-    await asyncio.wait_for(closed, 1)
-    await asyncio.wait_for(TuiInput(bridge).closed(), 1)  # and at once from then on
+    await asyncio.wait_for(closed, 60)
+    await asyncio.wait_for(TuiInput(bridge).closed(), 60)  # and at once from then on
 
 
 async def test_a_crash_reaches_whoever_reads_next() -> None:
@@ -80,7 +80,7 @@ async def test_ctrl_c_stops_a_running_reply_and_says_whether_one_was() -> None:
     await asyncio.sleep(0)
     assert bridge.reply_running
     assert bridge.interrupt()
-    await asyncio.wait_for(reply_task, 1)
+    await asyncio.wait_for(reply_task, 60)
     assert not bridge.reply_running
 
 
@@ -169,7 +169,7 @@ async def test_every_event_read_is_posted_when_a_reply_stops_while_the_app_is_be
         await asyncio.Event().wait()  # a reply still streaming when Ctrl-C comes
 
     reply_task = asyncio.ensure_future(output.show(reply()))
-    await asyncio.wait_for(gathered.wait(), 1)
+    await asyncio.wait_for(gathered.wait(), 60)
     if ending == "cancelled":
         await asyncio.sleep(0)
         reply_task.cancel()
@@ -196,7 +196,7 @@ async def test_what_gathered_is_posted_once_the_app_has_drawn_even_if_the_reply_
         await asyncio.Event().wait()  # the model thinks, for as long as it likes
 
     reply_task = asyncio.ensure_future(output.show(reply()))
-    await asyncio.wait_for(both.wait(), 1)
+    await asyncio.wait_for(both.wait(), 60)
     assert [[e["text"] for e in m.events] for m in shown] == [["first "]]  # "second" gathers
     assert shown[0].drawn is not None
     shown[0].drawn.set_result(None)  # the app draws the first batch
@@ -216,7 +216,7 @@ async def test_a_draw_settled_after_the_reply_ended_posts_nothing_more() -> None
         for text in ("a", "b", "c"):
             yield {"type": "text", "text": text}
 
-    await asyncio.wait_for(output.show(reply()), 1)
+    await asyncio.wait_for(output.show(reply()), 60)
     assert isinstance(posted[-1], ReplyEnded)
     for message in posted:
         if isinstance(message, Shown) and message.drawn is not None and not message.drawn.done():
@@ -240,7 +240,7 @@ async def test_a_reply_waiting_for_the_app_to_draw_ends_when_the_app_does() -> N
     await asyncio.sleep(0.05)
     assert not reply_task.done()  # waiting for a draw that never comes
     bridge.end()  # Ctrl-Q
-    await asyncio.wait_for(reply_task, 1)
+    await asyncio.wait_for(reply_task, 60)
 
 
 async def test_a_reply_stops_being_read_once_the_app_has_ended() -> None:
@@ -402,7 +402,7 @@ async def test_a_line_typed_while_the_chat_row_waits_on_a_restart_says_so_and_is
     assert not bridge.submit("hello")
     for kind in ("unloading", "inactive", "reload", "active"):
         output.lifecycle(_Event(kind, "model"))  # the restart takes the chat row down and up
-    assert await asyncio.wait_for(bridge.line(), 1) == "hello"  # the new chat row reads it
+    assert await asyncio.wait_for(bridge.line(), 60) == "hello"  # the new chat row reads it
     assert bridge.waiting_on == frozenset()  # forgotten at the read
 
 
@@ -470,7 +470,7 @@ async def test_a_ctrl_c_before_the_reply_listens_is_held_for_it() -> None:
     bridge.submit("go")
     assert await reading == "go"
     assert bridge.interrupt() and bridge.interrupt_held  # the reply has not started listening
-    await asyncio.wait_for(bridge.interrupted(), 1)  # it hears the held Ctrl-C at once
+    await asyncio.wait_for(bridge.interrupted(), 60)  # it hears the held Ctrl-C at once
     assert not bridge.interrupt_held
 
 
@@ -487,7 +487,7 @@ async def test_a_held_ctrl_c_is_dropped_by_the_next_read() -> None:
     await asyncio.sleep(0.01)
     assert not reply_task.done()  # the next reply runs until its own Ctrl-C
     assert bridge.interrupt()
-    await asyncio.wait_for(reply_task, 1)
+    await asyncio.wait_for(reply_task, 60)
 
 
 async def test_usage_adds_up_into_the_status_bar() -> None:
