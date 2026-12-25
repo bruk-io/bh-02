@@ -123,6 +123,7 @@ async def _booted(
         Entry("model", f"{__name__}:fake_model", config={"model": model}),
         Entry("system", "agent:system", config={"root": "."}),
         Entry("asides", "agent:asides"),
+        Entry("prefaces", "agent:prefaces"),
         Entry("access", "agent:access"),
         Entry("executor", "agent:executor"),
         Entry("output", f"{__name__}:fake_output", config={"screen": screen}),

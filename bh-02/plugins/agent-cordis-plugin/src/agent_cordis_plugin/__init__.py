@@ -2,8 +2,8 @@
 as a `loop`.
 
 Also the transcript row, so the conversation outlives the loop; `system`, the system prompt rows add
-sections to; `asides`, what the model is told beside a call's result; `carried`, what rows keep
-across `/compact`, told after it; `access`, what is asked
+sections to; `asides`, what the model is told beside a call's result; `prefaces`, what it is told
+with the person's message; `carried`, what rows keep across `/compact`, told after it; `access`, what is asked
 before a file is read or written; `executor`, where the loop
 reads the prompt and asks `asides`, one call at a time across the loop's reloads; and the
 conversation row's `/clear` and `/compact`, which begin a new conversation, empty or from the
@@ -32,6 +32,7 @@ from agent_cordis_plugin.loop import (
     Executor,
     LoopModel,
     Model,
+    Prefaces,
     Ran,
     System,
     Tool,
@@ -76,6 +77,7 @@ from agent_cordis_plugin.wiring import (
     conversation,
     executor,
     loop,
+    prefaces,
     system,
     tools,
     transcript,
@@ -105,6 +107,7 @@ __all__ = [
     "MemoryTranscript",
     "NestedRecord",
     "OneAtATime",
+    "Prefaces",
     "Ran",
     "Settings",
     "StepRecord",
@@ -141,6 +144,7 @@ __all__ = [
     "latest",
     "loop",
     "malformed",
+    "prefaces",
     "refusal",
     "rewrite",
     "seeded",

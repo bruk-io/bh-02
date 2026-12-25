@@ -71,6 +71,9 @@ def test_every_shipped_layer_names_a_plugin_component_for_every_row() -> None:
     assert rows["executor"].use == "agent:executor"
     assert keys(rows["executor"]) == set()
     assert "executor" in keys(rows["loop"])
+    # what is told with the person's message is a broker of its own, depending on nothing
+    assert rows["prefaces"].use == "agent:prefaces" and keys(rows["prefaces"]) == set()
+    assert "prefaces" in keys(rows["loop"])
     assert resolve(rows["python"].use or "").name == "tool"  # CodeAct, whichever model
     # what /compact tells the model of the REPL: the python row adds to `carried`, a broker that
     # depends on nothing, and the conversation row reads it, so neither reloads the other
@@ -211,7 +214,7 @@ async def test_caninputing_a_run_while_a_row_starts_cleans_up_promptly() -> None
     started = asyncio.Event()
 
     class Never:
-        async def reply(self, message: str) -> AsyncIterator[dict[str, str]]:
+        async def reply(self, message: str, *, typed: str = "") -> AsyncIterator[dict[str, str]]:
             yield {"type": "text", "text": ""}  # pragma: no cover
 
     @component(provide=(LOOP,))

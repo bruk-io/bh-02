@@ -34,6 +34,7 @@ __all__ = [
     "MODEL",
     "MODELS",
     "OUTPUT",
+    "PREFACES",
     "ROSTER",
     "RUNNER",
     "SESSION",
@@ -64,6 +65,7 @@ ROSTER: Key[Any] = Key("roster")
 TOOLS: Key[Any] = Key("tools", commutative=True)
 SYSTEM: Key[Any] = Key("system", commutative=True)
 ASIDES: Key[Any] = Key("asides", commutative=True)
+PREFACES: Key[Any] = Key("prefaces", commutative=True)
 CARRIED: Key[Any] = Key("carried", commutative=True)
 ACCESS: Key[Any] = Key("access", commutative=True)
 COMMANDS: Key[Any] = Key("commands", commutative=True)
