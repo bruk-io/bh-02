@@ -11,6 +11,7 @@ from memory_cordis_plugin.keeping import (
     Delete,
     Read,
     Save,
+    is_name,
     over_cap,
     topic_text,
     understood,
@@ -29,10 +30,20 @@ from memory_cordis_plugin.memory import (
     where,
 )
 from memory_cordis_plugin.reading import LIMIT, read, secret, under
-from memory_cordis_plugin.recall import Told, Topic, by_paths, by_words, framed, recalled, told
+from memory_cordis_plugin.recall import (
+    Chooser,
+    Recall,
+    Told,
+    Topic,
+    by_paths,
+    by_words,
+    framed,
+    recalled,
+    told,
+)
 from memory_cordis_plugin.rules import Rule, frontmatter, matches, rule
 from memory_cordis_plugin.touch import Asides, OnTouch, Transcript
-from memory_cordis_plugin.wiring import auto, files, on_touch
+from memory_cordis_plugin.wiring import auto, chooser, files, on_touch
 
 __all__ = [
     "INDEX",
@@ -42,11 +53,13 @@ __all__ = [
     "SPEC",
     "Asides",
     "AutoMemory",
+    "Chooser",
     "Delete",
     "Entry",
     "Memory",
     "MemoryConfig",
     "OnTouch",
+    "Recall",
     "Read",
     "Rule",
     "Save",
@@ -59,11 +72,13 @@ __all__ = [
     "by_paths",
     "by_words",
     "call",
+    "chooser",
     "described",
     "framed",
     "frontmatter",
     "imports",
     "indexed",
+    "is_name",
     "keep",
     "label",
     "listing",

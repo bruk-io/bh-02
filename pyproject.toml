@@ -335,6 +335,9 @@ exclude = [
     # the memory tool: a memory saved, read or deleted in that directory, through no link (the
     # decision of what a call asks is `keeping`, pure)
     "memory_cordis_plugin.directory:*",
+    # recall: the memories in that directory listed and read through no link at each message and
+    # each call that opened a project file (the choosers, the cut and the framing are pure)
+    "memory_cordis_plugin.recall:Recall.*", "memory_cordis_plugin.recall:_listed",
     # the python tool: a socket to a process a jail started, the process itself, and the worker program
     "python_cordis_plugin.client:PythonProcess.*",
     "runner_cordis_plugin.unconfined:_Process.*", "runner_cordis_plugin.unconfined:Unjailed.start",
