@@ -232,3 +232,90 @@ async def test_a_large_last_expression_is_shown_cut_and_a_small_one_whole() -> N
     assert small_dict == "{'b': 1, 'a': [1, 2], 'c': 'three'}"
     assert small_tuple == "(1.5, None, b'x', {3})"
     assert printed == str(list(range(1000)))
+
+
+async def test_a_large_deque_or_array_is_shown_cut_and_a_small_one_as_repr_gives_it() -> None:
+    """Neither is built whole to be cut: each is read an item at a time, as a list is."""
+    small = [
+        "deque([1, 2, 3])",
+        "deque([], maxlen=5)",
+        "deque([[1], 'a'], maxlen=2)",
+        "array('i')",
+        "array('d', [1.5, 2.0])",
+        "array('u', 'abc')",
+    ]
+    large = ["deque(range(1_000_000))", "array('i', range(1_000_000))", "array('u', 'x' * 1_000_000)"]
+    setup = "from collections import deque\nfrom array import array"
+    holds_itself = "d = deque([1]); d.append(d); d"
+    done = await _done(setup, *small, *large, holds_itself)
+    shown = [d["output"].rstrip("\n") for d in done[1:]]
+    assert shown[: len(small)] == small
+    queue, numbers, text = shown[len(small) : -1]
+    assert queue.startswith("deque([0, 1, 2,") and queue.endswith("98, 99, ...])"), queue[-50:]
+    assert numbers.startswith("array('i', [0, 1,") and numbers.endswith("98, 99, ...])")
+    assert text.startswith("array('u', 'xxx") and "..." in text and len(text) < 4_100
+    assert shown[-1] == "deque([1, [...]])"
+
+
+async def test_a_deque_s_items_past_the_limit_are_never_shown_to_repr() -> None:
+    """The cut is made before the repr, not after: an item past the limit is never asked for one."""
+    [_, after] = await _done(
+        "from collections import deque\n"
+        "asked = []\n"
+        "class Item:\n"
+        "    def __repr__(self): asked.append(1); return 'i'\n"
+        "deque(Item() for _ in range(5_000))",
+        "len(asked)",
+    )
+    assert int(after["output"]) <= 100, after["output"]
+
+
+async def test_output_is_cleaned_of_ansi_codes_and_redraws_and_identical_runs_are_folded() -> None:
+    [ansi, redrawn, runs, crlf] = await _done(
+        "print('\\x1b[31mFAILED\\x1b[0m \\x1b]8;;http://x\\x07link\\x1b]8;;\\x07 \\x1b(Bok')",
+        "import sys\nfor n in (10, 50, 100): sys.stdout.write(f'\\r{n}%')\nprint('\\r')\nprint('done')",
+        "print('start'); print(*['same'] * 500, sep='\\n'); print(*['x'] * 3, sep='\\n'); print('end')",
+        "print('a\\r\\nb\\r')",
+    )
+    assert ansi["output"] == "FAILED link ok\n"
+    assert redrawn["output"] == "100%\ndone\n"
+    assert runs["output"] == "start\nsame\n... [the line above, 499 more times]\nx\nx\nx\nend\n"
+    assert crlf["output"] == "a\nb\n"
+
+
+async def test_the_saved_file_of_a_cut_output_is_as_printed() -> None:
+    [done] = await _done("for n in range(5_000): print(f'\\x1b[32mline {n}\\x1b[0m')")
+    assert "\x1b" not in done["output"] and "characters cut here" in done["output"]
+    path = done["output"].partition("all of it is in ")[2].partition("]")[0]
+    with open(path, encoding="utf-8") as whole:
+        assert whole.read().startswith("\x1b[32mline 0\x1b[0m\n")
+
+
+async def test_stderr_is_sent_apart_from_stdout() -> None:
+    [done] = await _done("import sys\nprint('out'); print('err', file=sys.stderr); print('more')")
+    assert done["output"] == "out\nmore\n" and done["stderr"] == "err\n"
+
+
+async def test_each_stream_has_its_own_budget_and_a_cut_stderr_keeps_its_end() -> None:
+    printed = "for n in range(5_000): print('out', n)\n"
+    warned = "for n in range(5_000): print('err', n, file=sys.stderr)\nprint('the last', file=sys.stderr)"
+    [both, alone, small] = await _done(
+        "import sys\n" + printed + warned,
+        warned,
+        printed + "print('a warning', file=sys.stderr)",
+    )
+    assert both["output"].startswith("out 0\n") and both["output"].endswith("out 4999\n")
+    assert both["stderr"].startswith("err 0\n") and both["stderr"].endswith("the last\n")
+    assert len(both["output"]) < 14_200 and len(both["stderr"]) < 6_200
+    assert 19_900 < len(alone["stderr"]) < 20_200 and alone["output"] == ""  # alone: the whole cap
+    assert small["stderr"] == "a warning\n" and len(small["output"]) > 19_800  # what one leaves
+
+
+async def test_two_full_streams_and_an_error_stay_under_the_host_s_line_limit() -> None:
+    [done] = await _done(
+        "import sys\n"
+        "for n in range(30_000): print(chr(0x1F600), end='')\n"
+        "for n in range(30_000): print(chr(0x1F601), end='', file=sys.stderr)\n"
+        "raise Exception(chr(0x1F602) * 30_000)"
+    )
+    assert len(json.dumps(done)) < 1 << 20
